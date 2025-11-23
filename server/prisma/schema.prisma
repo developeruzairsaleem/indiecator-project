@@ -1,0 +1,199 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// Core Hierarchy
+
+model User {
+  id        String    @id @default(uuid())
+  email     String    @unique
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  projects  Project[]
+}
+
+model Project {
+  id           String        @id @default(uuid())
+  name         String
+  homeCurrency String        @default("USD") // e.g. "USD", "EUR"
+  timezone     String        @default("UTC")
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  
+  userId       String
+  user         User          @relation(fields: [userId], references: [id])
+  
+  integrations Integration[]
+  customers    Customer[]
+  dailyMetrics DailyMetric[]
+  subscriptions Subscription[]
+  transactions  Transaction[]
+  mrrMovements  MrrMovement[]
+}
+
+model Integration {
+  id           String   @id @default(uuid())
+  provider     String   // "stripe", "paddle", "shopify"
+  accessToken  String?  // Encrypted
+  refreshToken String?  // Encrypted
+  platformId   String?  // Account ID on the platform
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  
+  projectId    String
+  project      Project  @relation(fields: [projectId], references: [id])
+
+  customers     Customer[]
+  subscriptions Subscription[]
+  transactions  Transaction[]
+}
+
+// Business Data
+
+model Customer {
+  id             String   @id @default(uuid())
+  platformId     String   // ID from the source platform (e.g. cus_123)
+  email          String?
+  name           String?
+  country        String?
+  stripeCreatedAt DateTime? // Kept for reference if needed, but platform agnostic is better
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  
+  projectId      String
+  project        Project  @relation(fields: [projectId], references: [id])
+  
+  integrationId  String
+  integration    Integration @relation(fields: [integrationId], references: [id])
+  
+  subscriptions  Subscription[]
+  transactions   Transaction[]
+  
+  @@unique([platformId, integrationId])
+}
+
+model Subscription {
+  id                 String    @id @default(uuid())
+  platformId         String    // ID from source (e.g. sub_123)
+  status             String    // active, past_due, canceled, etc.
+  
+  // Billing
+  amount             Int?      // Original currency amount (cents)
+  currency           String?
+  amountHomeCurrency Int?      // Converted to Project home currency
+  exchangeRate       Float?    // Rate used for conversion
+  
+  interval           String?   // month, year
+  quantity           Int       @default(1)
+  
+  // Dates
+  currentPeriodStart DateTime?
+  currentPeriodEnd   DateTime?
+  canceledAt         DateTime?
+  startedAt          DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+  
+  customerId         String
+  customer           Customer  @relation(fields: [customerId], references: [id])
+  
+  projectId          String
+  project            Project   @relation(fields: [projectId], references: [id])
+  
+  integrationId      String
+  integration        Integration @relation(fields: [integrationId], references: [id])
+  
+  mrrMovements       MrrMovement[]
+  
+  @@unique([platformId, integrationId])
+}
+
+model Transaction {
+  id                 String   @id @default(uuid())
+  platformId         String   // ID from source (e.g. ch_123, inv_123)
+  type               String   // charge, refund, payout, invoice
+  status             String   // succeeded, pending, failed
+  
+  amount             Int
+  currency           String
+  amountHomeCurrency Int?
+  exchangeRate       Float?
+  
+  date               DateTime
+  periodStart        DateTime? // Service period start
+  periodEnd          DateTime? // Service period end
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+  
+  customerId         String?
+  customer           Customer? @relation(fields: [customerId], references: [id])
+  
+  projectId          String
+  project            Project   @relation(fields: [projectId], references: [id])
+  
+  integrationId      String
+  integration        Integration @relation(fields: [integrationId], references: [id])
+}
+
+// Analytics & Meta
+
+model CurrencyRate {
+  id           String   @id @default(uuid())
+  date         DateTime
+  fromCurrency String
+  toCurrency   String
+  rate         Float
+  createdAt    DateTime @default(now())
+  
+  @@unique([date, fromCurrency, toCurrency])
+}
+
+model DailyMetric {
+  id           String   @id @default(uuid())
+  date         DateTime
+  
+  // All in Project Home Currency
+  mrr                 Int @default(0)
+  arr                 Int @default(0)
+  netRevenue          Int @default(0)
+  fees                Int @default(0)
+  
+  activeCustomers     Int @default(0)
+  newCustomers        Int @default(0)
+  churnedCustomers    Int @default(0)
+  churnRate           Float?
+  
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+  
+  projectId    String
+  project      Project  @relation(fields: [projectId], references: [id])
+  
+  @@unique([date, projectId])
+}
+
+model MrrMovement {
+  id             String   @id @default(uuid())
+  date           DateTime
+  type           String   // NEW, CHURN, EXPANSION, CONTRACTION, REACTIVATION
+  
+  amount         Int      // Change in MRR (Home Currency)
+  
+  subscriptionId String
+  subscription   Subscription @relation(fields: [subscriptionId], references: [id])
+  
+  projectId      String
+  project        Project  @relation(fields: [projectId], references: [id])
+  
+  createdAt      DateTime @default(now())
+}
