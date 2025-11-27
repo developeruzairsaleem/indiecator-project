@@ -1,49 +1,64 @@
+
 const prisma = require('../src/lib/prisma');
 
-async function inspect() {
-  const projectId = 'test-project-id';
-  
-  console.log('Inspecting data for:', projectId);
+async function main() {
+  const projectId = 'test-project-id'; // The hardcoded ID from the frontend/recalc script
 
-  // 1. Check latest transactions with status
-  const transactions = await prisma.transaction.findMany({
+  console.log('--- Debugging Data ---');
+
+  // 1. Check Integrations
+  const integrations = await prisma.integration.findMany({ where: { projectId } });
+  console.log(`Integrations found: ${integrations.length}`);
+  integrations.forEach(i => console.log(`- Integration: ${i.id}, Provider: ${i.provider}`));
+
+  // 2. Check Customers
+  const customerCount = await prisma.customer.count({ where: { projectId } });
+  console.log(`Customers found: ${customerCount}`);
+
+  // 3. Check Transactions
+  const transactionCount = await prisma.transaction.count({ where: { projectId, type: 'invoice' } });
+  console.log(`Transactions (invoices) found: ${transactionCount}`);
+
+  const firstTx = await prisma.transaction.findFirst({
     where: { projectId, type: 'invoice' },
-    orderBy: { periodEnd: 'desc' },
-    take: 5
+    orderBy: { date: 'asc' },
   });
-
-  console.log('\nLatest 5 Invoices:');
-  transactions.forEach(t => {
-    console.log(`ID: ${t.platformId}, Status: ${t.status}, Amount: ${t.amount}, Period: ${t.periodStart?.toISOString()} to ${t.periodEnd?.toISOString()}`);
-  });
-
-  // 2. Test Query for Nov 22 (UTC)
-  function getUtcEndOfDay(date) {
-    const d = new Date(date);
-    d.setUTCHours(23, 59, 59, 999);
-    return d;
+  if (firstTx) {
+    console.log(`Oldest Transaction Date: ${firstTx.date.toISOString()}`);
+  } else {
+    console.log('No transactions found.');
   }
 
-  const date = new Date('2025-11-22T12:00:00Z'); // Nov 22
-  const dayEnd = getUtcEndOfDay(date);
-  
-  console.log(`\nTesting Query for Date: ${date.toISOString()}`);
-  console.log(`Day End (UTC): ${dayEnd.toISOString()}`);
-
-  const activeInvoices = await prisma.transaction.findMany({
-    where: {
-      projectId,
-      type: 'invoice',
-      status: 'paid',
-      periodStart: { lte: dayEnd },
-      periodEnd: { gt: dayEnd },
-    },
+  const lastTx = await prisma.transaction.findFirst({
+    where: { projectId, type: 'invoice' },
+    orderBy: { date: 'desc' },
   });
+  if (lastTx) {
+    console.log(`Newest Transaction Date: ${lastTx.date.toISOString()}`);
+  }
 
-  console.log(`Found ${activeInvoices.length} active invoices for Nov 22.`);
-  activeInvoices.forEach(t => console.log(`- ${t.platformId}: Ends ${t.periodEnd.toISOString()}`));
+  // 4. Check Daily Metrics
+  const metricCount = await prisma.dailyMetric.count({ where: { projectId } });
+  console.log(`Daily Metrics found: ${metricCount}`);
+
+  const firstMetric = await prisma.dailyMetric.findFirst({
+    where: { projectId },
+    orderBy: { date: 'asc' },
+  });
+  if (firstMetric) {
+    console.log(`Oldest Metric Date: ${firstMetric.date.toISOString()}`);
+  }
+
+  const lastMetric = await prisma.dailyMetric.findFirst({
+    where: { projectId },
+    orderBy: { date: 'desc' },
+  });
+  if (lastMetric) {
+    console.log(`Newest Metric Date: ${lastMetric.date.toISOString()}`);
+  }
+
 }
 
-inspect()
+main()
   .catch(console.error)
   .finally(() => prisma.$disconnect());

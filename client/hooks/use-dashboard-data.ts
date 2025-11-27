@@ -1,0 +1,127 @@
+"use client"
+
+import { useState, useEffect } from "react"
+import { subDays, subMonths, startOfDay, endOfDay } from "date-fns"
+
+export type DateRange = "30d" | "3m" | "6m" | "12m" | "all"
+
+export interface DashboardData {
+  summary: {
+    mrr: number
+    arr: number
+    activeCustomers: number
+    churnRate: number
+    mrrGrowth: number
+    netRevenue: number
+  } | null
+  history: any[]
+  recentTransactions: any[]
+  loading: boolean
+  error: string | null
+}
+
+export function useDashboardData(projectId: string) {
+  const [dateRange, setDateRange] = useState<DateRange>("30d")
+  const [data, setData] = useState<DashboardData>({
+    summary: null,
+    history: [],
+    recentTransactions: [],
+    loading: true,
+    error: null,
+  })
+
+  useEffect(() => {
+    async function fetchData() {
+      try {
+        setData(prev => ({ ...prev, loading: true, error: null }))
+
+        // Calculate dates
+        const end = new Date()
+        let start = new Date()
+
+        switch (dateRange) {
+          case "30d":
+            start = subDays(end, 30)
+            break
+          case "3m":
+            start = subMonths(end, 3)
+            break
+          case "6m":
+            start = subMonths(end, 6)
+            break
+          case "12m":
+            start = subMonths(end, 12)
+            break
+          case "all":
+            start = new Date(0) // Beginning of time at the time of big bang
+            break
+        }
+
+        const [summaryRes, historyRes, transactionsRes] = await Promise.all([
+          fetch(`http://localhost:3001/api/metrics/${projectId}/summary`),
+          fetch(`http://localhost:3001/api/metrics/${projectId}?startDate=${start.toISOString()}&endDate=${end.toISOString()}`),
+          fetch(`http://localhost:3001/api/transactions/recent/${projectId}`)
+        ])
+
+        const summaryData = await summaryRes.json()
+        const historyData = await historyRes.json()
+        const transactionsData = await transactionsRes.json()
+        console.log('summaryData', summaryData)
+        console.log('historyData', historyData)
+        console.log('transactionsData', transactionsData) 
+        const formattedHistory = historyData.map((item: any) => ({
+          date: new Date(item.date).toLocaleDateString("en-US", { month: "short", day: "numeric" }),
+          fullDate: item.date,
+          mrr: item.mrr || 0,
+          netRevenue: item.netRevenue || 0,
+          activeCustomers: item.activeCustomers || 0,
+          churnRate: item.churnRate || 0,
+          newCustomers: item.newCustomers || 0,
+          churnedCustomers: item.churnedCustomers || 0,
+        }))
+
+        // Calculate aggregates for the selected period
+        const totalNetRevenue = formattedHistory.reduce((sum: number, item: any) => sum + item.netRevenue, 0)
+        const avgChurnRate = formattedHistory.length > 0 
+          ? formattedHistory.reduce((sum: number, item: any) => sum + item.churnRate, 0) / formattedHistory.length 
+          : 0
+        
+        // Get latest values for snapshots
+        // Find the last entry that actually has data (MRR > 0) to avoid showing 0s for "today" if data isn't ready
+        const latestWithData = [...formattedHistory].reverse().find(item => item.mrr > 0) || null
+        
+        // We prefer the summary endpoint if it has data, otherwise fallback to the latest history entry with data
+        const currentMrr = (summaryData?.mrr && summaryData.mrr > 0) ? summaryData.mrr : (latestWithData ? latestWithData.mrr : 0)
+        const currentActiveCustomers = (summaryData?.activeCustomers && summaryData.activeCustomers > 0) ? summaryData.activeCustomers : (latestWithData ? latestWithData.activeCustomers : 0)
+
+        setData({
+          summary: {
+            ...summaryData,
+            mrr: currentMrr,
+            netRevenue: totalNetRevenue,
+            activeCustomers: currentActiveCustomers,
+            churnRate: avgChurnRate,
+          },
+          history: formattedHistory,
+          recentTransactions: transactionsData,
+          loading: false,
+          error: null
+        })
+
+      } catch (err) {
+        console.error("Error fetching dashboard data:", err)
+        setData(prev => ({ ...prev, loading: false, error: "Failed to load dashboard data" }))
+      }
+    }
+
+    if (projectId) {
+      fetchData()
+    }
+  }, [projectId, dateRange])
+
+  return {
+    data,
+    dateRange,
+    setDateRange
+  }
+}

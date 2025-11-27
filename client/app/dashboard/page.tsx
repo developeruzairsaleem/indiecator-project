@@ -1,72 +1,40 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useState } from "react"
 import { SparklineCard } from "@/components/dashboard/sparkline-card"
 import { Breakdown } from "@/components/dashboard/breakdown"
-import { LiveStream } from "@/components/dashboard/live-stream"
+
 import { Button } from "@/components/ui/button"
-import { Calendar as CalendarIcon, ChevronDown } from "lucide-react"
-
-// Types
-interface SummaryStats {
-  mrr: number
-  arr: number
-  activeCustomers: number
-  churnRate: number
-  mrrGrowth: number
-}
-
-interface DailyMetric {
-  date: string
-  mrr: number
-  activeCustomers: number
-  churnedCustomers: number
-  newCustomers: number
-}
+import { useDashboardData, DateRange } from "@/hooks/use-dashboard-data"
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { Area, AreaChart, ResponsiveContainer, XAxis, YAxis, CartesianGrid, Tooltip } from "recharts"
+import { Loader2 } from "lucide-react"
 
 export default function DashboardPage() {
-  const [summary, setSummary] = useState<SummaryStats | null>(null)
-  const [history, setHistory] = useState<DailyMetric[]>([])
-  const [loading, setLoading] = useState(true)
-
   const projectId = "test-project-id"
+  const { data, dateRange, setDateRange } = useDashboardData(projectId)
+  const [selectedMetric, setSelectedMetric] = useState<"mrr" | "netRevenue" | "activeCustomers" | "churnRate">("mrr")
 
-  useEffect(() => {
-    async function fetchData() {
-      try {
-        setLoading(true)
-        const summaryRes = await fetch(`http://localhost:3001/api/metrics/${projectId}/summary`)
-        const summaryData = await summaryRes.json()
-        setSummary(summaryData)
 
-        const endDate = new Date()
-        const startDate = new Date()
-        startDate.setDate(startDate.getDate() - 30)
-        
-        const historyRes = await fetch(`http://localhost:3001/api/metrics/${projectId}?startDate=${startDate.toISOString()}&endDate=${endDate.toISOString()}`)
-        const historyData = await historyRes.json()
-        
-        const formattedHistory = historyData.map((item: any) => ({
-          ...item,
-          date: new Date(item.date).toLocaleDateString("en-US", { month: "short", day: "numeric" }),
-        }))
-        setHistory(formattedHistory)
+  // static config for metrics.
+  
+  const metricConfig = {
+    mrr: { label: "Monthly Recurring Revenue", color: "#6366f1", formatter: (v: number) => `$${(v / 100).toLocaleString()}` },
+    netRevenue: { label: "Net Revenue", color: "#10b981", formatter: (v: number) => `$${(v / 100).toLocaleString()}` },
+    activeCustomers: { label: "Active Customers", color: "#3b82f6", formatter: (v: number) => v.toString() },
+    churnRate: { label: "Churn Rate", color: "#ef4444", formatter: (v: number) => `${v.toFixed(1)}%` },
+  }
 
-      } catch (err) {
-        console.error(err)
-      } finally {
-        setLoading(false)
-      }
-    }
-
-    fetchData()
-  }, [])
-
-  // Mock data for other charts since we only have MRR history real data
-  const mockData = history.map(h => ({ ...h, fees: h.mrr * 0.03, other: h.mrr * 0.01 }))
+  if (data.loading && !data.summary) {
+    return (
+      <div className="flex items-center justify-center min-h-screen bg-[#f5f7fa]">
+        <Loader2 className="h-8 w-8 animate-spin text-blue-600" />
+      </div>
+    )
+  }
 
   return (
-    <div className="flex-1 bg-[#f5f7fa] min-h-screen p-8">
+    <div className="flex-1 bg-[#f5f7fa] min-h-full p-8">
       {/* Header */}
       <div className="flex items-center justify-between mb-8">
         <div className="flex items-center gap-4">
@@ -79,57 +47,132 @@ export default function DashboardPage() {
         </div>
         
         <div className="flex gap-2">
-           <Button variant="outline" className="bg-white border-gray-200 text-gray-600 font-medium">
-              <CalendarIcon className="mr-2 h-4 w-4" />
-              May 15, 2024 – Jun 13, 2024
-           </Button>
+           {(["30d", "3m", "6m", "12m", "all"] as DateRange[]).map((range) => (
+             <Button 
+               key={range}
+               variant={dateRange === range ? "default" : "outline"}
+               className={dateRange === range 
+                 ? "bg-blue-600 text-white hover:bg-blue-700" 
+                 : "bg-white border-gray-200 text-gray-600 hover:bg-gray-50"}
+               onClick={() => setDateRange(range)}
+             >
+               {range === "30d" ? "Last 30 Days" : 
+                range === "3m" ? "Last 3 Months" :
+                range === "6m" ? "Last 6 Months" :
+                range === "12m" ? "Last 12 Months" : "All Time"}
+             </Button>
+           ))}
         </div>
       </div>
 
+      {/* Main Chart Section */}
+      <div className="mb-8">
+        <Card className="border-none shadow-sm">
+          <CardHeader>
+            <CardTitle>{metricConfig[selectedMetric].label}</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="h-[300px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={data.history} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
+                  <defs>
+                    <linearGradient id="mainGradient" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor={metricConfig[selectedMetric].color} stopOpacity={0.1}/>
+                      <stop offset="95%" stopColor={metricConfig[selectedMetric].color} stopOpacity={0}/>
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e5e7eb" opacity={0.5} />
+                  <XAxis 
+                    dataKey="date" 
+                    stroke="#888888" 
+                    fontSize={12} 
+                    tickLine={false} 
+                    axisLine={false}
+                    minTickGap={30}
+                  />
+                  <YAxis 
+                    stroke="#888888" 
+                    fontSize={12} 
+                    tickLine={false} 
+                    axisLine={false}
+                    tickFormatter={(value) => {
+                      if (selectedMetric === 'mrr' || selectedMetric === 'netRevenue') {
+                         if (value >= 100000) return `$${(value / 100000).toFixed(0)}k` // Cents -> K
+                         return `$${(value / 100).toFixed(0)}`
+                      }
+                      return value.toString()
+                    }}
+                  />
+                  <Tooltip 
+                    formatter={(value: number) => [metricConfig[selectedMetric].formatter(value), metricConfig[selectedMetric].label]}
+                    labelFormatter={(label) => `Date: ${label}`}
+                    contentStyle={{ borderRadius: '8px', border: 'none', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }}
+                  />
+                  <Area 
+                    type="monotone" 
+                    dataKey={selectedMetric} 
+                    stroke={metricConfig[selectedMetric].color} 
+                    strokeWidth={3} 
+                    fill="url(#mainGradient)" 
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
       <div className="grid grid-cols-12 gap-6">
-        {/* Main Grid (Left) */}
-        <div className="col-span-8 grid grid-cols-2 gap-6">
+        {/* Metric Cards (Left) */}
+        <div className="col-span-8 grid grid-cols-2 gap-6 content-start">
            <SparklineCard 
              title="Monthly Recurring Revenue"
-             value={summary ? `$${(summary.mrr / 100).toLocaleString()}` : "$0"}
-             prevValue="$174,730"
-             trend={1.5}
-             data={history}
+             value={data.summary ? `$${(data.summary.mrr / 100).toLocaleString()}` : "$0"}
+             trend={data.summary?.mrrGrowth || 0}
+             data={data.history}
              dataKey="mrr"
              color="#6366f1"
+             isActive={selectedMetric === "mrr"}
+             onClick={() => setSelectedMetric("mrr")}
+             formatter={(v) => `$${(v/100).toFixed(2)}`}
            />
            <SparklineCard 
              title="Net Revenue"
-             value={summary ? `$${((summary.mrr * 0.9) / 100).toLocaleString()}` : "$0"}
-             prevValue="$147,661"
-             trend={11.7}
-             data={history}
-             dataKey="mrr" // Using MRR as proxy
-             color="#10b981" // Emerald
+             value={data.summary ? `$${(data.summary.netRevenue / 100).toLocaleString()}` : "$0"}
+             trend={11.7} // TODO: Calculate real trend
+             data={data.history}
+             dataKey="netRevenue"
+             color="#10b981"
+             isActive={selectedMetric === "netRevenue"}
+             onClick={() => setSelectedMetric("netRevenue")}
+             formatter={(v) => `$${(v/100).toFixed(2)}`}
            />
            <SparklineCard 
-             title="Fees"
-             value="$5,514"
-             prevValue="$5,402"
-             trend={-2.1}
-             data={mockData}
-             dataKey="fees"
-             color="#ef4444" // Red
+             title="Active Customers"
+             value={data.summary ? data.summary.activeCustomers.toString() : "0"}
+             trend={5.2} // TODO: Calculate real trend
+             data={data.history}
+             dataKey="activeCustomers"
+             color="#3b82f6"
+             isActive={selectedMetric === "activeCustomers"}
+             onClick={() => setSelectedMetric("activeCustomers")}
            />
            <SparklineCard 
-             title="Other Revenue"
-             value="$200"
-             prevValue="$0"
-             trend={100.0}
-             data={mockData}
-             dataKey="other"
-             color="#3b82f6" // Blue
+             title="Churn Rate"
+             value={data.summary ? `${data.summary.churnRate.toFixed(1)}%` : "0%"}
+             trend={-2.1} // TODO: Calculate real trend
+             data={data.history}
+             dataKey="churnRate"
+             color="#ef4444"
+             isActive={selectedMetric === "churnRate"}
+             onClick={() => setSelectedMetric("churnRate")}
+             formatter={(v) => `${v.toFixed(1)}%`}
            />
         </div>
 
         {/* Sidebar (Right) */}
         <div className="col-span-4 space-y-6">
-           <Breakdown />
+           <Breakdown data={data.history} />
         </div>
       </div>
     </div>

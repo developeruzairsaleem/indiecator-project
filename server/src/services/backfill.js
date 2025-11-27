@@ -41,12 +41,21 @@ async function startBackfill(integrationId) {
 async function syncCustomers(projectId, integrationId, accessToken) {
   let hasMore = true;
   let startingAfter = undefined;
+  let page = 0;
 
   while (hasMore) {
+    page++;
+    console.log(`Fetching customers page ${page}...`);
     const customers = await stripe.customers.list({
       limit: 100,
       starting_after: startingAfter,
     }, { apiKey: accessToken });
+
+    console.log(`Page ${page}: Fetched ${customers.data.length} customers.`);
+    if (customers.data.length > 0) {
+        console.log(`  First: ${customers.data[0].id} (${new Date(customers.data[0].created * 1000).toISOString()})`);
+        console.log(`  Last:  ${customers.data[customers.data.length - 1].id} (${new Date(customers.data[customers.data.length - 1].created * 1000).toISOString()})`);
+    }
 
     for (const customer of customers.data) {
       await prisma.customer.upsert({
@@ -83,13 +92,22 @@ async function syncCustomers(projectId, integrationId, accessToken) {
 async function syncSubscriptions(projectId, integrationId, accessToken) {
   let hasMore = true;
   let startingAfter = undefined;
+  let page = 0;
 
   while (hasMore) {
+    page++;
+    console.log(`Fetching subscriptions page ${page}...`);
     const subscriptions = await stripe.subscriptions.list({
       limit: 100,
       status: 'all', // Fetch active, canceled, past_due, etc.
       starting_after: startingAfter,
     }, { apiKey: accessToken });
+
+    console.log(`Page ${page}: Fetched ${subscriptions.data.length} subscriptions.`);
+    if (subscriptions.data.length > 0) {
+        console.log(`  First: ${subscriptions.data[0].id} (Start: ${new Date(subscriptions.data[0].start_date * 1000).toISOString()})`);
+        console.log(`  Last:  ${subscriptions.data[subscriptions.data.length - 1].id} (Start: ${new Date(subscriptions.data[subscriptions.data.length - 1].start_date * 1000).toISOString()})`);
+    }
 
     for (const sub of subscriptions.data) {
       // Find local customer
@@ -148,13 +166,22 @@ async function syncSubscriptions(projectId, integrationId, accessToken) {
 async function syncInvoices(projectId, integrationId, accessToken) {
   let hasMore = true;
   let startingAfter = undefined;
+  let page = 0;
 
   while (hasMore) {
+    page++;
+    console.log(`Fetching invoices page ${page}...`);
     const invoices = await stripe.invoices.list({
       limit: 100,
       status: 'paid', // Only care about paid invoices for revenue
       starting_after: startingAfter,
     }, { apiKey: accessToken });
+
+    console.log(`Page ${page}: Fetched ${invoices.data.length} invoices.`);
+    if (invoices.data.length > 0) {
+        console.log(`  First: ${invoices.data[0].id} (${new Date(invoices.data[0].created * 1000).toISOString()})`);
+        console.log(`  Last:  ${invoices.data[invoices.data.length - 1].id} (${new Date(invoices.data[invoices.data.length - 1].created * 1000).toISOString()})`);
+    }
 
     for (const invoice of invoices.data) {
        // Find local customer
@@ -167,7 +194,10 @@ async function syncInvoices(projectId, integrationId, accessToken) {
         }
       });
 
-      if (!customer) continue;
+      if (!customer) {
+          console.warn(`Customer ${invoice.customer} not found for invoice ${invoice.id}, skipping.`);
+          continue;
+      }
 
       // Check if exists
       const existing = await prisma.transaction.findFirst({

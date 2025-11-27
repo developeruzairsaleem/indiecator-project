@@ -18,6 +18,7 @@ app.use(express.json());
 
 app.use('/api/integrations', integrationRoutes);
 app.use('/api/metrics', metricsRoutes);
+app.use('/api/transactions', require('./routes/transactions'));
 
 app.get('/', (req, res) => {
   res.send('Indiecator API is running');

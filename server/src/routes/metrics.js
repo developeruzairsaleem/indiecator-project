@@ -15,10 +15,12 @@ router.get('/:projectId', async (req, res) => {
 
   try {
     // Default to last 30 days if not specified
+    // @ts-ignore
     const end = endDate ? new Date(endDate) : new Date();
     // Ensure end is end of day UTC
     end.setUTCHours(23, 59, 59, 999);
     
+    // @ts-ignore
     const start = startDate ? new Date(startDate) : subDays(end, 30);
     // Ensure start is start of day UTC
     start.setUTCHours(0, 0, 0, 0);
@@ -61,10 +63,15 @@ router.get('/:projectId/summary', async (req, res) => {
 
     if (!todayMetric) {
       return res.json({
-        mrr: 0,
-        arr: 0,
-        activeCustomers: 0,
-        churnRate: 0,
+      mrr: 0,
+      mrrGrowth: 0,
+      revenue: 0,
+      revenueGrowth: 0,
+      activeCustomers: 0,
+      customerGrowth: 0,
+      churnRate: 0,
+      churnGrowth: 0,
+
       });
     }
 
@@ -80,21 +87,37 @@ router.get('/:projectId/summary', async (req, res) => {
 
     const currentMrr = todayMetric.mrr;
     const pastMrr = pastMetric ? pastMetric.mrr : 0;
-    
-    let growthPercent = 0;
-    if (pastMrr > 0) {
-      growthPercent = ((currentMrr - pastMrr) / pastMrr) * 100;
-    } else if (currentMrr > 0) {
-      growthPercent = 100;
-    }
+    const currentRevenue = todayMetric?.netRevenue || 0;
+    const pastRevenue = pastMetric ? pastMetric?.netRevenue || 0 : 0;
+    const currentCustomers = todayMetric.activeCustomers;
+    const pastCustomers = pastMetric ? pastMetric.activeCustomers : 0;
+    const currentChurn = todayMetric.churnRate || 0;
+    const pastChurn = pastMetric ? pastMetric.churnRate || 0 : 0;
+
+    // Calculate growth
+    const calculateGrowth = (current, past) => {
+      if (past > 0) return ((current - past) / past) * 100;
+      if (current > 0) return 100;
+      return 0;
+    };
+
+    const mrrGrowth = calculateGrowth(currentMrr, pastMrr);
+    const revenueGrowth = calculateGrowth(currentRevenue, pastRevenue);
+    const customerGrowth = calculateGrowth(currentCustomers, pastCustomers);
+    const churnGrowth = calculateGrowth(currentChurn, pastChurn);
 
     res.json({
       mrr: currentMrr,
-      arr: currentMrr * 12,
-      activeCustomers: todayMetric.activeCustomers,
-      churnRate: todayMetric.churnRate || 0,
-      mrrGrowth: Math.round(growthPercent * 10) / 10, // 1 decimal place
+      mrrGrowth: Math.round(mrrGrowth * 10) / 10,
+      revenue: currentRevenue,
+      revenueGrowth: Math.round(revenueGrowth * 10) / 10, // e.g. 15.5
+      activeCustomers: currentCustomers,
+      customerGrowth: Math.round(customerGrowth * 10) / 10,
+      churnRate: currentChurn,
+      churnGrowth: Math.round(churnGrowth * 10) / 10,
     });
+    return; // End execution here as we've sent the response
+    
   } catch (error) {
     console.error('Error fetching summary:', error);
     res.status(500).json({ error: 'Failed to fetch summary' });

@@ -76,6 +76,22 @@ async function calculateDailyMetrics(projectId, date) {
 
   const activeCustomers = activeCustomerIds.size;
 
+  // Calculate Daily Revenue (Net Revenue - currently Gross as we don't track fees/refunds yet)
+  const dayTransactions = await prisma.transaction.findMany({
+    where: {
+      projectId,
+      type: 'invoice',
+      status: 'paid',
+      date: {
+        gte: dayStart,
+        lte: dayEnd,
+      },
+    },
+  });
+
+  const netRevenue = dayTransactions.reduce((sum, t) => sum + t.amount, 0);
+  const arr = mrr * 12;
+
   // Calculate Churn (Simplified: compare with yesterday)
   const yesterday = new Date(dayStart);
   yesterday.setUTCDate(yesterday.getUTCDate() - 1);
@@ -91,6 +107,7 @@ async function calculateDailyMetrics(projectId, date) {
 
   let churnedCustomers = 0;
   let newCustomers = 0;
+  let churnRate = 0;
   
   if (yesterdayMetric) {
     // Fetch yesterday's active invoices to get IDs
@@ -114,6 +131,10 @@ async function calculateDailyMetrics(projectId, date) {
     for (const id of yesterdayIds) {
         if (!activeCustomerIds.has(id)) churnedCustomers++;
     }
+
+    if (yesterdayMetric.activeCustomers > 0) {
+        churnRate = (churnedCustomers / yesterdayMetric.activeCustomers) * 100;
+    }
   } else {
       // First day, all are new
       newCustomers = activeCustomers;
@@ -129,17 +150,23 @@ async function calculateDailyMetrics(projectId, date) {
     },
     update: {
       mrr: Math.round(mrr),
+      arr: Math.round(arr),
+      netRevenue: Math.round(netRevenue),
       activeCustomers,
       newCustomers,
       churnedCustomers,
+      churnRate,
     },
     create: {
       date: dayStart,
       projectId,
       mrr: Math.round(mrr),
+      arr: Math.round(arr),
+      netRevenue: Math.round(netRevenue),
       activeCustomers,
       newCustomers,
       churnedCustomers,
+      churnRate,
     },
   });
 }
