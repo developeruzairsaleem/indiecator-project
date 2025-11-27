@@ -81,18 +81,24 @@ export function useDashboardData(projectId: string) {
         }))
 
         // Calculate aggregates for the selected period
+        // for user date start and user date end, calculate the total net revenue
         const totalNetRevenue = formattedHistory.reduce((sum: number, item: any) => sum + item.netRevenue, 0)
-        const avgChurnRate = formattedHistory.length > 0 
-          ? formattedHistory.reduce((sum: number, item: any) => sum + item.churnRate, 0) / formattedHistory.length 
-          : 0
+
+        // for user date start and user date end, calculate the average churn rate
+        const avgChurnRate = formattedHistory.reduce((sum: number, item: any) => sum + item.churnRate, 0) / formattedHistory.length 
         
         // Get latest values for snapshots
-        // Find the last entry that actually has data (MRR > 0) to avoid showing 0s for "today" if data isn't ready
-        const latestWithData = [...formattedHistory].reverse().find(item => item.mrr > 0) || null
+        // --------------------------------
+        // We simply take the latest available history entry.
+        // Previously we filtered for mrr > 0, but that prevents showing genuine 0 values.
+        const latestWithData = formattedHistory.length > 0 ? formattedHistory[formattedHistory.length - 1] : null
         
-        // We prefer the summary endpoint if it has data, otherwise fallback to the latest history entry with data
-        const currentMrr = (summaryData?.mrr && summaryData.mrr > 0) ? summaryData.mrr : (latestWithData ? latestWithData.mrr : 0)
-        const currentActiveCustomers = (summaryData?.activeCustomers && summaryData.activeCustomers > 0) ? summaryData.activeCustomers : (latestWithData ? latestWithData.activeCustomers : 0)
+        // We prefer the summary endpoint if it has data.
+        // IMPORTANT: We must accept 0 as a valid value (e.g. 0 active customers).
+        // The previous check (summaryData.activeCustomers > 0) caused it to fall back to historical data
+        // (latestWithData) when the actual current value was 0, leading to incorrect "stale" data being shown.
+        const currentMrr = summaryData ? summaryData.mrr : (latestWithData ? latestWithData.mrr : 0)
+        const currentActiveCustomers = summaryData ? summaryData.activeCustomers : (latestWithData ? latestWithData.activeCustomers : 0)
 
         setData({
           summary: {

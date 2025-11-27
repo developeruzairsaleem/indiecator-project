@@ -1,7 +1,7 @@
 "use client"
 
 import { useState } from "react"
-import { SparklineCard } from "@/components/dashboard/sparkline-card"
+import { MetricChartCard } from "@/components/dashboard/metric-chart-card"
 import { Breakdown } from "@/components/dashboard/breakdown"
 
 import { Button } from "@/components/ui/button"
@@ -85,14 +85,14 @@ export default function DashboardPage() {
                   <XAxis 
                     dataKey="date" 
                     stroke="#888888" 
-                    fontSize={12} 
+                    fontSize={14} 
                     tickLine={false} 
                     axisLine={false}
                     minTickGap={30}
                   />
                   <YAxis 
                     stroke="#888888" 
-                    fontSize={12} 
+                    fontSize={14} 
                     tickLine={false} 
                     axisLine={false}
                     tickFormatter={(value) => {
@@ -125,7 +125,7 @@ export default function DashboardPage() {
       <div className="grid grid-cols-12 gap-6">
         {/* Metric Cards (Left) */}
         <div className="col-span-8 grid grid-cols-2 gap-6 content-start">
-           <SparklineCard 
+           <MetricChartCard 
              title="Monthly Recurring Revenue"
              value={data.summary ? `$${(data.summary.mrr / 100).toLocaleString()}` : "$0"}
              trend={data.summary?.mrrGrowth || 0}
@@ -134,9 +134,12 @@ export default function DashboardPage() {
              color="#6366f1"
              isActive={selectedMetric === "mrr"}
              onClick={() => setSelectedMetric("mrr")}
-             formatter={(v) => `$${(v/100).toFixed(2)}`}
+             formatter={(v) => {
+               if (v >= 100000) return `$${(v/100000).toFixed(1)}k`
+               return `$${(v/100).toFixed(0)}`
+             }}
            />
-           <SparklineCard 
+           <MetricChartCard 
              title="Net Revenue"
              value={data.summary ? `$${(data.summary.netRevenue / 100).toLocaleString()}` : "$0"}
              trend={11.7} // TODO: Calculate real trend
@@ -145,19 +148,23 @@ export default function DashboardPage() {
              color="#10b981"
              isActive={selectedMetric === "netRevenue"}
              onClick={() => setSelectedMetric("netRevenue")}
-             formatter={(v) => `$${(v/100).toFixed(2)}`}
+             formatter={(v) => {
+               if (v >= 100000) return `$${(v/100000).toFixed(1)}k`
+               return `$${(v/100).toFixed(0)}`
+             }}
            />
-           <SparklineCard 
+           <MetricChartCard 
              title="Active Customers"
              value={data.summary ? data.summary.activeCustomers.toString() : "0"}
-             trend={5.2} // TODO: Calculate real trend
+             trend={-11.2} // TODO: Calculate real trend
              data={data.history}
              dataKey="activeCustomers"
              color="#3b82f6"
              isActive={selectedMetric === "activeCustomers"}
              onClick={() => setSelectedMetric("activeCustomers")}
+             formatter={(v) => v.toString()}
            />
-           <SparklineCard 
+           <MetricChartCard 
              title="Churn Rate"
              value={data.summary ? `${data.summary.churnRate.toFixed(1)}%` : "0%"}
              trend={-2.1} // TODO: Calculate real trend

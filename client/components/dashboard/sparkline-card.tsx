@@ -21,8 +21,8 @@ interface SparklineCardProps {
 export function SparklineCard({ 
   title, 
   value, 
-  prevValue, 
-  trend, 
+  prevValue = "20", 
+  trend = 10, 
   data, 
   dataKey,
   color = "#6366f1", // Default Indigo
