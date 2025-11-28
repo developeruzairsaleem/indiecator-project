@@ -127,8 +127,6 @@ export default function DashboardPage() {
         <div className="col-span-8 grid grid-cols-2 gap-6 content-start">
            <MetricChartCard 
              title="Monthly Recurring Revenue"
-             value={data.summary ? `$${(data.summary.mrr / 100).toLocaleString()}` : "$0"}
-             trend={data.summary?.mrrGrowth || 0}
              data={data.history}
              dataKey="mrr"
              color="#6366f1"
@@ -141,8 +139,6 @@ export default function DashboardPage() {
            />
            <MetricChartCard 
              title="Net Revenue"
-             value={data.summary ? `$${(data.summary.netRevenue / 100).toLocaleString()}` : "$0"}
-             trend={11.7} // TODO: Calculate real trend
              data={data.history}
              dataKey="netRevenue"
              color="#10b981"
@@ -155,8 +151,6 @@ export default function DashboardPage() {
            />
            <MetricChartCard 
              title="Active Customers"
-             value={data.summary ? data.summary.activeCustomers.toString() : "0"}
-             trend={-11.2} // TODO: Calculate real trend
              data={data.history}
              dataKey="activeCustomers"
              color="#3b82f6"
@@ -166,8 +160,6 @@ export default function DashboardPage() {
            />
            <MetricChartCard 
              title="Churn Rate"
-             value={data.summary ? `${data.summary.churnRate.toFixed(1)}%` : "0%"}
-             trend={-2.1} // TODO: Calculate real trend
              data={data.history}
              dataKey="churnRate"
              color="#ef4444"

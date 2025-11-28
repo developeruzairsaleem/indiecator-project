@@ -2,14 +2,10 @@
 
 import { Card, CardContent } from "@/components/ui/card"
 import { Area, AreaChart, ResponsiveContainer, XAxis, YAxis, CartesianGrid, Tooltip } from "recharts"
-import { ArrowUp, ArrowDown } from "lucide-react"
 import { cn } from "@/lib/utils"
 
 interface MetricChartCardProps {
   title: string
-  value: string
-  prevValue?: string
-  trend: number
   data: any[]
   dataKey: string
   color?: string
@@ -20,9 +16,6 @@ interface MetricChartCardProps {
 
 export function MetricChartCard({ 
   title, 
-  value, 
-  prevValue = "20", 
-  trend = 10, 
   data, 
   dataKey,
   color = "#6366f1", // Default Indigo
@@ -30,7 +23,6 @@ export function MetricChartCard({
   onClick,
   formatter
 }: MetricChartCardProps) {
-  const isPositive = trend >= 0
 
   return (
     <Card 
@@ -44,19 +36,9 @@ export function MetricChartCard({
         <div className="flex justify-between items-start mb-4">
           <div>
             <h3 className="text-sm font-medium text-muted-foreground mb-1">{title}</h3>
-            <div className="flex items-baseline gap-2">
-              <span className="text-2xl font-bold text-foreground">{value}</span>
-              {prevValue && (
-                <span className="text-xs text-muted-foreground">from {prevValue}</span>
-              )}
-            </div>
+            
           </div>
-          <div className={`flex items-center px-2 py-1 rounded-full text-xs font-medium ${
-            isPositive ? "bg-emerald-100 text-emerald-700" : "bg-rose-100 text-rose-700"
-          }`}>
-            {isPositive ? <ArrowUp className="h-3 w-3 mr-1" /> : <ArrowDown className="h-3 w-3 mr-1" />}
-            {Math.abs(trend)}%
-          </div>
+          
         </div>
         
         <div className="h-[150px] -mx-2">
@@ -75,16 +57,16 @@ export function MetricChartCard({
               <XAxis 
                 dataKey="date" 
                 hide={false}
-                axisLine={false}
-                tickLine={false}
+                axisLine={true}
+                tickLine={true}
                 tick={{ fontSize: 10, fill: '#9ca3af' }}
                 minTickGap={30}
                 interval="preserveStartEnd"
               />
               <YAxis 
                 hide={false}
-                axisLine={false}
-                tickLine={false}
+                axisLine={true}
+                tickLine={true}
                 tick={{ fontSize: 10, fill: '#9ca3af' }}
                 width={45}
                 tickFormatter={(value) => {
