@@ -21,10 +21,7 @@ export function Breakdown({ data = [] }: BreakdownProps) {
     const weekAgo = subDays(today, 7)
 
     let filteredData = []
-
-    if (period === "today") {
-      filteredData = data.filter(d => isSameDay(new Date(d.fullDate), today))
-    } else if (period === "yesterday") {
+    if (period === "yesterday") { 
       filteredData = data.filter(d => isSameDay(new Date(d.fullDate), yesterday))
     } else {
       // Week
@@ -53,7 +50,6 @@ export function Breakdown({ data = [] }: BreakdownProps) {
             <SelectValue placeholder="Select" />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="today">Today</SelectItem>
             <SelectItem value="yesterday">Yesterday</SelectItem>
             <SelectItem value="week">Last 7 Days</SelectItem>
           </SelectContent>
@@ -62,9 +58,9 @@ export function Breakdown({ data = [] }: BreakdownProps) {
       <CardContent className="space-y-4 pt-4 flex-1 flex flex-col justify-between">
         <div className="flex items-center justify-between">
           <span className="text-sm text-muted-foreground text-blue-600 font-medium">
-            {stats.newCustomers} New customers
+             New customers
           </span>
-          <span className="text-sm font-medium text-emerald-600">+</span>
+          <span className="text-md font-medium" style={{color:stats.newCustomers > 0 ? "green" : "black"}}>{stats.newCustomers > 0 ? "+" : ""}{stats.newCustomers}</span>
         </div>
         
         {/* Hidden until we have data
@@ -75,12 +71,12 @@ export function Breakdown({ data = [] }: BreakdownProps) {
         */}
 
         <div className="flex items-center justify-between">
-          <span className="text-sm text-muted-foreground">
-            {stats.churnedCustomers} Churned customers
+          <span className="text-sm font-medium text-muted-foreground">
+            Churned customers
           </span>
-          <span className="text-sm font-medium text-rose-600">-</span>
+          <span className="text-md font-medium" style={{color:stats.churnedCustomers > 0 ? "red" : "black"}} >{stats.churnedCustomers > 0 ? "-" : ""}{stats.churnedCustomers}</span>
         </div>
-
+        
         {/* Hidden until we have data
         <div className="flex items-center justify-between">
           <span className="text-sm text-muted-foreground">0 Reactivations</span>
@@ -93,8 +89,8 @@ export function Breakdown({ data = [] }: BreakdownProps) {
         */}
 
         <div className="pt-4 border-t flex items-center justify-between mt-auto">
-          <span className="text-sm font-medium text-muted-foreground">Net Customers</span>
-          <span className={`text-base font-bold ${stats.netChange >= 0 ? "text-emerald-600" : "text-rose-600"}`}>
+          <span className="text-md font-medium text-muted-foreground">Net Customers</span>
+          <span className={`text-md font-bold ${stats.netChange >= 0 ? "text-emerald-600" : "text-rose-600"}`}> 
             {stats.netChange > 0 ? "+" : ""}{stats.netChange}
           </span>
         </div>
