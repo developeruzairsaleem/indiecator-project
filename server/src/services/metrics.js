@@ -16,18 +16,10 @@ function getUtcEndOfDay(date) {
 async function recalculateHistory(projectId) {
   console.log(`Recalculating history for project ${projectId}...`);
 
-  // 1. Find start date (earliest transaction or 1 year ago)
-  const firstTx = await prisma.transaction.findFirst({
-    where: { projectId, type: 'invoice' },
-    orderBy: { date: 'asc' },
-  });
+  // 1. Find start date (always 1 year ago)
+  let startDate = subDays(new Date(), 365);
 
-  let startDate = firstTx ? firstTx.date : subDays(new Date(), 365);
-  
-  if (!firstTx) {
-    console.log('No transactions found, skipping metrics calculation.');
-    return;
-  }
+  // We proceed even if there are no transactions, to fill zeros.
 
   let currentDate = getUtcStartOfDay(startDate);
   const today = getUtcStartOfDay(new Date());
