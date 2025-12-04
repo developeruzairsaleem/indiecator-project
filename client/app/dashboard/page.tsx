@@ -108,7 +108,7 @@ export default function DashboardPage() {
                     labelFormatter={(label) => `Date: ${label}`}
                     contentStyle={{ borderRadius: '8px', border: 'none', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }}
                   />
-                  <Area 
+                        <Area 
                     type="monotone" 
                     dataKey={selectedMetric} 
                     stroke={metricConfig[selectedMetric].color} 
@@ -118,7 +118,7 @@ export default function DashboardPage() {
                 </AreaChart>
               </ResponsiveContainer>
             </div>
-          </CardContent>
+          </CardContent>  
         </Card>
       </div>
 
