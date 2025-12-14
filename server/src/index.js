@@ -1,29 +1,177 @@
-require('dotenv').config();
-const express = require('express');
-const cors = require('cors');
-const integrationRoutes = require('./routes/integrations');
+/**
+ * Indiecator Server
+ *
+ * A metrics platform for indie developers - like Baremetrics/ChartMogul
+ * but focused on indie devs with simpler needs.
+ *
+ * ARCHITECTURE:
+ * - Users connect their Stripe accounts via OAuth
+ * - We backfill historical data (customers, subscriptions, charges)
+ * - We calculate daily snapshots of metrics (MRR, revenue, churn, etc.)
+ * - Webhooks keep data in sync in real-time
+ * - Daily sync job catches any missed webhooks
+ *
+ * KEY CONCEPTS:
+ * - MRR (Monthly Recurring Revenue) comes from SUBSCRIPTIONS
+ * - Revenue comes from CHARGES (actual money movement)
+ * - Metrics are per INTEGRATION (not project) for accuracy
+ */
+
+require("dotenv").config();
+const express = require("express");
+const cors = require("cors");
+const cron = require("node-cron");
+
+// Routes
+const integrationRoutes = require("./routes/integrations");
+const webhookRoutes = require("./routes/webhooks");
+const metricsRoutes = require("./routes/metrics");
+const transactionRoutes = require("./routes/transactions");
+
+// Services
+const dailySync = require("./services/dailySync");
 
 const app = express();
 const PORT = process.env.PORT || 4000;
 
-const webhookRoutes = require('./routes/webhooks');
-const metricsRoutes = require('./routes/metrics');
+// CORS configuration
+app.use(
+  cors({
+    origin: process.env.FRONTEND_URL || "http://localhost:3000",
+    credentials: true,
+  })
+);
 
-app.use(cors());
+// Webhook routes need raw body for signature verification
+// MUST be mounted BEFORE express.json()
+app.use("/api/webhooks", webhookRoutes);
 
-// Webhook routes need raw body, so we mount them before JSON parser
-app.use('/api/webhooks', webhookRoutes);
-
+// Parse JSON for all other routes
 app.use(express.json());
 
-app.use('/api/integrations', integrationRoutes);
-app.use('/api/metrics', metricsRoutes);
-app.use('/api/transactions', require('./routes/transactions'));
+// API Routes
+app.use("/api/integrations", integrationRoutes);
+app.use("/api/metrics", metricsRoutes);
+app.use("/api/transactions", transactionRoutes);
 
-app.get('/', (req, res) => {
-  res.send('Indiecator API is running');
+// Health check
+app.get("/", (req, res) => {
+  res.json({
+    status: "ok",
+    service: "Indiecator API",
+    version: "1.0.0",
+  });
 });
 
+// Health check with more details
+app.get("/health", async (req, res) => {
+  const prisma = require("./lib/prisma");
+
+  try {
+    // Test database connection
+    await prisma.$queryRaw`SELECT 1`;
+
+    res.json({
+      status: "healthy",
+      database: "connected",
+      timestamp: new Date().toISOString(),
+    });
+  } catch (error) {
+    res.status(500).json({
+      status: "unhealthy",
+      database: "disconnected",
+      error: error.message,
+    });
+  }
+});
+
+/**
+ * POST /api/admin/daily-sync
+ *
+ * Manually trigger daily sync for all integrations.
+ * In production, this should be called by a cron job or scheduled task.
+ *
+ * For security, this endpoint should be protected (API key, etc.)
+ */
+app.post("/api/admin/daily-sync", async (req, res) => {
+  const { apiKey } = req.headers;
+
+  // Simple API key auth for admin endpoints
+  if (process.env.ADMIN_API_KEY && apiKey !== process.env.ADMIN_API_KEY) {
+    return res.status(401).json({ error: "Unauthorized" });
+  }
+
+  try {
+    console.log("[API] Manual daily sync triggered");
+    const results = await dailySync.runDailySync();
+    res.json({
+      message: "Daily sync completed",
+      ...results,
+    });
+  } catch (error) {
+    console.error("[API] Daily sync failed:", error);
+    res
+      .status(500)
+      .json({ error: "Daily sync failed", message: error.message });
+  }
+});
+
+// Error handling middleware
+app.use((err, req, res, next) => {
+  console.error("[Server] Unhandled error:", err);
+  res.status(500).json({ error: "Internal server error" });
+});
+
+// Start server
 app.listen(PORT, () => {
-  console.log(`Server running on port ${PORT}`);
+  console.log(`
+╔═══════════════════════════════════════════════════════════╗
+║                                                           ║
+║   🚀 Indiecator API Server                               ║
+║                                                           ║
+║   Port: ${PORT}                                            ║
+║   Environment: ${
+    process.env.NODE_ENV || "development"
+  }                                                         ║
+║                                                           ║
+║   Endpoints:                                              ║
+║   - GET  /                    Health check                ║
+║   - POST /api/integrations/*  Stripe OAuth flow           ║
+║   - POST /api/webhooks/*      Stripe webhooks             ║
+║   - GET  /api/metrics/*       Business metrics            ║
+║   - GET  /api/transactions/*  Revenue transactions        ║
+║   - POST /api/admin/*         Admin operations            ║
+║                                                           ║
+╚═══════════════════════════════════════════════════════════╝
+  `);
 });
+
+/**
+ * SCHEDULED DAILY SYNC
+ *
+ * Runs every day at 00:05 UTC to:
+ * 1. Sync recent data from Stripe (catches missed webhooks)
+ * 2. Calculate yesterday's final metrics
+ * 3. Calculate today's starting metrics
+ *
+ * Note: If using serverless/edge functions, disable this and
+ * use an external scheduler (Vercel Cron, Railway Cron, etc.)
+ */
+if (process.env.ENABLE_CRON === "true") {
+  cron.schedule(
+    "5 0 * * *",
+    async () => {
+      console.log("[Cron] Running scheduled daily sync...");
+      try {
+        await dailySync.runDailySync();
+        console.log("[Cron] Daily sync completed");
+      } catch (error) {
+        console.error("[Cron] Daily sync failed:", error);
+      }
+    },
+    {
+      timezone: "UTC",
+    }
+  );
+  console.log("[Cron] Daily sync scheduled for 00:05 UTC");
+}

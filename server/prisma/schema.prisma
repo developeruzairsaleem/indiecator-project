@@ -1,5 +1,11 @@
-// This is your Prisma schema file,
-// learn more about it in the docs: https://pris.ly/d/prisma-schema
+// Indiecator - Metrics Platform for Indie Developers
+// Similar to Baremetrics/ChartMogul but focused on indie devs
+//
+// Core Concepts:
+// - MRR (Monthly Recurring Revenue) = calculated from SUBSCRIPTIONS (the contracts)
+// - Revenue = calculated from CHARGES (actual money movement)
+// - Metrics are stored per INTEGRATION (not per project) because each integration
+//   (Stripe account, Paddle account) has its own independent data
 
 generator client {
   provider = "prisma-client-js"
@@ -10,190 +16,337 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
-// Core Hierarchy
+// ============================================================================
+// CORE HIERARCHY: User -> Project -> Integration
+// ============================================================================
 
+// User: The indie developer using our platform
+// Why: Platform authentication and ownership
 model User {
-  id        String    @id @default(uuid())
-  email     String    @unique
-  createdAt DateTime  @default(now())
-  updatedAt DateTime  @updatedAt
+  id        String   @id @default(uuid())
+  email     String   @unique
+  name      String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
-  projects  Project[]
+  // A user can have multiple projects (different products/businesses)
+  projects Project[]
 }
 
+// Project: A business or product the indie dev wants to track
+// Why: Indie devs often have multiple products (SaaS apps, courses, etc.)
+// Examples: "My SaaS App", "My Course Platform", "My Consulting Business"
 model Project {
-  id           String        @id @default(uuid())
-  name         String
-  homeCurrency String        @default("USD") // e.g. "USD", "EUR"
-  timezone     String        @default("UTC")
-  createdAt    DateTime      @default(now())
-  updatedAt    DateTime      @updatedAt
-  
-  userId       String
-  user         User          @relation(fields: [userId], references: [id])
-  
-  integrations Integration[]
-  customers    Customer[]
-  dailyMetrics DailyMetric[]
-  subscriptions Subscription[]
-  transactions  Transaction[]
-  mrrMovements  MrrMovement[]
-}
-
-model Integration {
   id           String   @id @default(uuid())
-  provider     String   // "stripe", "paddle", "shopify"
-  accessToken  String?  // Encrypted
-  refreshToken String?  // Encrypted
-  platformId   String?  // Account ID on the platform
-  isActive     Boolean  @default(true)
+  name         String
+  // Currency for displaying aggregated metrics (when combining integrations)
+  homeCurrency String   @default("USD")
+  timezone     String   @default("UTC")
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
-  
-  projectId    String
-  project      Project  @relation(fields: [projectId], references: [id])
 
-  customers     Customer[]
-  subscriptions Subscription[]
-  transactions  Transaction[]
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // A project can have multiple integrations (Stripe, Paddle, LemonSqueezy)
+  integrations Integration[]
 }
 
-// Business Data
+// Integration: A connection to a payment provider
+// Why: This is the data source. Each integration has its own customers, subscriptions, charges
+// All metrics are calculated PER INTEGRATION because:
+// 1. Data comes from different sources independently
+// 2. Each provider has its own webhooks
+// 3. Allows showing metrics breakdown by provider
+model Integration {
+  id       String @id @default(uuid())
+  // "stripe", "paddle", "lemon_squeezy" - which payment provider
+  provider String
 
-model Customer {
-  id             String   @id @default(uuid())
-  platformId     String   // ID from the source platform (e.g. cus_123)
-  email          String?
-  name           String?
-  country        String?
-  stripeCreatedAt DateTime? // Kept for reference if needed, but platform agnostic is better
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
-  
-  projectId      String
-  project        Project  @relation(fields: [projectId], references: [id])
-  
-  integrationId  String
-  integration    Integration @relation(fields: [integrationId], references: [id])
-  
+  // OAuth credentials (ENCRYPT IN PRODUCTION!)
+  accessToken  String? // API key or OAuth access token
+  refreshToken String? // For OAuth refresh flow
+  // Account ID on the platform (e.g., Stripe acct_xxx, Paddle vendor_xxx)
+  // Why: Used to identify incoming webhooks and for API calls
+  platformId   String?
+
+  isActive Boolean @default(true)
+
+  // Sync tracking
+  // Why: Track when we last synced to know if data is stale
+  lastSyncAt     DateTime? // When backfill/sync last ran
+  lastSyncStatus String? // "success", "failed", "in_progress"
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  projectId String
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  // All business data belongs to an integration
+  customers      Customer[]
   subscriptions  Subscription[]
-  transactions   Transaction[]
-  
+  charges        Charge[]
+  dailySnapshots DailySnapshot[]
+  mrrMovements   MrrMovement[]
+
+  // Unique constraint: one platform account per project
+  // (can't connect same Stripe account twice to same project)
+  @@unique([platformId, projectId])
+}
+
+// ============================================================================
+// BUSINESS DATA: Customer -> Subscription -> Charge
+// ============================================================================
+
+// Customer: End customer of the indie dev's business
+// Why: Core entity - this is who's paying the indie dev
+// Examples: "John Doe who bought the SaaS", "Jane who subscribed to the course"
+model Customer {
+  id                String    @id @default(uuid())
+  // ID from the payment platform (e.g., Stripe cus_xxx)
+  platformId        String
+  email             String?
+  name              String?
+  // Country for geographic analytics
+  country           String?
+  // When customer was created on the payment platform
+  // Why: Needed for customer lifetime calculations
+  platformCreatedAt DateTime?
+
+  // Lifecycle tracking for cohort analysis
+  // Why: Understanding customer journey is key for SaaS metrics
+  firstChargeAt DateTime? // When they first paid (became a paying customer)
+  lastChargeAt  DateTime? // Most recent payment
+  churnedAt     DateTime? // When they cancelled (no more active subscriptions)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  integrationId String
+  integration   Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+
+  subscriptions Subscription[]
+  charges       Charge[]
+
+  // Unique: customer platform ID is unique per integration
   @@unique([platformId, integrationId])
 }
 
+// Subscription: A recurring billing agreement
+// Why: THIS IS WHERE MRR COMES FROM
+// MRR = sum of all active subscriptions normalized to monthly
+// This is the CORE of SaaS metrics - not charges, not invoices
 model Subscription {
-  id                 String    @id @default(uuid())
-  platformId         String    // ID from source (e.g. sub_123)
-  status             String    // active, past_due, canceled, etc.
-  
-  // Billing
-  amount             Int?      // Original currency amount (cents)
-  currency           String?
-  amountHomeCurrency Int?      // Converted to Project home currency
-  exchangeRate       Float?    // Rate used for conversion
-  
-  interval           String?   // month, year
-  quantity           Int       @default(1)
-  
-  // Dates
+  id         String @id @default(uuid())
+  platformId String // Stripe sub_xxx, Paddle subscription_xxx
+
+  // Status determines if this subscription contributes to MRR
+  // "active", "trialing" -> contributes to MRR
+  // "past_due" -> might still contribute (configurable)
+  // "canceled", "incomplete", "unpaid" -> does NOT contribute
+  status String
+
+  // Pricing at time of snapshot (can change via upgrades/downgrades)
+  // Amount is in smallest currency unit (cents for USD)
+  amount        Int // Price per interval (e.g., 1000 = $10.00)
+  currency      String @default("usd")
+  interval      String // "month", "year", "week", "day"
+  intervalCount Int    @default(1) // Billing every X intervals (e.g., 3 months)
+  quantity      Int    @default(1) // Number of seats/units
+
+  // CALCULATED: Monthly Recurring Revenue for this subscription
+  // Why: Pre-calculated for fast aggregation
+  // Formula: (amount * quantity) / intervalToMonths
+  // Example: $120/year = $10/month MRR
+  mrr Int @default(0)
+
+  // Billing cycle dates
   currentPeriodStart DateTime?
   currentPeriodEnd   DateTime?
-  canceledAt         DateTime?
-  startedAt          DateTime?
-  createdAt          DateTime  @default(now())
-  updatedAt          DateTime  @updatedAt
-  
-  customerId         String
-  customer           Customer  @relation(fields: [customerId], references: [id])
-  
-  projectId          String
-  project            Project   @relation(fields: [projectId], references: [id])
-  
-  integrationId      String
-  integration        Integration @relation(fields: [integrationId], references: [id])
-  
-  mrrMovements       MrrMovement[]
-  
+
+  // Lifecycle dates
+  startedAt  DateTime? // When subscription started
+  canceledAt DateTime? // When cancellation was REQUESTED
+  endedAt    DateTime? // When subscription ACTUALLY ended
+  trialStart DateTime?
+  trialEnd   DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  customerId String
+  customer   Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  integrationId String
+  integration   Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+
+  // Track MRR changes over time
+  mrrMovements MrrMovement[]
+
   @@unique([platformId, integrationId])
 }
 
-model Transaction {
-  id                 String   @id @default(uuid())
-  platformId         String   // ID from source (e.g. ch_123, inv_123)
-  type               String   // charge, refund, payout, invoice
-  status             String   // succeeded, pending, failed
-  
-  amount             Int
-  currency           String
-  amountHomeCurrency Int?
-  exchangeRate       Float?
-  
-  date               DateTime
-  periodStart        DateTime? // Service period start
-  periodEnd          DateTime? // Service period end
-  createdAt          DateTime @default(now())
-  updatedAt          DateTime @updatedAt
-  
-  customerId         String?
-  customer           Customer? @relation(fields: [customerId], references: [id])
-  
-  projectId          String
-  project            Project   @relation(fields: [projectId], references: [id])
-  
-  integrationId      String
-  integration        Integration @relation(fields: [integrationId], references: [id])
+// Charge: An actual payment/money movement
+// Why: This is REAL REVENUE - money that actually moved
+// Different from MRR: MRR is theoretical recurring, revenue is actual cash
+model Charge {
+  id         String @id @default(uuid())
+  platformId String // Stripe ch_xxx, pi_xxx
+
+  // succeeded = money actually received
+  // pending, failed = no money yet
+  status String
+
+  // Money amounts (in smallest currency unit - cents)
+  grossAmount Int // What customer paid
+  fee         Int    @default(0) // Payment processor fee (Stripe's cut)
+  netAmount   Int    @default(0) // What indie dev takes home = gross - fee
+  tax         Int    @default(0) // Tax amount (if applicable)
+  currency    String
+
+  // When the charge happened
+  chargeDate DateTime
+
+  // For subscription charges: what period is this for?
+  // Why: Helps with revenue recognition and MRR validation
+  periodStart DateTime?
+  periodEnd   DateTime?
+
+  // Is this a refund? (negative revenue)
+  // Why: Refunds need to be tracked but shown as negative impact
+  // We store refund amount as POSITIVE but isRefund=true
+  isRefund       Boolean @default(false)
+  refundedAmount Int     @default(0) // How much of this charge was refunded
+
+  // Reference to what this charge is for
+  subscriptionPlatformId String? // Stripe sub_xxx if this was for a subscription
+  description            String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  customerId String?
+  customer   Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+
+  integrationId String
+  integration   Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+
+  @@unique([platformId, integrationId])
 }
 
-// Analytics & Meta
+// ============================================================================
+// ANALYTICS: Daily Snapshots and MRR Movements
+// ============================================================================
 
-model CurrencyRate {
-  id           String   @id @default(uuid())
-  date         DateTime
-  fromCurrency String
-  toCurrency   String
-  rate         Float
-  createdAt    DateTime @default(now())
-  
-  @@unique([date, fromCurrency, toCurrency])
+// DailySnapshot: Pre-calculated metrics for each day
+// Why: Calculating metrics on-the-fly is expensive. We snapshot daily.
+// Belongs to INTEGRATION because each integration has independent data
+model DailySnapshot {
+  id   String   @id @default(uuid())
+  date DateTime // UTC start of day (00:00:00.000)
+
+  // === MRR METRICS (from active subscriptions at end of day) ===
+  // Why: MRR is the #1 SaaS metric - shows recurring revenue health
+  mrr Int @default(0) // Total MRR from all active subscriptions
+  arr Int @default(0) // Annual Run Rate = MRR * 12
+
+  // === REVENUE METRICS (actual money that day) ===
+  // Why: Shows real cash flow, not theoretical MRR
+  grossRevenue Int @default(0) // Sum of successful charges
+  fees         Int @default(0) // Sum of payment processor fees
+  refunds      Int @default(0) // Sum of refunds (positive number)
+  netRevenue   Int @default(0) // Take-home = gross - fees - refunds
+
+  // === MRR MOVEMENT (changes in MRR that day) ===
+  // Why: Understanding WHERE MRR changes come from is crucial
+  // newMrr + expansionMrr + reactivationMrr - contractionMrr - churnedMrr = net MRR change
+  newMrr          Int @default(0) // New subscriptions
+  expansionMrr    Int @default(0) // Upgrades
+  contractionMrr  Int @default(0) // Downgrades (stored as positive)
+  churnedMrr      Int @default(0) // Cancellations (stored as positive)
+  reactivationMrr Int @default(0) // Returning customers
+
+  // === CUSTOMER METRICS ===
+  // Why: Customer count trends show business health
+  activeSubscriptions Int @default(0) // Count of subscriptions with status in ['active', 'trialing']
+  activeCustomers     Int @default(0) // Unique customers with active subscriptions
+  newCustomers        Int @default(0) // Customers who got their first active sub today
+  churnedCustomers    Int @default(0) // Customers who lost their last active sub today
+
+  // === RATES (calculated) ===
+  // Why: Percentages are easier to compare than absolute numbers
+  churnRate    Float @default(0) // Customer churn: churnedCustomers / yesterdayActiveCustomers * 100
+  mrrChurnRate Float @default(0) // MRR churn: churnedMrr / yesterdayMrr * 100
+  arpu         Int   @default(0) // Average Revenue Per User: MRR / activeCustomers
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Snapshot belongs to an Integration (not Project!)
+  integrationId String
+  integration   Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+
+  // One snapshot per day per integration
+  @@unique([date, integrationId])
 }
 
-model DailyMetric {
-  id           String   @id @default(uuid())
-  date         DateTime
-  
-  // All in Project Home Currency
-  mrr                 Int @default(0)
-  arr                 Int @default(0)
-  netRevenue          Int @default(0)
-  fees                Int @default(0)
-  
-  activeCustomers     Int @default(0)
-  newCustomers        Int @default(0)
-  churnedCustomers    Int @default(0)
-  churnRate           Float?
-  
-  createdAt           DateTime @default(now())
-  updatedAt           DateTime @updatedAt
-  
-  projectId    String
-  project      Project  @relation(fields: [projectId], references: [id])
-  
-  @@unique([date, projectId])
-}
-
+// MrrMovement: Individual MRR changes
+// Why: Detailed audit trail of every MRR change for debugging and analysis
+// Also powers the MRR movement breakdown in DailySnapshot
 model MrrMovement {
-  id             String   @id @default(uuid())
-  date           DateTime
-  type           String   // NEW, CHURN, EXPANSION, CONTRACTION, REACTIVATION
-  
-  amount         Int      // Change in MRR (Home Currency)
-  
+  id   String   @id @default(uuid())
+  date DateTime // When this movement occurred
+
+  // Type of MRR change
+  // NEW: New subscription from new customer
+  // EXPANSION: Upgrade (more expensive plan, more seats)
+  // CONTRACTION: Downgrade (cheaper plan, fewer seats)
+  // CHURN: Subscription cancelled/ended
+  // REACTIVATION: Previously churned customer came back
+  type String
+
+  // Amount of MRR change (in cents)
+  // Positive for NEW, EXPANSION, REACTIVATION
+  // Negative for CHURN, CONTRACTION
+  amount Int
+
+  // MRR before and after (for this specific subscription)
+  previousMrr Int @default(0)
+  newMrr      Int @default(0)
+
+  // What triggered this? Human-readable reason
+  reason String?
+
   subscriptionId String
-  subscription   Subscription @relation(fields: [subscriptionId], references: [id])
-  
-  projectId      String
-  project        Project  @relation(fields: [projectId], references: [id])
-  
-  createdAt      DateTime @default(now())
+  subscription   Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+
+  integrationId String
+  integration   Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+}
+
+// ============================================================================
+// SYNC JOBS: Track data synchronization
+// ============================================================================
+
+// SyncJob: Track each sync operation
+// Why: Audit trail for debugging and knowing data freshness
+model SyncJob {
+  id        String    @id @default(uuid())
+  type      String // "backfill" (initial), "daily" (scheduled), "webhook" (real-time)
+  status    String // "pending", "running", "completed", "failed"
+  startedAt DateTime  @default(now())
+  endedAt   DateTime?
+  error     String? // Error message if failed
+
+  // Stats about what was synced
+  customersProcessed     Int @default(0)
+  subscriptionsProcessed Int @default(0)
+  chargesProcessed       Int @default(0)
+
+  integrationId String
+
+  createdAt DateTime @default(now())
 }

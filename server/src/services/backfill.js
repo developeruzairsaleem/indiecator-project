@@ -1,69 +1,174 @@
-const stripe = require('../lib/stripe');
-const prisma = require('../lib/prisma');
-const metrics = require('./metrics');
+/**
+ * Backfill Service
+ *
+ * Responsible for initial data sync when a user connects their Stripe account.
+ * Pulls historical data: customers, subscriptions, charges.
+ *
+ * Data Flow:
+ * 1. Sync Customers (needed for foreign keys)
+ * 2. Sync Subscriptions (source of MRR)
+ * 3. Sync Charges (source of Revenue)
+ * 4. Calculate Historical Snapshots
+ *
+ * Note: We do NOT sync invoices separately. Invoices are billing documents.
+ * Charges are the actual money movement we care about.
+ */
 
+const stripe = require("../lib/stripe");
+const prisma = require("../lib/prisma");
+const metrics = require("./metrics");
+
+/**
+ * Calculate MRR from subscription pricing
+ * Normalizes any interval to monthly amount
+ *
+ * @param {number} amount - Price in cents
+ * @param {string} interval - month, year, week, day
+ * @param {number} intervalCount - Every X intervals
+ * @param {number} quantity - Number of seats/units
+ * @returns {number} Monthly Recurring Revenue in cents
+ */
+function calculateMrr(amount, interval, intervalCount = 1, quantity = 1) {
+  const totalAmount = amount * quantity;
+  const intervalsPerMonth = {
+    day: 30.44 / intervalCount,
+    week: 4.35 / intervalCount,
+    month: 1 / intervalCount,
+    year: 1 / (12 * intervalCount),
+  };
+
+  const multiplier = intervalsPerMonth[interval] || 1;
+  return Math.round(totalAmount * multiplier);
+}
+
+/**
+ * Check if subscription status counts toward MRR
+ */
+function isActiveMrrStatus(status) {
+  return ["active", "trialing"].includes(status);
+}
+
+/**
+ * Start the backfill process for an integration
+ */
 async function startBackfill(integrationId) {
-  console.log(`Starting backfill for integration ${integrationId}`);
-  
+  console.log(`[Backfill] Starting for integration ${integrationId}`);
+
+  // Create sync job record
+  const syncJob = await prisma.syncJob.create({
+    data: {
+      type: "backfill",
+      status: "running",
+      integrationId,
+    },
+  });
+
   try {
     const integration = await prisma.integration.findUnique({
       where: { id: integrationId },
     });
 
     if (!integration) {
-      throw new Error('Integration not found');
+      throw new Error("Integration not found");
     }
 
-    const {  accessToken, projectId } = integration;
+    // Update integration status
+    await prisma.integration.update({
+      where: { id: integrationId },
+      data: { lastSyncStatus: "in_progress" },
+    });
 
-    // 1. Sync Customers
-    console.log('Syncing customers...');
-    await syncCustomers(projectId, integrationId, accessToken);
+    const { accessToken } = integration;
+    let stats = { customers: 0, subscriptions: 0, charges: 0 };
 
-    // 2. Sync Subscriptions (Active & Canceled)
-    console.log('Syncing subscriptions...');
-    await syncSubscriptions(projectId, integrationId, accessToken);
+    // 1. Sync Customers first (needed for foreign keys)
+    console.log("[Backfill] Step 1/4: Syncing customers...");
+    stats.customers = await syncCustomers(integrationId, accessToken);
 
-    // 3. Sync Invoices (Historical Data Source)
-    console.log('Syncing invoices...');
-    await syncInvoices(projectId, integrationId, accessToken);
+    // 2. Sync Subscriptions (THIS IS WHERE MRR COMES FROM)
+    console.log("[Backfill] Step 2/4: Syncing subscriptions...");
+    stats.subscriptions = await syncSubscriptions(integrationId, accessToken);
 
-    // 4. Calculate Historical Metrics
-    console.log('Calculating historical metrics...');
-    await metrics.recalculateHistory(projectId);
+    // 3. Sync Charges (THIS IS ACTUAL REVENUE)
+    console.log("[Backfill] Step 3/4: Syncing charges...");
+    stats.charges = await syncCharges(integrationId, accessToken);
 
-    console.log(`Backfill completed for ${integration.platformId}`);
+    // 4. Calculate Historical Daily Snapshots
+    console.log("[Backfill] Step 4/4: Calculating historical metrics...");
+    await metrics.recalculateHistory(integrationId);
+
+    // Update integration and sync job
+    await prisma.integration.update({
+      where: { id: integrationId },
+      data: {
+        lastSyncAt: new Date(),
+        lastSyncStatus: "success",
+      },
+    });
+
+    await prisma.syncJob.update({
+      where: { id: syncJob.id },
+      data: {
+        status: "completed",
+        endedAt: new Date(),
+        customersProcessed: stats.customers,
+        subscriptionsProcessed: stats.subscriptions,
+        chargesProcessed: stats.charges,
+      },
+    });
+
+    console.log(`[Backfill] Completed for ${integration.platformId}`);
+    console.log(
+      `[Backfill] Stats: ${stats.customers} customers, ${stats.subscriptions} subscriptions, ${stats.charges} charges`
+    );
+
+    return stats;
   } catch (error) {
-    console.error(`Backfill failed for integration ${integrationId}:`, error);
+    console.error(`[Backfill] Failed for integration ${integrationId}:`, error);
+
+    await prisma.integration.update({
+      where: { id: integrationId },
+      data: { lastSyncStatus: "failed" },
+    });
+
+    await prisma.syncJob.update({
+      where: { id: syncJob.id },
+      data: {
+        status: "failed",
+        endedAt: new Date(),
+        error: error.message,
+      },
+    });
+
+    throw error;
   }
 }
 
-async function syncCustomers(projectId, integrationId, accessToken) {
+/**
+ * Sync all customers from Stripe
+ * Customers are the foundation - subscriptions and charges reference them
+ */
+async function syncCustomers(integrationId, accessToken) {
   let hasMore = true;
   let startingAfter = undefined;
-  let page = 0;
+  let totalSynced = 0;
 
   while (hasMore) {
-    page++;
-    console.log(`Fetching customers page ${page}...`);
-    const customers = await stripe.customers.list({
-      limit: 100,
-      starting_after: startingAfter,
-    }, { apiKey: accessToken });
-
-    console.log(`Page ${page}: Fetched ${customers.data.length} customers.`);
-    if (customers.data.length > 0) {
-        console.log(`  First: ${customers.data[0].id} (${new Date(customers.data[0].created * 1000).toISOString()})`);
-        console.log(`  Last:  ${customers.data[customers.data.length - 1].id} (${new Date(customers.data[customers.data.length - 1].created * 1000).toISOString()})`);
-    }
+    const customers = await stripe.customers.list(
+      {
+        limit: 100,
+        starting_after: startingAfter,
+      },
+      { apiKey: accessToken }
+    );
 
     for (const customer of customers.data) {
       await prisma.customer.upsert({
         where: {
           platformId_integrationId: {
             platformId: customer.id,
-            integrationId: integrationId,
-          }
+            integrationId,
+          },
         },
         update: {
           email: customer.email,
@@ -72,42 +177,47 @@ async function syncCustomers(projectId, integrationId, accessToken) {
         },
         create: {
           platformId: customer.id,
-          integrationId: integrationId,
-          projectId: projectId,
+          integrationId,
           email: customer.email,
           name: customer.name,
           country: customer.address?.country,
-          stripeCreatedAt: new Date(customer.created * 1000),
+          platformCreatedAt: new Date(customer.created * 1000),
         },
       });
+      totalSynced++;
     }
 
     hasMore = customers.has_more;
-    if (hasMore) {
+    if (hasMore && customers.data.length > 0) {
       startingAfter = customers.data[customers.data.length - 1].id;
     }
   }
+
+  console.log(`[Backfill] Synced ${totalSynced} customers`);
+  return totalSynced;
 }
 
-async function syncSubscriptions(projectId, integrationId, accessToken) {
+/**
+ * Sync all subscriptions from Stripe
+ *
+ * IMPORTANT: MRR comes from subscriptions, NOT from charges/invoices!
+ * - Active subscriptions = current MRR
+ * - Subscription history = MRR over time
+ */
+async function syncSubscriptions(integrationId, accessToken) {
   let hasMore = true;
   let startingAfter = undefined;
-  let page = 0;
+  let totalSynced = 0;
 
   while (hasMore) {
-    page++;
-    console.log(`Fetching subscriptions page ${page}...`);
-    const subscriptions = await stripe.subscriptions.list({
-      limit: 100,
-      status: 'all', // Fetch active, canceled, past_due, etc.
-      starting_after: startingAfter,
-    }, { apiKey: accessToken });
-
-    console.log(`Page ${page}: Fetched ${subscriptions.data.length} subscriptions.`);
-    if (subscriptions.data.length > 0) {
-        console.log(`  First: ${subscriptions.data[0].id} (Start: ${new Date(subscriptions.data[0].start_date * 1000).toISOString()})`);
-        console.log(`  Last:  ${subscriptions.data[subscriptions.data.length - 1].id} (Start: ${new Date(subscriptions.data[subscriptions.data.length - 1].start_date * 1000).toISOString()})`);
-    }
+    const subscriptions = await stripe.subscriptions.list(
+      {
+        limit: 100,
+        status: "all", // Get active, past_due, canceled, trialing, etc.
+        starting_after: startingAfter,
+      },
+      { apiKey: accessToken }
+    );
 
     for (const sub of subscriptions.data) {
       // Find local customer
@@ -115,124 +225,260 @@ async function syncSubscriptions(projectId, integrationId, accessToken) {
         where: {
           platformId_integrationId: {
             platformId: sub.customer,
-            integrationId: integrationId,
-          }
-        }
+            integrationId,
+          },
+        },
       });
 
       if (!customer) {
-        console.warn(`Customer ${sub.customer} not found for subscription ${sub.id}, skipping.`);
+        console.warn(
+          `[Backfill] Customer ${sub.customer} not found for subscription ${sub.id}, skipping`
+        );
         continue;
       }
+
+      // Get pricing from first subscription item
+      const item = sub.items.data[0];
+      if (!item) {
+        console.warn(
+          `[Backfill] Subscription ${sub.id} has no items, skipping`
+        );
+        continue;
+      }
+
+      const amount = item.price.unit_amount || 0;
+      const interval = item.price.recurring?.interval || "month";
+      const intervalCount = item.price.recurring?.interval_count || 1;
+      const quantity = item.quantity || 1;
+
+      // Calculate MRR for this subscription
+      const mrr = isActiveMrrStatus(sub.status)
+        ? calculateMrr(amount, interval, intervalCount, quantity)
+        : 0;
 
       await prisma.subscription.upsert({
         where: {
           platformId_integrationId: {
             platformId: sub.id,
-            integrationId: integrationId,
-          }
+            integrationId,
+          },
         },
         update: {
           status: sub.status,
-          currentPeriodStart: new Date(sub.current_period_start * 1000),
-          currentPeriodEnd: new Date(sub.current_period_end * 1000),
+          amount,
+          currency: sub.currency,
+          interval,
+          intervalCount,
+          quantity,
+          mrr,
+          currentPeriodStart: sub.current_period_start
+            ? new Date(sub.current_period_start * 1000)
+            : null,
+          currentPeriodEnd: sub.current_period_end
+            ? new Date(sub.current_period_end * 1000)
+            : null,
           canceledAt: sub.canceled_at ? new Date(sub.canceled_at * 1000) : null,
+          endedAt: sub.ended_at ? new Date(sub.ended_at * 1000) : null,
         },
         create: {
           platformId: sub.id,
-          integrationId: integrationId,
-          projectId: projectId,
+          integrationId,
           customerId: customer.id,
           status: sub.status,
-          amount: sub.items.data[0]?.price.unit_amount || 0, // Simplified: taking first item
+          amount,
           currency: sub.currency,
-          interval: sub.items.data[0]?.price.recurring?.interval,
-          quantity: sub.items.data[0]?.quantity || 1,
-          currentPeriodStart: new Date(sub.current_period_start * 1000),
-          currentPeriodEnd: new Date(sub.current_period_end * 1000),
+          interval,
+          intervalCount,
+          quantity,
+          mrr,
+          currentPeriodStart: sub.current_period_start
+            ? new Date(sub.current_period_start * 1000)
+            : null,
+          currentPeriodEnd: sub.current_period_end
+            ? new Date(sub.current_period_end * 1000)
+            : null,
+          startedAt: sub.start_date ? new Date(sub.start_date * 1000) : null,
           canceledAt: sub.canceled_at ? new Date(sub.canceled_at * 1000) : null,
-          startedAt: new Date(sub.start_date * 1000),
+          endedAt: sub.ended_at ? new Date(sub.ended_at * 1000) : null,
+          trialStart: sub.trial_start ? new Date(sub.trial_start * 1000) : null,
+          trialEnd: sub.trial_end ? new Date(sub.trial_end * 1000) : null,
         },
       });
+      totalSynced++;
     }
 
     hasMore = subscriptions.has_more;
-    if (hasMore) {
+    if (hasMore && subscriptions.data.length > 0) {
       startingAfter = subscriptions.data[subscriptions.data.length - 1].id;
     }
   }
+
+  console.log(`[Backfill] Synced ${totalSynced} subscriptions`);
+  return totalSynced;
 }
 
-async function syncInvoices(projectId, integrationId, accessToken) {
+/**
+ * Sync all charges from Stripe
+ *
+ * IMPORTANT: Charges are ACTUAL REVENUE (money movement)
+ * - This is different from MRR (theoretical recurring)
+ * - Includes fees for net revenue calculation
+ * - Handles refunds as well
+ */
+async function syncCharges(integrationId, accessToken) {
   let hasMore = true;
   let startingAfter = undefined;
-  let page = 0;
+  let totalSynced = 0;
 
   while (hasMore) {
-    page++;
-    console.log(`Fetching invoices page ${page}...`);
-    const invoices = await stripe.invoices.list({
-      limit: 100,
-      status: 'paid', // Only care about paid invoices for revenue
-      starting_after: startingAfter,
-    }, { apiKey: accessToken });
+    // Expand balance_transaction to get fee details
+    const charges = await stripe.charges.list(
+      {
+        limit: 100,
+        starting_after: startingAfter,
+        expand: ["data.balance_transaction"],
+      },
+      { apiKey: accessToken }
+    );
 
-    console.log(`Page ${page}: Fetched ${invoices.data.length} invoices.`);
-    if (invoices.data.length > 0) {
-        console.log(`  First: ${invoices.data[0].id} (${new Date(invoices.data[0].created * 1000).toISOString()})`);
-        console.log(`  Last:  ${invoices.data[invoices.data.length - 1].id} (${new Date(invoices.data[invoices.data.length - 1].created * 1000).toISOString()})`);
-    }
+    for (const charge of charges.data) {
+      // Find local customer (if exists)
+      let customerId = null;
+      if (charge.customer) {
+        const customer = await prisma.customer.findUnique({
+          where: {
+            platformId_integrationId: {
+              platformId: charge.customer,
+              integrationId,
+            },
+          },
+        });
+        if (customer) {
+          customerId = customer.id;
 
-    for (const invoice of invoices.data) {
-       // Find local customer
-       const customer = await prisma.customer.findUnique({
+          // Update customer lifecycle dates
+          await updateCustomerLifecycle(customer.id, charge);
+        }
+      }
+
+      // Get fee from balance transaction
+      const fee = charge.balance_transaction?.fee || 0;
+      const netAmount = charge.balance_transaction?.net || charge.amount - fee;
+
+      // Upsert the charge
+      await prisma.charge.upsert({
         where: {
           platformId_integrationId: {
-            platformId: invoice.customer,
-            integrationId: integrationId,
-          }
-        }
+            platformId: charge.id,
+            integrationId,
+          },
+        },
+        update: {
+          status: charge.status,
+          grossAmount: charge.amount,
+          fee,
+          netAmount,
+          refundedAmount: charge.amount_refunded || 0,
+          description: charge.description,
+        },
+        create: {
+          platformId: charge.id,
+          integrationId,
+          customerId,
+          status: charge.status,
+          grossAmount: charge.amount,
+          fee,
+          netAmount,
+          currency: charge.currency,
+          chargeDate: new Date(charge.created * 1000),
+          refundedAmount: charge.amount_refunded || 0,
+          isRefund: false,
+          subscriptionPlatformId: charge.invoice ? null : null, // We'd need to expand invoice to get sub
+          description: charge.description,
+        },
       });
+      totalSynced++;
 
-      if (!customer) {
-          console.warn(`Customer ${invoice.customer} not found for invoice ${invoice.id}, skipping.`);
-          continue;
-      }
-
-      // Check if exists
-      const existing = await prisma.transaction.findFirst({
-        where: { 
-            platformId: invoice.id, 
-            integrationId: integrationId 
+      // Handle refunds separately (if any)
+      if (charge.refunds && charge.refunds.data.length > 0) {
+        for (const refund of charge.refunds.data) {
+          await prisma.charge.upsert({
+            where: {
+              platformId_integrationId: {
+                platformId: refund.id,
+                integrationId,
+              },
+            },
+            update: {
+              status: refund.status,
+              grossAmount: refund.amount,
+              netAmount: refund.amount, // Refund amount (will be shown as negative in calculations)
+              description: `Refund for ${charge.id}`,
+            },
+            create: {
+              platformId: refund.id,
+              integrationId,
+              customerId,
+              status: refund.status,
+              grossAmount: refund.amount,
+              fee: 0, // Stripe usually doesn't return fees on refunds
+              netAmount: refund.amount,
+              currency: refund.currency,
+              chargeDate: new Date(refund.created * 1000),
+              isRefund: true,
+              description: `Refund for ${charge.id}`,
+            },
+          });
+          totalSynced++;
         }
-      });
-
-      if (!existing) {
-        await prisma.transaction.create({
-            data: {
-                platformId: invoice.id,
-                type: 'invoice',
-                status: invoice.status,
-                amount: invoice.amount_paid,
-                currency: invoice.currency,
-                date: new Date(invoice.created * 1000),
-                periodStart: new Date(invoice.period_start * 1000),
-                periodEnd: new Date(invoice.period_end * 1000),
-                projectId: projectId,
-                integrationId: integrationId,
-                customerId: customer.id,
-            }
-        });
       }
     }
 
-    hasMore = invoices.has_more;
-    if (hasMore) {
-      startingAfter = invoices.data[invoices.data.length - 1].id;
+    hasMore = charges.has_more;
+    if (hasMore && charges.data.length > 0) {
+      startingAfter = charges.data[charges.data.length - 1].id;
     }
+  }
+
+  console.log(`[Backfill] Synced ${totalSynced} charges (including refunds)`);
+  return totalSynced;
+}
+
+/**
+ * Update customer lifecycle dates based on charge
+ */
+async function updateCustomerLifecycle(customerId, charge) {
+  if (charge.status !== "succeeded") return;
+
+  const customer = await prisma.customer.findUnique({
+    where: { id: customerId },
+  });
+
+  if (!customer) return;
+
+  const chargeDate = new Date(charge.created * 1000);
+  const updates = {};
+
+  // First charge ever?
+  if (!customer.firstChargeAt || chargeDate < customer.firstChargeAt) {
+    updates.firstChargeAt = chargeDate;
+  }
+
+  // Most recent charge?
+  if (!customer.lastChargeAt || chargeDate > customer.lastChargeAt) {
+    updates.lastChargeAt = chargeDate;
+  }
+
+  if (Object.keys(updates).length > 0) {
+    await prisma.customer.update({
+      where: { id: customerId },
+      data: updates,
+    });
   }
 }
 
 module.exports = {
   startBackfill,
+  calculateMrr,
+  isActiveMrrStatus,
 };

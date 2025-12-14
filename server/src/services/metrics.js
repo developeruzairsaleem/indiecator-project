@@ -1,169 +1,424 @@
-const prisma = require('../lib/prisma');
-const { subDays, differenceInDays, addDays, isBefore } = require('date-fns');
+/**
+ * Metrics Service
+ *
+ * Calculates and stores daily snapshots of business metrics.
+ *
+ * KEY CONCEPTS:
+ * - MRR (Monthly Recurring Revenue) = sum of all active subscriptions normalized to monthly
+ * - Revenue = actual money from charges (real cash flow)
+ * - These are DIFFERENT: MRR is theoretical, Revenue is actual
+ *
+ * CALCULATION RULES:
+ * - MRR from SUBSCRIPTIONS where status in ['active', 'trialing']
+ * - Revenue from CHARGES where status = 'succeeded' and isRefund = false
+ * - Refunds from CHARGES where isRefund = true
+ */
 
+const prisma = require("../lib/prisma");
+const { subDays } = require("date-fns");
+
+/**
+ * Get UTC start of day
+ */
 function getUtcStartOfDay(date) {
   const d = new Date(date);
   d.setUTCHours(0, 0, 0, 0);
   return d;
 }
 
+/**
+ * Get UTC end of day
+ */
 function getUtcEndOfDay(date) {
   const d = new Date(date);
   d.setUTCHours(23, 59, 59, 999);
   return d;
 }
 
-async function recalculateHistory(projectId) {
-  console.log(`Recalculating history for project ${projectId}...`);
+/**
+ * Recalculate all historical metrics for an integration
+ * Called after backfill or when we need to rebuild metrics
+ *
+ * @param {string} integrationId - Integration to calculate metrics for
+ * @param {number} daysBack - How many days of history (default 365)
+ */
+async function recalculateHistory(integrationId, daysBack = 365) {
+  console.log(
+    `[Metrics] Recalculating ${daysBack} days of history for integration ${integrationId}`
+  );
 
-  // 1. Find start date (always 1 year ago)
-  let startDate = subDays(new Date(), 365);
+  const integration = await prisma.integration.findUnique({
+    where: { id: integrationId },
+  });
 
-  // We proceed even if there are no transactions, to fill zeros.
-
-  let currentDate = getUtcStartOfDay(startDate);
-  const today = getUtcStartOfDay(new Date());
-
-  // Loop until today (inclusive)
-  while (currentDate <= today) {
-    await calculateDailyMetrics(projectId, currentDate);
-    // Add 1 day in UTC
-    currentDate.setUTCDate(currentDate.getUTCDate() + 1);
+  if (!integration) {
+    throw new Error("Integration not found");
   }
 
-  console.log('History recalculation complete.');
+  // Find the earliest relevant date
+  // Either daysBack ago or when first data exists
+  const startDate = getUtcStartOfDay(subDays(new Date(), daysBack));
+  const today = getUtcStartOfDay(new Date());
+
+  let currentDate = new Date(startDate);
+  let daysProcessed = 0;
+
+  // Process each day
+  while (currentDate <= today) {
+    await calculateDailySnapshot(integrationId, currentDate);
+    currentDate.setUTCDate(currentDate.getUTCDate() + 1);
+    daysProcessed++;
+
+    // Log progress every 30 days
+    if (daysProcessed % 30 === 0) {
+      console.log(`[Metrics] Processed ${daysProcessed} days...`);
+    }
+  }
+
+  console.log(
+    `[Metrics] History recalculation complete. ${daysProcessed} days processed.`
+  );
 }
 
-async function calculateDailyMetrics(projectId, date) {
+/**
+ * Calculate and store metrics for a single day
+ * This is the CORE function - called for historical backfill and daily updates
+ *
+ * @param {string} integrationId - Integration to calculate for
+ * @param {Date} date - The day to calculate (UTC start of day)
+ */
+async function calculateDailySnapshot(integrationId, date) {
   const dayStart = getUtcStartOfDay(date);
   const dayEnd = getUtcEndOfDay(date);
 
-  // Find all invoices that are "active" on this day
-  // Active means: periodStart <= dayEnd AND periodEnd > dayEnd
-  const activeInvoices = await prisma.transaction.findMany({
+  // === 1. CALCULATE MRR FROM SUBSCRIPTIONS ===
+  // MRR = sum of mrr field from all active subscriptions
+  // A subscription is "active" on this day if:
+  // - status is 'active' or 'trialing'
+  // - startedAt <= dayEnd (started before or during this day)
+  // - endedAt is null OR endedAt > dayEnd (hasn't ended yet as of this day)
+
+  // For historical accuracy, we need to determine status AS OF that day
+  // Since we don't store status history, we use current status but filter by dates
+  const activeSubscriptions = await prisma.subscription.findMany({
     where: {
-      projectId,
-      type: 'invoice',
-      status: 'paid',
-      periodStart: { lte: dayEnd },
-      periodEnd: { gt: dayEnd }, // Must be active at the END of the day (UTC)
+      integrationId,
+      status: { in: ["active", "trialing", "past_due"] },
+      // Started before end of this day
+      startedAt: { lte: dayEnd },
+      // AND (not ended OR ended after this day)
+      OR: [{ endedAt: null }, { endedAt: { gt: dayEnd } }],
+    },
+    include: {
+      customer: true,
     },
   });
 
+  // Also get subscriptions that were canceled on or before this day
+  // These should NOT count toward MRR
+  const canceledSubs = await prisma.subscription.findMany({
+    where: {
+      integrationId,
+      status: "canceled",
+      // Was active at some point (started before this day)
+      startedAt: { lte: dayEnd },
+      // But ended on or before this day
+      endedAt: { lte: dayEnd },
+    },
+  });
+
+  // Calculate totals
   let mrr = 0;
   const activeCustomerIds = new Set();
 
-  for (const inv of activeInvoices) {
-    if (!inv.periodStart || !inv.periodEnd) continue;
-
-    const durationDays = differenceInDays(inv.periodEnd, inv.periodStart);
-    if (durationDays <= 0) continue;
-
-    // Normalize to monthly amount
-    const monthlyAmount = (inv.amount / durationDays) * 30.44;
-    
-    mrr += monthlyAmount;
-    if (inv.customerId) activeCustomerIds.add(inv.customerId);
+  for (const sub of activeSubscriptions) {
+    mrr += sub.mrr || 0;
+    activeCustomerIds.add(sub.customerId);
   }
 
+  const arr = mrr * 12;
   const activeCustomers = activeCustomerIds.size;
+  const activeSubscriptionCount = activeSubscriptions.length;
 
-  // Calculate Daily Revenue (Net Revenue - currently Gross as we don't track fees/refunds yet)
-  const dayTransactions = await prisma.transaction.findMany({
+  // === 2. CALCULATE REVENUE FROM CHARGES ===
+  // Revenue = actual money movement on this day
+
+  const dayCharges = await prisma.charge.findMany({
     where: {
-      projectId,
-      type: 'invoice',
-      status: 'paid',
-      date: {
+      integrationId,
+      chargeDate: {
+        gte: dayStart,
+        lte: dayEnd,
+      },
+      status: "succeeded",
+      isRefund: false,
+    },
+  });
+
+  const dayRefunds = await prisma.charge.findMany({
+    where: {
+      integrationId,
+      chargeDate: {
+        gte: dayStart,
+        lte: dayEnd,
+      },
+      isRefund: true,
+    },
+  });
+
+  const grossRevenue = dayCharges.reduce((sum, c) => sum + c.grossAmount, 0);
+  const fees = dayCharges.reduce((sum, c) => sum + c.fee, 0);
+  const refunds = dayRefunds.reduce((sum, c) => sum + c.grossAmount, 0);
+  const netRevenue = grossRevenue - fees - refunds;
+
+  // === 3. CALCULATE MRR MOVEMENTS ===
+  // Compare with yesterday to understand changes
+
+  const yesterday = new Date(dayStart);
+  yesterday.setUTCDate(yesterday.getUTCDate() - 1);
+
+  const yesterdaySnapshot = await prisma.dailySnapshot.findUnique({
+    where: {
+      date_integrationId: {
+        date: getUtcStartOfDay(yesterday),
+        integrationId,
+      },
+    },
+  });
+
+  // For MRR movements, we look at subscription changes that day
+  const newSubscriptions = await prisma.subscription.findMany({
+    where: {
+      integrationId,
+      status: { in: ["active", "trialing"] },
+      startedAt: {
         gte: dayStart,
         lte: dayEnd,
       },
     },
   });
 
-  const netRevenue = dayTransactions.reduce((sum, t) => sum + t.amount, 0);
-  const arr = mrr * 12;
-
-  // Calculate Churn (Simplified: compare with yesterday)
-  const yesterday = new Date(dayStart);
-  yesterday.setUTCDate(yesterday.getUTCDate() - 1);
-  
-  const yesterdayMetric = await prisma.dailyMetric.findUnique({
+  const endedSubscriptions = await prisma.subscription.findMany({
     where: {
-      date_projectId: {
-        date: yesterday,
-        projectId,
-      }
-    }
+      integrationId,
+      endedAt: {
+        gte: dayStart,
+        lte: dayEnd,
+      },
+    },
   });
 
-  let churnedCustomers = 0;
-  let newCustomers = 0;
-  let churnRate = 0;
-  
-  if (yesterdayMetric) {
-    // Fetch yesterday's active invoices to get IDs
-    const yesterdayInvoices = await prisma.transaction.findMany({
-        where: {
-          projectId,
-          type: 'invoice',
-          status: 'paid',
-          periodStart: { lte: getUtcEndOfDay(yesterday) },
-          periodEnd: { gt: getUtcEndOfDay(yesterday) },
-        },
-        select: { customerId: true }
-    });
-    
-    const yesterdayIds = new Set(yesterdayInvoices.map(i => i.customerId).filter(Boolean));
-    
-    for (const id of activeCustomerIds) {
-        if (!yesterdayIds.has(id)) newCustomers++;
-    }
-    
-    for (const id of yesterdayIds) {
-        if (!activeCustomerIds.has(id)) churnedCustomers++;
-    }
+  // Calculate MRR movements (simplified - full implementation would track plan changes)
+  const newMrr = newSubscriptions.reduce((sum, s) => sum + (s.mrr || 0), 0);
+  const churnedMrr = endedSubscriptions.reduce(
+    (sum, s) => sum + (s.mrr || 0),
+    0
+  );
 
-    if (yesterdayMetric.activeCustomers > 0) {
-        churnRate = (churnedCustomers / yesterdayMetric.activeCustomers) * 100;
-    }
-  } else {
-      // First day, all are new
-      newCustomers = activeCustomers;
+  // TODO: For expansion/contraction, we'd need to track subscription updates
+  // This requires storing subscription history or MRR movements on each change
+  const expansionMrr = 0;
+  const contractionMrr = 0;
+  const reactivationMrr = 0;
+
+  // === 4. CALCULATE CUSTOMER CHANGES ===
+  // New customers = customers who got their first subscription today
+  // Churned customers = customers who lost their last subscription today
+
+  let yesterdayCustomerIds = new Set();
+  if (yesterdaySnapshot) {
+    // Get yesterday's active customers
+    const yesterdaySubs = await prisma.subscription.findMany({
+      where: {
+        integrationId,
+        status: { in: ["active", "trialing", "past_due"] },
+        startedAt: { lte: getUtcEndOfDay(yesterday) },
+        OR: [{ endedAt: null }, { endedAt: { gt: getUtcEndOfDay(yesterday) } }],
+      },
+      select: { customerId: true },
+    });
+    yesterdayCustomerIds = new Set(yesterdaySubs.map((s) => s.customerId));
   }
 
-  // Upsert Metric
-  await prisma.dailyMetric.upsert({
+  let newCustomers = 0;
+  let churnedCustomers = 0;
+
+  for (const customerId of activeCustomerIds) {
+    if (!yesterdayCustomerIds.has(customerId)) {
+      newCustomers++;
+    }
+  }
+
+  for (const customerId of yesterdayCustomerIds) {
+    if (!activeCustomerIds.has(customerId)) {
+      churnedCustomers++;
+    }
+  }
+
+  // === 5. CALCULATE RATES ===
+  const yesterdayActiveCustomers = yesterdaySnapshot?.activeCustomers || 0;
+  const yesterdayMrr = yesterdaySnapshot?.mrr || 0;
+
+  const churnRate =
+    yesterdayActiveCustomers > 0
+      ? (churnedCustomers / yesterdayActiveCustomers) * 100
+      : 0;
+
+  const mrrChurnRate = yesterdayMrr > 0 ? (churnedMrr / yesterdayMrr) * 100 : 0;
+
+  const arpu = activeCustomers > 0 ? Math.round(mrr / activeCustomers) : 0;
+
+  // === 6. SAVE SNAPSHOT ===
+  await prisma.dailySnapshot.upsert({
     where: {
-      date_projectId: {
+      date_integrationId: {
         date: dayStart,
-        projectId,
-      }
+        integrationId,
+      },
     },
     update: {
-      mrr: Math.round(mrr),
-      arr: Math.round(arr),
-      netRevenue: Math.round(netRevenue),
+      mrr,
+      arr,
+      grossRevenue,
+      fees,
+      refunds,
+      netRevenue,
+      newMrr,
+      expansionMrr,
+      contractionMrr,
+      churnedMrr,
+      reactivationMrr,
+      activeSubscriptions: activeSubscriptionCount,
       activeCustomers,
       newCustomers,
       churnedCustomers,
       churnRate,
+      mrrChurnRate,
+      arpu,
     },
     create: {
       date: dayStart,
-      projectId,
-      mrr: Math.round(mrr),
-      arr: Math.round(arr),
-      netRevenue: Math.round(netRevenue),
+      integrationId,
+      mrr,
+      arr,
+      grossRevenue,
+      fees,
+      refunds,
+      netRevenue,
+      newMrr,
+      expansionMrr,
+      contractionMrr,
+      churnedMrr,
+      reactivationMrr,
+      activeSubscriptions: activeSubscriptionCount,
       activeCustomers,
       newCustomers,
       churnedCustomers,
       churnRate,
+      mrrChurnRate,
+      arpu,
     },
   });
 }
 
+/**
+ * Calculate today's metrics for an integration
+ * Called by webhooks after real-time updates
+ */
+async function calculateTodayMetrics(integrationId) {
+  await calculateDailySnapshot(integrationId, new Date());
+}
+
+/**
+ * Get aggregated metrics for a project (across all integrations)
+ * Used when user wants to see combined metrics
+ */
+async function getProjectMetrics(projectId, startDate, endDate) {
+  // Get all integrations for this project
+  const integrations = await prisma.integration.findMany({
+    where: { projectId, isActive: true },
+    select: { id: true },
+  });
+
+  const integrationIds = integrations.map((i) => i.id);
+
+  if (integrationIds.length === 0) {
+    return [];
+  }
+
+  // Get all snapshots for all integrations in date range
+  const snapshots = await prisma.dailySnapshot.findMany({
+    where: {
+      integrationId: { in: integrationIds },
+      date: {
+        gte: startDate,
+        lte: endDate,
+      },
+    },
+    orderBy: { date: "asc" },
+  });
+
+  // Group by date and aggregate
+  const byDate = new Map();
+
+  for (const snapshot of snapshots) {
+    const dateKey = snapshot.date.toISOString().split("T")[0];
+
+    if (!byDate.has(dateKey)) {
+      byDate.set(dateKey, {
+        date: snapshot.date,
+        mrr: 0,
+        arr: 0,
+        grossRevenue: 0,
+        fees: 0,
+        refunds: 0,
+        netRevenue: 0,
+        newMrr: 0,
+        expansionMrr: 0,
+        contractionMrr: 0,
+        churnedMrr: 0,
+        reactivationMrr: 0,
+        activeSubscriptions: 0,
+        activeCustomers: 0,
+        newCustomers: 0,
+        churnedCustomers: 0,
+      });
+    }
+
+    const agg = byDate.get(dateKey);
+    agg.mrr += snapshot.mrr;
+    agg.arr += snapshot.arr;
+    agg.grossRevenue += snapshot.grossRevenue;
+    agg.fees += snapshot.fees;
+    agg.refunds += snapshot.refunds;
+    agg.netRevenue += snapshot.netRevenue;
+    agg.newMrr += snapshot.newMrr;
+    agg.expansionMrr += snapshot.expansionMrr;
+    agg.contractionMrr += snapshot.contractionMrr;
+    agg.churnedMrr += snapshot.churnedMrr;
+    agg.reactivationMrr += snapshot.reactivationMrr;
+    agg.activeSubscriptions += snapshot.activeSubscriptions;
+    agg.activeCustomers += snapshot.activeCustomers;
+    agg.newCustomers += snapshot.newCustomers;
+    agg.churnedCustomers += snapshot.churnedCustomers;
+  }
+
+  // Calculate derived metrics and convert to array
+  return Array.from(byDate.values()).map((agg) => ({
+    ...agg,
+    churnRate:
+      agg.activeCustomers > 0
+        ? (agg.churnedCustomers / agg.activeCustomers) * 100
+        : 0,
+    mrrChurnRate: agg.mrr > 0 ? (agg.churnedMrr / agg.mrr) * 100 : 0,
+    arpu:
+      agg.activeCustomers > 0 ? Math.round(agg.mrr / agg.activeCustomers) : 0,
+  }));
+}
+
 module.exports = {
   recalculateHistory,
-  calculateDailyMetrics,
+  calculateDailySnapshot,
+  calculateTodayMetrics,
+  getProjectMetrics,
 };
