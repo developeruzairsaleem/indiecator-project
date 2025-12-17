@@ -165,12 +165,13 @@ async function syncRecentCharges(integrationId, accessToken, createdAfter) {
   let totalSynced = 0;
 
   while (hasMore) {
+    // Expand balance_transaction for fees and invoice for subscription/period data
     const charges = await stripe.charges.list(
       {
         limit: 100,
         created: { gte: createdAfter },
         starting_after: startingAfter,
-        expand: ["data.balance_transaction"],
+        expand: ["data.balance_transaction", "data.invoice"],
       },
       { apiKey: accessToken }
     );
@@ -193,6 +194,17 @@ async function syncRecentCharges(integrationId, accessToken, createdAfter) {
       const fee = charge.balance_transaction?.fee || 0;
       const netAmount = charge.balance_transaction?.net || charge.amount - fee;
 
+      // Extract subscription ID and billing period from invoice
+      const invoice =
+        typeof charge.invoice === "object" ? charge.invoice : null;
+      const subscriptionPlatformId = invoice?.subscription || null;
+      const periodStart = invoice?.period_start
+        ? new Date(invoice.period_start * 1000)
+        : null;
+      const periodEnd = invoice?.period_end
+        ? new Date(invoice.period_end * 1000)
+        : null;
+
       // Upsert charge (won't duplicate if webhook already created it)
       await prisma.charge.upsert({
         where: {
@@ -207,6 +219,10 @@ async function syncRecentCharges(integrationId, accessToken, createdAfter) {
           fee,
           netAmount,
           refundedAmount: charge.amount_refunded || 0,
+          // Also update subscription/period in case they were missing
+          subscriptionPlatformId,
+          periodStart,
+          periodEnd,
         },
         create: {
           platformId: charge.id,
@@ -220,6 +236,9 @@ async function syncRecentCharges(integrationId, accessToken, createdAfter) {
           chargeDate: new Date(charge.created * 1000),
           refundedAmount: charge.amount_refunded || 0,
           isRefund: false,
+          subscriptionPlatformId,
+          periodStart,
+          periodEnd,
           description: charge.description,
         },
       });

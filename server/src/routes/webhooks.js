@@ -370,6 +370,18 @@ async function handleChargeSucceeded(charge, connectedAccountId) {
     netAmount = charge.balance_transaction.net || charge.amount - fee;
   }
 
+  // Extract subscription ID and billing period from invoice (if expanded)
+  // Webhook payloads may have invoice as string ID or expanded object
+  // If it's just a string, we can't get period data - daily sync will fill it in later
+  const invoice = typeof charge.invoice === "object" ? charge.invoice : null;
+  const subscriptionPlatformId = invoice?.subscription || null;
+  const periodStart = invoice?.period_start
+    ? new Date(invoice.period_start * 1000)
+    : null;
+  const periodEnd = invoice?.period_end
+    ? new Date(invoice.period_end * 1000)
+    : null;
+
   await prisma.charge.upsert({
     where: {
       platformId_integrationId: {
@@ -383,6 +395,10 @@ async function handleChargeSucceeded(charge, connectedAccountId) {
       fee,
       netAmount,
       description: charge.description,
+      // Update subscription/period if we have them (won't overwrite with null if already set)
+      ...(subscriptionPlatformId && { subscriptionPlatformId }),
+      ...(periodStart && { periodStart }),
+      ...(periodEnd && { periodEnd }),
     },
     create: {
       platformId: charge.id,
@@ -395,6 +411,9 @@ async function handleChargeSucceeded(charge, connectedAccountId) {
       currency: charge.currency,
       chargeDate: new Date(charge.created * 1000),
       isRefund: false,
+      subscriptionPlatformId,
+      periodStart,
+      periodEnd,
       description: charge.description,
     },
   });

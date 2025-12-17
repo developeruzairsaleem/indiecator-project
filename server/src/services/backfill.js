@@ -331,12 +331,12 @@ async function syncCharges(integrationId, accessToken) {
   let totalSynced = 0;
 
   while (hasMore) {
-    // Expand balance_transaction to get fee details
+    // Expand balance_transaction for fees and invoice for subscription/period data
     const charges = await stripe.charges.list(
       {
         limit: 100,
         starting_after: startingAfter,
-        expand: ["data.balance_transaction"],
+        expand: ["data.balance_transaction", "data.invoice"],
       },
       { apiKey: accessToken }
     );
@@ -365,6 +365,18 @@ async function syncCharges(integrationId, accessToken) {
       const fee = charge.balance_transaction?.fee || 0;
       const netAmount = charge.balance_transaction?.net || charge.amount - fee;
 
+      // Extract subscription ID and billing period from invoice
+      // invoice can be null (one-time charge), string (ID only), or object (expanded)
+      const invoice =
+        typeof charge.invoice === "object" ? charge.invoice : null;
+      const subscriptionPlatformId = invoice?.subscription || null;
+      const periodStart = invoice?.period_start
+        ? new Date(invoice.period_start * 1000)
+        : null;
+      const periodEnd = invoice?.period_end
+        ? new Date(invoice.period_end * 1000)
+        : null;
+
       // Upsert the charge
       await prisma.charge.upsert({
         where: {
@@ -380,6 +392,10 @@ async function syncCharges(integrationId, accessToken) {
           netAmount,
           refundedAmount: charge.amount_refunded || 0,
           description: charge.description,
+          // Also update these fields in case they were missing before
+          subscriptionPlatformId,
+          periodStart,
+          periodEnd,
         },
         create: {
           platformId: charge.id,
@@ -393,7 +409,9 @@ async function syncCharges(integrationId, accessToken) {
           chargeDate: new Date(charge.created * 1000),
           refundedAmount: charge.amount_refunded || 0,
           isRefund: false,
-          subscriptionPlatformId: charge.invoice ? null : null, // We'd need to expand invoice to get sub
+          subscriptionPlatformId,
+          periodStart,
+          periodEnd,
           description: charge.description,
         },
       });
