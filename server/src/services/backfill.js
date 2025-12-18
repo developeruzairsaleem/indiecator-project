@@ -2,13 +2,15 @@
  * Backfill Service
  *
  * Responsible for initial data sync when a user connects their Stripe account.
- * Pulls historical data: customers, subscriptions, charges.
+ * Pulls historical data: products, prices, customers, subscriptions, charges.
  *
  * Data Flow:
- * 1. Sync Customers (needed for foreign keys)
- * 2. Sync Subscriptions (source of MRR)
- * 3. Sync Charges (source of Revenue)
- * 4. Calculate Historical Snapshots
+ * 1. Sync Products (needed for plan analytics)
+ * 2. Sync Prices (links products to subscriptions)
+ * 3. Sync Customers (needed for foreign keys)
+ * 4. Sync Subscriptions (source of MRR, linked to prices)
+ * 5. Sync Charges (source of Revenue, linked to prices)
+ * 6. Calculate Historical Snapshots
  *
  * Note: We do NOT sync invoices separately. Invoices are billing documents.
  * Charges are the actual money movement we care about.
@@ -79,22 +81,36 @@ async function startBackfill(integrationId) {
     });
 
     const { accessToken } = integration;
-    let stats = { customers: 0, subscriptions: 0, charges: 0 };
+    let stats = {
+      products: 0,
+      prices: 0,
+      customers: 0,
+      subscriptions: 0,
+      charges: 0,
+    };
 
-    // 1. Sync Customers first (needed for foreign keys)
-    console.log("[Backfill] Step 1/4: Syncing customers...");
+    // 1. Sync Products first (needed for plan hierarchy)
+    console.log("[Backfill] Step 1/6: Syncing products...");
+    stats.products = await syncProducts(integrationId, accessToken);
+
+    // 2. Sync Prices (links products to subscriptions)
+    console.log("[Backfill] Step 2/6: Syncing prices...");
+    stats.prices = await syncPrices(integrationId, accessToken);
+
+    // 3. Sync Customers (needed for foreign keys)
+    console.log("[Backfill] Step 3/6: Syncing customers...");
     stats.customers = await syncCustomers(integrationId, accessToken);
 
-    // 2. Sync Subscriptions (THIS IS WHERE MRR COMES FROM)
-    console.log("[Backfill] Step 2/4: Syncing subscriptions...");
+    // 4. Sync Subscriptions (THIS IS WHERE MRR COMES FROM)
+    console.log("[Backfill] Step 4/6: Syncing subscriptions...");
     stats.subscriptions = await syncSubscriptions(integrationId, accessToken);
 
-    // 3. Sync Charges (THIS IS ACTUAL REVENUE)
-    console.log("[Backfill] Step 3/4: Syncing charges...");
+    // 5. Sync Charges (THIS IS ACTUAL REVENUE)
+    console.log("[Backfill] Step 5/6: Syncing charges...");
     stats.charges = await syncCharges(integrationId, accessToken);
 
-    // 4. Calculate Historical Daily Snapshots
-    console.log("[Backfill] Step 4/4: Calculating historical metrics...");
+    // 6. Calculate Historical Daily Snapshots
+    console.log("[Backfill] Step 6/6: Calculating historical metrics...");
     await metrics.recalculateHistory(integrationId);
 
     // Update integration and sync job
@@ -119,7 +135,7 @@ async function startBackfill(integrationId) {
 
     console.log(`[Backfill] Completed for ${integration.platformId}`);
     console.log(
-      `[Backfill] Stats: ${stats.customers} customers, ${stats.subscriptions} subscriptions, ${stats.charges} charges`
+      `[Backfill] Stats: ${stats.products} products, ${stats.prices} prices, ${stats.customers} customers, ${stats.subscriptions} subscriptions, ${stats.charges} charges`
     );
 
     return stats;
@@ -142,6 +158,145 @@ async function startBackfill(integrationId) {
 
     throw error;
   }
+}
+
+/**
+ * Sync all products from Stripe
+ * Products represent the plans (Pro, Ultra, etc.)
+ */
+async function syncProducts(integrationId, accessToken) {
+  let hasMore = true;
+  let startingAfter = undefined;
+  let totalSynced = 0;
+
+  while (hasMore) {
+    const products = await stripe.products.list(
+      {
+        limit: 100,
+        starting_after: startingAfter,
+      },
+      { apiKey: accessToken }
+    );
+
+    for (const product of products.data) {
+      await prisma.product.upsert({
+        where: {
+          platformId_integrationId: {
+            platformId: product.id,
+            integrationId,
+          },
+        },
+        update: {
+          name: product.name,
+          description: product.description,
+          isActive: product.active,
+        },
+        create: {
+          platformId: product.id,
+          integrationId,
+          name: product.name,
+          description: product.description,
+          isActive: product.active,
+        },
+      });
+      totalSynced++;
+    }
+
+    hasMore = products.has_more;
+    if (hasMore && products.data.length > 0) {
+      startingAfter = products.data[products.data.length - 1].id;
+    }
+  }
+
+  console.log(`[Backfill] Synced ${totalSynced} products`);
+  return totalSynced;
+}
+
+/**
+ * Sync all prices from Stripe
+ * Prices are the specific pricing options (Pro Monthly $10, Pro Yearly $100)
+ */
+async function syncPrices(integrationId, accessToken) {
+  let hasMore = true;
+  let startingAfter = undefined;
+  let totalSynced = 0;
+
+  while (hasMore) {
+    const prices = await stripe.prices.list(
+      {
+        limit: 100,
+        starting_after: startingAfter,
+        expand: ["data.product"],
+      },
+      { apiKey: accessToken }
+    );
+
+    for (const price of prices.data) {
+      // Get the product ID (could be string or expanded object)
+      const productPlatformId =
+        typeof price.product === "object" ? price.product.id : price.product;
+
+      // Find our local product
+      const product = await prisma.product.findUnique({
+        where: {
+          platformId_integrationId: {
+            platformId: productPlatformId,
+            integrationId,
+          },
+        },
+      });
+
+      if (!product) {
+        console.warn(
+          `[Backfill] Product ${productPlatformId} not found for price ${price.id}, skipping`
+        );
+        continue;
+      }
+
+      // Only sync recurring prices (not one-time)
+      if (price.type !== "recurring") {
+        continue;
+      }
+
+      await prisma.price.upsert({
+        where: {
+          platformId_integrationId: {
+            platformId: price.id,
+            integrationId,
+          },
+        },
+        update: {
+          nickname: price.nickname,
+          amount: price.unit_amount || 0,
+          currency: price.currency,
+          interval: price.recurring?.interval || "month",
+          intervalCount: price.recurring?.interval_count || 1,
+          isActive: price.active,
+          productId: product.id,
+        },
+        create: {
+          platformId: price.id,
+          integrationId,
+          productId: product.id,
+          nickname: price.nickname,
+          amount: price.unit_amount || 0,
+          currency: price.currency,
+          interval: price.recurring?.interval || "month",
+          intervalCount: price.recurring?.interval_count || 1,
+          isActive: price.active,
+        },
+      });
+      totalSynced++;
+    }
+
+    hasMore = prices.has_more;
+    if (hasMore && prices.data.length > 0) {
+      startingAfter = prices.data[prices.data.length - 1].id;
+    }
+  }
+
+  console.log(`[Backfill] Synced ${totalSynced} prices`);
+  return totalSynced;
 }
 
 /**
@@ -203,6 +358,7 @@ async function syncCustomers(integrationId, accessToken) {
  * IMPORTANT: MRR comes from subscriptions, NOT from charges/invoices!
  * - Active subscriptions = current MRR
  * - Subscription history = MRR over time
+ * - Now linked to Price for plan-based analytics
  */
 async function syncSubscriptions(integrationId, accessToken) {
   let hasMore = true;
@@ -256,6 +412,17 @@ async function syncSubscriptions(integrationId, accessToken) {
         ? calculateMrr(amount, interval, intervalCount, quantity)
         : 0;
 
+      // Find the Price in our database for plan linking
+      const pricePlatformId = item.price.id;
+      const price = await prisma.price.findUnique({
+        where: {
+          platformId_integrationId: {
+            platformId: pricePlatformId,
+            integrationId,
+          },
+        },
+      });
+
       await prisma.subscription.upsert({
         where: {
           platformId_integrationId: {
@@ -271,6 +438,7 @@ async function syncSubscriptions(integrationId, accessToken) {
           intervalCount,
           quantity,
           mrr,
+          priceId: price?.id || null, // Link to Price
           currentPeriodStart: sub.current_period_start
             ? new Date(sub.current_period_start * 1000)
             : null,
@@ -284,6 +452,7 @@ async function syncSubscriptions(integrationId, accessToken) {
           platformId: sub.id,
           integrationId,
           customerId: customer.id,
+          priceId: price?.id || null, // Link to Price
           status: sub.status,
           amount,
           currency: sub.currency,
@@ -324,6 +493,7 @@ async function syncSubscriptions(integrationId, accessToken) {
  * - This is different from MRR (theoretical recurring)
  * - Includes fees for net revenue calculation
  * - Handles refunds as well
+ * - Now linked to Price for plan-based revenue analytics
  */
 async function syncCharges(integrationId, accessToken) {
   let hasMore = true;
@@ -377,6 +547,21 @@ async function syncCharges(integrationId, accessToken) {
         ? new Date(invoice.period_end * 1000)
         : null;
 
+      // Find the Price for this charge (via subscription's price)
+      let priceId = null;
+      if (subscriptionPlatformId) {
+        const subscription = await prisma.subscription.findUnique({
+          where: {
+            platformId_integrationId: {
+              platformId: subscriptionPlatformId,
+              integrationId,
+            },
+          },
+          select: { priceId: true },
+        });
+        priceId = subscription?.priceId || null;
+      }
+
       // Upsert the charge
       await prisma.charge.upsert({
         where: {
@@ -392,15 +577,16 @@ async function syncCharges(integrationId, accessToken) {
           netAmount,
           refundedAmount: charge.amount_refunded || 0,
           description: charge.description,
-          // Also update these fields in case they were missing before
           subscriptionPlatformId,
           periodStart,
           periodEnd,
+          priceId, // Link to Price
         },
         create: {
           platformId: charge.id,
           integrationId,
           customerId,
+          priceId, // Link to Price
           status: charge.status,
           grossAmount: charge.amount,
           fee,
@@ -430,16 +616,17 @@ async function syncCharges(integrationId, accessToken) {
             update: {
               status: refund.status,
               grossAmount: refund.amount,
-              netAmount: refund.amount, // Refund amount (will be shown as negative in calculations)
+              netAmount: refund.amount,
               description: `Refund for ${charge.id}`,
             },
             create: {
               platformId: refund.id,
               integrationId,
               customerId,
+              priceId, // Same price as original charge
               status: refund.status,
               grossAmount: refund.amount,
-              fee: 0, // Stripe usually doesn't return fees on refunds
+              fee: 0,
               netAmount: refund.amount,
               currency: refund.currency,
               chargeDate: new Date(refund.created * 1000),

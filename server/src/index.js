@@ -27,6 +27,7 @@ const integrationRoutes = require("./routes/integrations");
 const webhookRoutes = require("./routes/webhooks");
 const metricsRoutes = require("./routes/metrics");
 const transactionRoutes = require("./routes/transactions");
+const plansRoutes = require("./routes/plans");
 
 // Services
 const dailySync = require("./services/dailySync");
@@ -53,6 +54,7 @@ app.use(express.json());
 app.use("/api/integrations", integrationRoutes);
 app.use("/api/metrics", metricsRoutes);
 app.use("/api/transactions", transactionRoutes);
+app.use("/api/plans", plansRoutes);
 
 // Health check
 app.get("/", (req, res) => {
@@ -127,12 +129,12 @@ app.listen(PORT, () => {
   console.log(`
 ╔═══════════════════════════════════════════════════════════╗
 ║                                                           ║
-║   🚀 Indiecator API Server                               ║
+║   🚀 Indiecator API Server                                ║
 ║                                                           ║
-║   Port: ${PORT}                                            ║
+║   Port: ${PORT}                                           ║
 ║   Environment: ${
     process.env.NODE_ENV || "development"
-  }                                                         ║
+  }   ║                                                      ║
 ║                                                           ║
 ║   Endpoints:                                              ║
 ║   - GET  /                    Health check                ║
@@ -140,6 +142,7 @@ app.listen(PORT, () => {
 ║   - POST /api/webhooks/*      Stripe webhooks             ║
 ║   - GET  /api/metrics/*       Business metrics            ║
 ║   - GET  /api/transactions/*  Revenue transactions        ║
+║   - GET  /api/plans/*         Products/Plans              ║
 ║   - POST /api/admin/*         Admin operations            ║
 ║                                                           ║
 ╚═══════════════════════════════════════════════════════════╝

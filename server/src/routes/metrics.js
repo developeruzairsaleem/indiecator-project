@@ -281,6 +281,360 @@ router.get("/:projectId/mrr-breakdown", async (req, res) => {
 });
 
 /**
+ * GET /api/metrics/:projectId/by-plan
+ *
+ * Returns MRR breakdown by product (plan).
+ * Enables "How much MRR comes from Pro vs Ultra?" analysis.
+ */
+router.get("/:projectId/by-plan", async (req, res) => {
+  const { projectId } = req.params;
+
+  try {
+    // Get all integrations for this project
+    const integrations = await prisma.integration.findMany({
+      where: { projectId, isActive: true },
+      select: { id: true },
+    });
+
+    if (integrations.length === 0) {
+      return res.json({
+        byProduct: [],
+        total: { mrr: 0, subscriptionCount: 0 },
+      });
+    }
+
+    const integrationIds = integrations.map((i) => i.id);
+
+    // Get all products with their prices
+    const products = await prisma.product.findMany({
+      where: {
+        integrationId: { in: integrationIds },
+        isActive: true,
+      },
+      include: {
+        prices: {
+          select: { id: true },
+        },
+      },
+      orderBy: { name: "asc" },
+    });
+
+    // Calculate MRR for each product
+    const byProduct = await Promise.all(
+      products.map(async (product) => {
+        const priceIds = product.prices.map((p) => p.id);
+
+        if (priceIds.length === 0) {
+          return {
+            productId: product.id,
+            platformId: product.platformId,
+            name: product.name,
+            mrr: 0,
+            subscriptionCount: 0,
+            customerCount: 0,
+          };
+        }
+
+        // Get subscription stats
+        const subscriptionStats = await prisma.subscription.aggregate({
+          where: {
+            priceId: { in: priceIds },
+            status: { in: ["active", "trialing"] },
+          },
+          _sum: { mrr: true },
+          _count: { id: true },
+        });
+
+        // Get unique customer count
+        const customerCount = await prisma.subscription.groupBy({
+          by: ["customerId"],
+          where: {
+            priceId: { in: priceIds },
+            status: { in: ["active", "trialing"] },
+          },
+        });
+
+        return {
+          productId: product.id,
+          platformId: product.platformId,
+          name: product.name,
+          mrr: subscriptionStats._sum.mrr || 0,
+          subscriptionCount: subscriptionStats._count.id,
+          customerCount: customerCount.length,
+        };
+      })
+    );
+
+    // Calculate totals
+    const total = {
+      mrr: byProduct.reduce((sum, p) => sum + p.mrr, 0),
+      subscriptionCount: byProduct.reduce(
+        (sum, p) => sum + p.subscriptionCount,
+        0
+      ),
+    };
+
+    // Also include "unassigned" MRR (subscriptions without a price linked)
+    const unassignedStats = await prisma.subscription.aggregate({
+      where: {
+        integrationId: { in: integrationIds },
+        priceId: null,
+        status: { in: ["active", "trialing"] },
+      },
+      _sum: { mrr: true },
+      _count: { id: true },
+    });
+
+    if (unassignedStats._count.id > 0) {
+      byProduct.push({
+        productId: null,
+        platformId: null,
+        name: "Unassigned",
+        mrr: unassignedStats._sum.mrr || 0,
+        subscriptionCount: unassignedStats._count.id,
+        customerCount: 0,
+      });
+      total.mrr += unassignedStats._sum.mrr || 0;
+      total.subscriptionCount += unassignedStats._count.id;
+    }
+
+    // Sort by MRR descending
+    byProduct.sort((a, b) => b.mrr - a.mrr);
+
+    res.json({ byProduct, total });
+  } catch (error) {
+    console.error("[API] Error fetching MRR by plan:", error);
+    res.status(500).json({ error: "Failed to fetch MRR by plan" });
+  }
+});
+
+/**
+ * GET /api/metrics/:projectId/by-price
+ *
+ * Returns MRR breakdown by price (pricing tier).
+ * Enables "How much MRR comes from monthly vs yearly plans?" analysis.
+ */
+router.get("/:projectId/by-price", async (req, res) => {
+  const { projectId } = req.params;
+
+  try {
+    // Get all integrations for this project
+    const integrations = await prisma.integration.findMany({
+      where: { projectId, isActive: true },
+      select: { id: true },
+    });
+
+    if (integrations.length === 0) {
+      return res.json({ byPrice: [], total: { mrr: 0, subscriptionCount: 0 } });
+    }
+
+    const integrationIds = integrations.map((i) => i.id);
+
+    // Get all prices with their products
+    const prices = await prisma.price.findMany({
+      where: {
+        integrationId: { in: integrationIds },
+        isActive: true,
+      },
+      include: {
+        product: {
+          select: { id: true, name: true },
+        },
+      },
+      orderBy: { amount: "asc" },
+    });
+
+    // Calculate MRR for each price
+    const byPrice = await Promise.all(
+      prices.map(async (price) => {
+        // Get subscription stats
+        const subscriptionStats = await prisma.subscription.aggregate({
+          where: {
+            priceId: price.id,
+            status: { in: ["active", "trialing"] },
+          },
+          _sum: { mrr: true },
+          _count: { id: true },
+        });
+
+        // Get unique customer count
+        const customerCount = await prisma.subscription.groupBy({
+          by: ["customerId"],
+          where: {
+            priceId: price.id,
+            status: { in: ["active", "trialing"] },
+          },
+        });
+
+        return {
+          priceId: price.id,
+          platformId: price.platformId,
+          nickname: price.nickname,
+          amount: price.amount,
+          currency: price.currency,
+          interval: price.interval,
+          intervalCount: price.intervalCount,
+          product: {
+            id: price.product.id,
+            name: price.product.name,
+          },
+          mrr: subscriptionStats._sum.mrr || 0,
+          subscriptionCount: subscriptionStats._count.id,
+          customerCount: customerCount.length,
+        };
+      })
+    );
+
+    // Filter out prices with no subscriptions (optional, remove if you want to see all)
+    const activePrices = byPrice.filter((p) => p.subscriptionCount > 0);
+
+    // Calculate totals
+    const total = {
+      mrr: activePrices.reduce((sum, p) => sum + p.mrr, 0),
+      subscriptionCount: activePrices.reduce(
+        (sum, p) => sum + p.subscriptionCount,
+        0
+      ),
+    };
+
+    // Sort by MRR descending
+    activePrices.sort((a, b) => b.mrr - a.mrr);
+
+    res.json({ byPrice: activePrices, total });
+  } catch (error) {
+    console.error("[API] Error fetching MRR by price:", error);
+    res.status(500).json({ error: "Failed to fetch MRR by price" });
+  }
+});
+
+/**
+ * GET /api/metrics/:projectId/revenue-by-plan
+ *
+ * Returns revenue breakdown by product (plan) for a date range.
+ * Enables "How much revenue did Pro generate this month?" analysis.
+ */
+router.get("/:projectId/revenue-by-plan", async (req, res) => {
+  const { projectId } = req.params;
+  const { startDate, endDate } = req.query;
+
+  try {
+    const end = endDate ? new Date(endDate) : new Date();
+    end.setUTCHours(23, 59, 59, 999);
+
+    const start = startDate ? new Date(startDate) : subDays(end, 30);
+    start.setUTCHours(0, 0, 0, 0);
+
+    // Get all integrations for this project
+    const integrations = await prisma.integration.findMany({
+      where: { projectId, isActive: true },
+      select: { id: true },
+    });
+
+    if (integrations.length === 0) {
+      return res.json({
+        byProduct: [],
+        total: { grossRevenue: 0, netRevenue: 0, chargeCount: 0 },
+      });
+    }
+
+    const integrationIds = integrations.map((i) => i.id);
+
+    // Get all products
+    const products = await prisma.product.findMany({
+      where: {
+        integrationId: { in: integrationIds },
+        isActive: true,
+      },
+      include: {
+        prices: {
+          select: { id: true },
+        },
+      },
+    });
+
+    // Calculate revenue for each product
+    const byProduct = await Promise.all(
+      products.map(async (product) => {
+        const priceIds = product.prices.map((p) => p.id);
+
+        if (priceIds.length === 0) {
+          return {
+            productId: product.id,
+            platformId: product.platformId,
+            name: product.name,
+            grossRevenue: 0,
+            netRevenue: 0,
+            fees: 0,
+            chargeCount: 0,
+          };
+        }
+
+        const chargeStats = await prisma.charge.aggregate({
+          where: {
+            priceId: { in: priceIds },
+            status: "succeeded",
+            isRefund: false,
+            chargeDate: { gte: start, lte: end },
+          },
+          _sum: { grossAmount: true, netAmount: true, fee: true },
+          _count: { id: true },
+        });
+
+        return {
+          productId: product.id,
+          platformId: product.platformId,
+          name: product.name,
+          grossRevenue: chargeStats._sum.grossAmount || 0,
+          netRevenue: chargeStats._sum.netAmount || 0,
+          fees: chargeStats._sum.fee || 0,
+          chargeCount: chargeStats._count.id,
+        };
+      })
+    );
+
+    // Include unassigned charges
+    const unassignedStats = await prisma.charge.aggregate({
+      where: {
+        integrationId: { in: integrationIds },
+        priceId: null,
+        status: "succeeded",
+        isRefund: false,
+        chargeDate: { gte: start, lte: end },
+      },
+      _sum: { grossAmount: true, netAmount: true, fee: true },
+      _count: { id: true },
+    });
+
+    if (unassignedStats._count.id > 0) {
+      byProduct.push({
+        productId: null,
+        platformId: null,
+        name: "Unassigned",
+        grossRevenue: unassignedStats._sum.grossAmount || 0,
+        netRevenue: unassignedStats._sum.netAmount || 0,
+        fees: unassignedStats._sum.fee || 0,
+        chargeCount: unassignedStats._count.id,
+      });
+    }
+
+    // Calculate totals
+    const total = {
+      grossRevenue: byProduct.reduce((sum, p) => sum + p.grossRevenue, 0),
+      netRevenue: byProduct.reduce((sum, p) => sum + p.netRevenue, 0),
+      chargeCount: byProduct.reduce((sum, p) => sum + p.chargeCount, 0),
+    };
+
+    // Sort by gross revenue descending
+    byProduct.sort((a, b) => b.grossRevenue - a.grossRevenue);
+
+    res.json({ byProduct, total, dateRange: { start, end } });
+  } catch (error) {
+    console.error("[API] Error fetching revenue by plan:", error);
+    res.status(500).json({ error: "Failed to fetch revenue by plan" });
+  }
+});
+
+/**
  * GET /api/metrics/integration/:integrationId
  *
  * Returns metrics for a specific integration

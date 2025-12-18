@@ -52,6 +52,7 @@ router.get("/recent/:projectId", async (req, res) => {
     const charges = await prisma.charge.findMany({
       where: whereClause,
       orderBy: { chargeDate: "desc" },
+      // @ts-ignore
       take: Math.min(parseInt(limit), 100),
       include: {
         customer: {
@@ -125,11 +126,13 @@ router.get("/revenue/:projectId", async (req, res) => {
     // Build date filter
     const dateFilter = {};
     if (startDate) {
+      // @ts-ignore
       const start = new Date(startDate);
       start.setUTCHours(0, 0, 0, 0);
       dateFilter.gte = start;
     }
     if (endDate) {
+      // @ts-ignore
       const end = new Date(endDate);
       end.setUTCHours(23, 59, 59, 999);
       dateFilter.lte = end;
@@ -187,6 +190,7 @@ router.get("/customer/:customerId", async (req, res) => {
     const charges = await prisma.charge.findMany({
       where: { customerId },
       orderBy: { chargeDate: "desc" },
+      // @ts-ignore
       take: Math.min(parseInt(limit), 100),
     });
 

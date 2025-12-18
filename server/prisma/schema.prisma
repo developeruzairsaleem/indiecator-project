@@ -84,6 +84,8 @@ model Integration {
   project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
   // All business data belongs to an integration
+  products       Product[]
+  prices         Price[]
   customers      Customer[]
   subscriptions  Subscription[]
   charges        Charge[]
@@ -93,6 +95,65 @@ model Integration {
   // Unique constraint: one platform account per project
   // (can't connect same Stripe account twice to same project)
   @@unique([platformId, projectId])
+}
+
+// ============================================================================
+// PRODUCTS & PRICING: Product -> Price
+// ============================================================================
+
+// Product: A product/plan offered by the indie dev
+// Why: Group subscriptions by plan (Pro, Ultra, etc.) for analytics
+// Maps to Stripe Product (prod_xxx)
+model Product {
+  id          String  @id @default(uuid())
+  platformId  String // Stripe prod_xxx
+  name        String // "Pro Plan", "Ultra Plan"
+  description String?
+  isActive    Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  integrationId String
+  integration   Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+
+  // A product has multiple prices (monthly, yearly, etc.)
+  prices Price[]
+
+  @@unique([platformId, integrationId])
+}
+
+// Price: A specific pricing option for a product
+// Why: Track MRR/revenue by pricing tier (Pro Monthly vs Pro Yearly)
+// Maps to Stripe Price (price_xxx)
+model Price {
+  id         String  @id @default(uuid())
+  platformId String // Stripe price_xxx
+  nickname   String? // Optional nickname like "Pro Monthly"
+
+  // Pricing details
+  amount        Int // Unit amount in cents
+  currency      String @default("usd")
+  interval      String // "month", "year", "week", "day"
+  intervalCount Int    @default(1) // Billing every X intervals
+
+  isActive Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Belongs to a Product
+  productId String
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  integrationId String
+  integration   Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+
+  // Subscriptions and Charges using this price
+  subscriptions Subscription[]
+  charges       Charge[]
+
+  @@unique([platformId, integrationId])
 }
 
 // ============================================================================
@@ -181,6 +242,11 @@ model Subscription {
   integrationId String
   integration   Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
 
+  // Link to the Price (and through it, Product) for plan-based analytics
+  // Why: Enables "MRR by Plan", "Churn by Plan", etc.
+  priceId String?
+  price   Price?  @relation(fields: [priceId], references: [id], onDelete: SetNull)
+
   // Track MRR changes over time
   mrrMovements MrrMovement[]
 
@@ -231,6 +297,11 @@ model Charge {
 
   integrationId String
   integration   Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+
+  // Link to Price for revenue-by-plan analytics
+  // Why: Enables "Revenue by Plan" filtering
+  priceId String?
+  price   Price?  @relation(fields: [priceId], references: [id], onDelete: SetNull)
 
   @@unique([platformId, integrationId])
 }

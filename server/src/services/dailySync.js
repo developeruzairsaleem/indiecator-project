@@ -205,6 +205,21 @@ async function syncRecentCharges(integrationId, accessToken, createdAfter) {
         ? new Date(invoice.period_end * 1000)
         : null;
 
+      // Find priceId via subscription for plan-based analytics
+      let priceId = null;
+      if (subscriptionPlatformId) {
+        const subscription = await prisma.subscription.findUnique({
+          where: {
+            platformId_integrationId: {
+              platformId: subscriptionPlatformId,
+              integrationId,
+            },
+          },
+          select: { priceId: true },
+        });
+        priceId = subscription?.priceId || null;
+      }
+
       // Upsert charge (won't duplicate if webhook already created it)
       await prisma.charge.upsert({
         where: {
@@ -219,15 +234,17 @@ async function syncRecentCharges(integrationId, accessToken, createdAfter) {
           fee,
           netAmount,
           refundedAmount: charge.amount_refunded || 0,
-          // Also update subscription/period in case they were missing
+          // Also update subscription/period/price in case they were missing
           subscriptionPlatformId,
           periodStart,
           periodEnd,
+          priceId,
         },
         create: {
           platformId: charge.id,
           integrationId,
           customerId,
+          priceId,
           status: charge.status,
           grossAmount: charge.amount,
           fee,
@@ -263,6 +280,7 @@ async function syncRecentCharges(integrationId, accessToken, createdAfter) {
               platformId: refund.id,
               integrationId,
               customerId,
+              priceId, // Same price as original charge
               status: refund.status,
               grossAmount: refund.amount,
               fee: 0,

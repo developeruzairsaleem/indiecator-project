@@ -11,7 +11,7 @@
  *
  * IMPORTANT: You need to configure your Stripe webhook endpoint to:
  * - Listen for events from connected accounts
- * - Include the events: customer.*, invoice.*, charge.*, subscription.*
+ * - Include the events: customer.*, invoice.*, charge.*, subscription.*, product.*, price.*
  */
 
 const express = require("express");
@@ -57,6 +57,26 @@ router.post(
 
     try {
       switch (event.type) {
+        // === PRODUCT EVENTS ===
+        case "product.created":
+        case "product.updated":
+          await handleProductUpdate(event.data.object, connectedAccountId);
+          break;
+
+        case "product.deleted":
+          await handleProductDeleted(event.data.object, connectedAccountId);
+          break;
+
+        // === PRICE EVENTS ===
+        case "price.created":
+        case "price.updated":
+          await handlePriceUpdate(event.data.object, connectedAccountId);
+          break;
+
+        case "price.deleted":
+          await handlePriceDeleted(event.data.object, connectedAccountId);
+          break;
+
         // === SUBSCRIPTION EVENTS ===
         case "customer.subscription.created":
         case "customer.subscription.updated":
@@ -179,7 +199,171 @@ async function findOrCreateCustomer(
   return customer;
 }
 
-// === EVENT HANDLERS ===
+// === PRODUCT EVENT HANDLERS ===
+
+/**
+ * Handle product created or updated
+ */
+async function handleProductUpdate(product, connectedAccountId) {
+  const integration = await findIntegration(connectedAccountId);
+  if (!integration) return;
+
+  await prisma.product.upsert({
+    where: {
+      platformId_integrationId: {
+        platformId: product.id,
+        integrationId: integration.id,
+      },
+    },
+    update: {
+      name: product.name,
+      description: product.description,
+      isActive: product.active,
+    },
+    create: {
+      platformId: product.id,
+      integrationId: integration.id,
+      name: product.name,
+      description: product.description,
+      isActive: product.active,
+    },
+  });
+
+  console.log(`[Webhook] Product ${product.id} synced`);
+}
+
+/**
+ * Handle product deleted
+ */
+async function handleProductDeleted(product, connectedAccountId) {
+  const integration = await findIntegration(connectedAccountId);
+  if (!integration) return;
+
+  // Soft delete: mark as inactive
+  await prisma.product.updateMany({
+    where: {
+      platformId: product.id,
+      integrationId: integration.id,
+    },
+    data: {
+      isActive: false,
+    },
+  });
+
+  console.log(`[Webhook] Product ${product.id} marked inactive`);
+}
+
+// === PRICE EVENT HANDLERS ===
+
+/**
+ * Handle price created or updated
+ */
+async function handlePriceUpdate(price, connectedAccountId) {
+  const integration = await findIntegration(connectedAccountId);
+  if (!integration) return;
+
+  // Get the product ID
+  const productPlatformId =
+    typeof price.product === "object" ? price.product.id : price.product;
+
+  // Find our local product
+  const product = await prisma.product.findUnique({
+    where: {
+      platformId_integrationId: {
+        platformId: productPlatformId,
+        integrationId: integration.id,
+      },
+    },
+  });
+
+  if (!product) {
+    console.warn(
+      `[Webhook] Product ${productPlatformId} not found for price ${price.id}`
+    );
+    // Try to fetch and create the product
+    try {
+      const stripeProduct = await stripe.products.retrieve(productPlatformId, {
+        apiKey: integration.accessToken,
+      });
+      await handleProductUpdate(stripeProduct, connectedAccountId);
+    } catch (err) {
+      console.error(`[Webhook] Failed to fetch product ${productPlatformId}`);
+      return;
+    }
+  }
+
+  // Re-fetch product after potential creation
+  const finalProduct = await prisma.product.findUnique({
+    where: {
+      platformId_integrationId: {
+        platformId: productPlatformId,
+        integrationId: integration.id,
+      },
+    },
+  });
+
+  if (!finalProduct) return;
+
+  // Only sync recurring prices
+  if (price.type !== "recurring") {
+    console.log(`[Webhook] Skipping non-recurring price ${price.id}`);
+    return;
+  }
+
+  await prisma.price.upsert({
+    where: {
+      platformId_integrationId: {
+        platformId: price.id,
+        integrationId: integration.id,
+      },
+    },
+    update: {
+      nickname: price.nickname,
+      amount: price.unit_amount || 0,
+      currency: price.currency,
+      interval: price.recurring?.interval || "month",
+      intervalCount: price.recurring?.interval_count || 1,
+      isActive: price.active,
+      productId: finalProduct.id,
+    },
+    create: {
+      platformId: price.id,
+      integrationId: integration.id,
+      productId: finalProduct.id,
+      nickname: price.nickname,
+      amount: price.unit_amount || 0,
+      currency: price.currency,
+      interval: price.recurring?.interval || "month",
+      intervalCount: price.recurring?.interval_count || 1,
+      isActive: price.active,
+    },
+  });
+
+  console.log(`[Webhook] Price ${price.id} synced`);
+}
+
+/**
+ * Handle price deleted
+ */
+async function handlePriceDeleted(price, connectedAccountId) {
+  const integration = await findIntegration(connectedAccountId);
+  if (!integration) return;
+
+  // Soft delete: mark as inactive
+  await prisma.price.updateMany({
+    where: {
+      platformId: price.id,
+      integrationId: integration.id,
+    },
+    data: {
+      isActive: false,
+    },
+  });
+
+  console.log(`[Webhook] Price ${price.id} marked inactive`);
+}
+
+// === SUBSCRIPTION EVENT HANDLERS ===
 
 /**
  * Handle subscription created or updated
@@ -213,6 +397,43 @@ async function handleSubscriptionUpdate(sub, connectedAccountId) {
     ? calculateMrr(amount, interval, intervalCount, quantity)
     : 0;
 
+  // Find the Price for plan linking
+  let priceId = null;
+  if (item?.price?.id) {
+    const price = await prisma.price.findUnique({
+      where: {
+        platformId_integrationId: {
+          platformId: item.price.id,
+          integrationId: integration.id,
+        },
+      },
+    });
+    priceId = price?.id || null;
+
+    // If price not found, try to create it
+    if (!priceId && integration.accessToken) {
+      try {
+        const stripePrice = await stripe.prices.retrieve(item.price.id, {
+          expand: ["product"],
+          apiKey: integration.accessToken,
+        });
+        await handlePriceUpdate(stripePrice, connectedAccountId);
+        // Re-fetch
+        const newPrice = await prisma.price.findUnique({
+          where: {
+            platformId_integrationId: {
+              platformId: item.price.id,
+              integrationId: integration.id,
+            },
+          },
+        });
+        priceId = newPrice?.id || null;
+      } catch (err) {
+        console.error(`[Webhook] Failed to fetch price ${item.price.id}`);
+      }
+    }
+  }
+
   // Get previous subscription to detect MRR movement
   const existingSub = await prisma.subscription.findUnique({
     where: {
@@ -241,6 +462,7 @@ async function handleSubscriptionUpdate(sub, connectedAccountId) {
       intervalCount,
       quantity,
       mrr,
+      priceId, // Link to Price
       currentPeriodStart: sub.current_period_start
         ? new Date(sub.current_period_start * 1000)
         : null,
@@ -254,6 +476,7 @@ async function handleSubscriptionUpdate(sub, connectedAccountId) {
       platformId: sub.id,
       integrationId: integration.id,
       customerId: customer.id,
+      priceId, // Link to Price
       status: sub.status,
       amount,
       currency: sub.currency,
@@ -328,6 +551,8 @@ async function handleSubscriptionDeleted(sub, connectedAccountId) {
   await metrics.calculateTodayMetrics(integration.id);
 }
 
+// === CHARGE EVENT HANDLERS ===
+
 /**
  * Handle successful charge (revenue!)
  */
@@ -371,8 +596,6 @@ async function handleChargeSucceeded(charge, connectedAccountId) {
   }
 
   // Extract subscription ID and billing period from invoice (if expanded)
-  // Webhook payloads may have invoice as string ID or expanded object
-  // If it's just a string, we can't get period data - daily sync will fill it in later
   const invoice = typeof charge.invoice === "object" ? charge.invoice : null;
   const subscriptionPlatformId = invoice?.subscription || null;
   const periodStart = invoice?.period_start
@@ -381,6 +604,21 @@ async function handleChargeSucceeded(charge, connectedAccountId) {
   const periodEnd = invoice?.period_end
     ? new Date(invoice.period_end * 1000)
     : null;
+
+  // Find priceId via subscription
+  let priceId = null;
+  if (subscriptionPlatformId) {
+    const subscription = await prisma.subscription.findUnique({
+      where: {
+        platformId_integrationId: {
+          platformId: subscriptionPlatformId,
+          integrationId: integration.id,
+        },
+      },
+      select: { priceId: true },
+    });
+    priceId = subscription?.priceId || null;
+  }
 
   await prisma.charge.upsert({
     where: {
@@ -395,15 +633,16 @@ async function handleChargeSucceeded(charge, connectedAccountId) {
       fee,
       netAmount,
       description: charge.description,
-      // Update subscription/period if we have them (won't overwrite with null if already set)
       ...(subscriptionPlatformId && { subscriptionPlatformId }),
       ...(periodStart && { periodStart }),
       ...(periodEnd && { periodEnd }),
+      ...(priceId && { priceId }),
     },
     create: {
       platformId: charge.id,
       integrationId: integration.id,
       customerId,
+      priceId,
       status: charge.status,
       grossAmount: charge.amount,
       fee,
@@ -430,6 +669,8 @@ async function handleChargeRefunded(charge, connectedAccountId) {
   if (!integration) return;
 
   let customerId = null;
+  let priceId = null;
+
   if (charge.customer) {
     const customer = await prisma.customer.findUnique({
       where: {
@@ -441,6 +682,18 @@ async function handleChargeRefunded(charge, connectedAccountId) {
     });
     if (customer) customerId = customer.id;
   }
+
+  // Get priceId from original charge
+  const originalCharge = await prisma.charge.findUnique({
+    where: {
+      platformId_integrationId: {
+        platformId: charge.id,
+        integrationId: integration.id,
+      },
+    },
+    select: { priceId: true },
+  });
+  priceId = originalCharge?.priceId || null;
 
   // Update original charge with refund amount
   await prisma.charge.updateMany({
@@ -472,6 +725,7 @@ async function handleChargeRefunded(charge, connectedAccountId) {
           platformId: refund.id,
           integrationId: integration.id,
           customerId,
+          priceId, // Same price as original charge
           status: refund.status,
           grossAmount: refund.amount,
           fee: 0,
@@ -488,6 +742,8 @@ async function handleChargeRefunded(charge, connectedAccountId) {
   // Update today's metrics
   await metrics.calculateTodayMetrics(integration.id);
 }
+
+// === CUSTOMER EVENT HANDLERS ===
 
 /**
  * Handle customer created/updated
