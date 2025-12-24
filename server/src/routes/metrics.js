@@ -14,6 +14,7 @@ const router = express.Router();
 const prisma = require("../lib/prisma");
 const metricsService = require("../services/metrics");
 const { subDays } = require("date-fns");
+const { getChurnBreakdown } = require("../services/mrrMovement");
 
 /**
  * GET /api/metrics/:projectId
@@ -208,7 +209,8 @@ router.get("/:projectId/summary", async (req, res) => {
  * GET /api/metrics/:projectId/mrr-breakdown
  *
  * Returns MRR breakdown by movement type for the current month
- * Useful for understanding where MRR is coming from/going
+ * Includes both gross and net (take-home after fees) values
+ * Also includes churn breakdown by reason (voluntary vs involuntary)
  */
 router.get("/:projectId/mrr-breakdown", async (req, res) => {
   const { projectId } = req.params;
@@ -221,12 +223,25 @@ router.get("/:projectId/mrr-breakdown", async (req, res) => {
 
     if (integrations.length === 0) {
       return res.json({
+        // Gross MRR movements
         newMrr: 0,
         expansionMrr: 0,
         contractionMrr: 0,
         churnedMrr: 0,
         reactivationMrr: 0,
         netNewMrr: 0,
+        // Net MRR movements (after fees)
+        newMrrNet: 0,
+        expansionMrrNet: 0,
+        contractionMrrNet: 0,
+        churnedMrrNet: 0,
+        reactivationMrrNet: 0,
+        netNewMrrNet: 0,
+        // Churn breakdown
+        churnBreakdown: {
+          voluntary: 0,
+          paymentFailed: 0,
+        },
       });
     }
 
@@ -247,22 +262,36 @@ router.get("/:projectId/mrr-breakdown", async (req, res) => {
     });
 
     const breakdown = {
+      // Gross
       newMrr: 0,
       expansionMrr: 0,
       contractionMrr: 0,
       churnedMrr: 0,
       reactivationMrr: 0,
+      // Net
+      newMrrNet: 0,
+      expansionMrrNet: 0,
+      contractionMrrNet: 0,
+      churnedMrrNet: 0,
+      reactivationMrrNet: 0,
     };
 
     for (const snapshot of snapshots) {
+      // Gross
       breakdown.newMrr += snapshot.newMrr;
       breakdown.expansionMrr += snapshot.expansionMrr;
       breakdown.contractionMrr += snapshot.contractionMrr;
       breakdown.churnedMrr += snapshot.churnedMrr;
       breakdown.reactivationMrr += snapshot.reactivationMrr;
+      // Net
+      breakdown.newMrrNet += snapshot.newMrrNet || 0;
+      breakdown.expansionMrrNet += snapshot.expansionMrrNet || 0;
+      breakdown.contractionMrrNet += snapshot.contractionMrrNet || 0;
+      breakdown.churnedMrrNet += snapshot.churnedMrrNet || 0;
+      breakdown.reactivationMrrNet += snapshot.reactivationMrrNet || 0;
     }
 
-    // Net new MRR = gains - losses
+    // Net new MRR = gains - losses (gross)
     const netNewMrr =
       breakdown.newMrr +
       breakdown.expansionMrr +
@@ -270,9 +299,44 @@ router.get("/:projectId/mrr-breakdown", async (req, res) => {
       breakdown.contractionMrr -
       breakdown.churnedMrr;
 
+    // Net new MRR (after fees)
+    const netNewMrrNet =
+      breakdown.newMrrNet +
+      breakdown.expansionMrrNet +
+      breakdown.reactivationMrrNet -
+      breakdown.contractionMrrNet -
+      breakdown.churnedMrrNet;
+
+    // Get churn breakdown by reason
+    let churnBreakdown = {
+      voluntary: 0,
+      paymentFailed: 0,
+    };
+
+    // Aggregate churn breakdown from all integrations
+    for (const integrationId of integrationIds) {
+      const churn = await getChurnBreakdown(integrationId, monthStart, now);
+      churnBreakdown.voluntary += churn.voluntary.amount;
+      churnBreakdown.paymentFailed += churn.paymentFailed.amount;
+    }
+
     res.json({
-      ...breakdown,
+      // Gross MRR movements
+      newMrr: breakdown.newMrr,
+      expansionMrr: breakdown.expansionMrr,
+      contractionMrr: breakdown.contractionMrr,
+      churnedMrr: breakdown.churnedMrr,
+      reactivationMrr: breakdown.reactivationMrr,
       netNewMrr,
+      // Net MRR movements (take-home after fees)
+      newMrrNet: breakdown.newMrrNet,
+      expansionMrrNet: breakdown.expansionMrrNet,
+      contractionMrrNet: breakdown.contractionMrrNet,
+      churnedMrrNet: breakdown.churnedMrrNet,
+      reactivationMrrNet: breakdown.reactivationMrrNet,
+      netNewMrrNet,
+      // Churn breakdown by reason
+      churnBreakdown,
     });
   } catch (error) {
     console.error("[API] Error fetching MRR breakdown:", error);

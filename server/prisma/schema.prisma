@@ -153,6 +153,12 @@ model Price {
   subscriptions Subscription[]
   charges       Charge[]
 
+  // MrrMovement relations - tracks plan changes
+  // mrrMovementsTo: movements where customer moved TO this price (newPriceId)
+  // mrrMovementsFrom: movements where customer moved FROM this price (previousPriceId)
+  mrrMovementsTo   MrrMovement[] @relation("NewPrice")
+  mrrMovementsFrom MrrMovement[] @relation("PreviousPrice")
+
   @@unique([platformId, integrationId])
 }
 
@@ -303,6 +309,9 @@ model Charge {
   priceId String?
   price   Price?  @relation(fields: [priceId], references: [id], onDelete: SetNull)
 
+  // MRR movements linked to this charge (for actual fee tracking)
+  mrrMovements MrrMovement[]
+
   @@unique([platformId, integrationId])
 }
 
@@ -332,11 +341,19 @@ model DailySnapshot {
   // === MRR MOVEMENT (changes in MRR that day) ===
   // Why: Understanding WHERE MRR changes come from is crucial
   // newMrr + expansionMrr + reactivationMrr - contractionMrr - churnedMrr = net MRR change
-  newMrr          Int @default(0) // New subscriptions
-  expansionMrr    Int @default(0) // Upgrades
-  contractionMrr  Int @default(0) // Downgrades (stored as positive)
-  churnedMrr      Int @default(0) // Cancellations (stored as positive)
-  reactivationMrr Int @default(0) // Returning customers
+  newMrr          Int @default(0) // New subscriptions (gross)
+  expansionMrr    Int @default(0) // Upgrades (gross)
+  contractionMrr  Int @default(0) // Downgrades (stored as positive, gross)
+  churnedMrr      Int @default(0) // Cancellations (stored as positive, gross)
+  reactivationMrr Int @default(0) // Returning customers (gross)
+
+  // === NET MRR MOVEMENT (after Stripe fees) ===
+  // Why: Shows take-home MRR after payment processor fees
+  newMrrNet          Int @default(0) // New subscriptions (net after fees)
+  expansionMrrNet    Int @default(0) // Upgrades (net after fees)
+  contractionMrrNet  Int @default(0) // Downgrades (net after fees)
+  churnedMrrNet      Int @default(0) // Cancellations (net after fees)
+  reactivationMrrNet Int @default(0) // Returning customers (net after fees)
 
   // === CUSTOMER METRICS ===
   // Why: Customer count trends show business health
@@ -377,10 +394,16 @@ model MrrMovement {
   // REACTIVATION: Previously churned customer came back
   type String
 
-  // Amount of MRR change (in cents)
+  // Amount of MRR change (in cents) - GROSS amount
   // Positive for NEW, EXPANSION, REACTIVATION
   // Negative for CHURN, CONTRACTION
   amount Int
+
+  // === FEE TRACKING FOR TAKE-HOME CALCULATION ===
+  // Why: Client wants to see both gross MRR and net (take-home) after fees
+  estimatedFeeRate Float @default(0.029) // Stripe's ~2.9% + 30¢
+  estimatedFee     Int   @default(0) // Estimated fee on this MRR amount
+  netAmount        Int   @default(0) // amount - estimatedFee (take-home MRR)
 
   // MRR before and after (for this specific subscription)
   previousMrr Int @default(0)
@@ -389,11 +412,35 @@ model MrrMovement {
   // What triggered this? Human-readable reason
   reason String?
 
+  // === CHURN TRACKING ===
+  // Why: Distinguish voluntary churn (customer canceled) from involuntary (payment failed)
+  churnReason String? // "voluntary", "payment_failed", "card_expired", null
+
   subscriptionId String
   subscription   Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
 
   integrationId String
   integration   Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+
+  // Link to charge for actual fee data (when available)
+  // Why: Get real fees from actual charges instead of estimates
+  chargeId String?
+  charge   Charge? @relation(fields: [chargeId], references: [id], onDelete: SetNull)
+
+  // === PLAN TRACKING FOR PLAN-BASED ANALYTICS ===
+  // previousPriceId = the OLD price (before the movement) - where customer moved FROM
+  // newPriceId = the NEW price (after the movement) - where customer moved TO
+  //
+  // Examples:
+  // - NEW: previousPriceId=null, newPriceId=Pro (new customer joins Pro)
+  // - EXPANSION: previousPriceId=Pro, newPriceId=Enterprise (upgrade)
+  // - CONTRACTION: previousPriceId=Enterprise, newPriceId=Pro (downgrade)
+  // - CHURN: previousPriceId=Pro, newPriceId=null (customer leaves)
+  // - REACTIVATION: previousPriceId=null, newPriceId=Pro (returning customer)
+  previousPriceId String?
+  previousPrice   Price?  @relation("PreviousPrice", fields: [previousPriceId], references: [id], onDelete: SetNull)
+  newPriceId      String?
+  newPrice        Price?  @relation("NewPrice", fields: [newPriceId], references: [id], onDelete: SetNull)
 
   createdAt DateTime @default(now())
 }

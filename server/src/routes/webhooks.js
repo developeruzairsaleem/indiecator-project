@@ -20,6 +20,7 @@ const stripe = require("../lib/stripe");
 const prisma = require("../lib/prisma");
 const { calculateMrr, isActiveMrrStatus } = require("../services/backfill");
 const metrics = require("../services/metrics");
+const { createMrrMovement } = require("../services/mrrMovement");
 
 /**
  * POST /api/webhooks/stripe
@@ -97,6 +98,11 @@ router.post(
 
         case "charge.refunded":
           await handleChargeRefunded(event.data.object, connectedAccountId);
+          break;
+
+        // === INVOICE EVENTS (for payment failure tracking) ===
+        case "invoice.payment_failed":
+          await handlePaymentFailed(event.data.object, connectedAccountId);
           break;
 
         // === CUSTOMER EVENTS ===
@@ -445,6 +451,7 @@ async function handleSubscriptionUpdate(sub, connectedAccountId) {
   });
 
   const previousMrr = existingSub?.mrr || 0;
+  const previousPriceId = existingSub?.priceId || null;
 
   // Upsert subscription
   const subscription = await prisma.subscription.upsert({
@@ -500,7 +507,16 @@ async function handleSubscriptionUpdate(sub, connectedAccountId) {
 
   // Record MRR movement if changed
   if (mrr !== previousMrr) {
-    await recordMrrMovement(subscription.id, integration.id, previousMrr, mrr);
+    await createMrrMovement({
+      subscriptionId: subscription.id,
+      integrationId: integration.id,
+      previousMrr,
+      newMrr: mrr,
+      customerId: customer.id,
+      previousPriceId,
+      newPriceId: priceId,
+      date: new Date(),
+    });
   }
 
   // Update today's metrics
@@ -521,10 +537,17 @@ async function handleSubscriptionDeleted(sub, connectedAccountId) {
         integrationId: integration.id,
       },
     },
+    include: {
+      customer: true,
+    },
   });
 
   if (existingSub) {
     const previousMrr = existingSub.mrr;
+
+    // Check if this subscription was marked for involuntary churn (payment failed)
+    // This would have been set by handlePaymentFailed
+    const pendingChurnReason = await getPendingChurnReason(existingSub.id);
 
     await prisma.subscription.update({
       where: { id: existingSub.id },
@@ -538,9 +561,20 @@ async function handleSubscriptionDeleted(sub, connectedAccountId) {
       },
     });
 
-    // Record churn
+    // Record churn with reason
+    // For CHURN: previousPriceId = the plan they churned from, newPriceId = null
     if (previousMrr > 0) {
-      await recordMrrMovement(existingSub.id, integration.id, previousMrr, 0);
+      await createMrrMovement({
+        subscriptionId: existingSub.id,
+        integrationId: integration.id,
+        previousMrr,
+        newMrr: 0,
+        customerId: existingSub.customerId,
+        previousPriceId: existingSub.priceId,
+        newPriceId: null,
+        churnReason: pendingChurnReason || "voluntary",
+        date: new Date(),
+      });
     }
 
     // Update customer churn status
@@ -794,46 +828,78 @@ async function handleCustomerDeleted(stripeCustomer, connectedAccountId) {
   });
 }
 
-// === HELPER FUNCTIONS ===
+// === INVOICE EVENT HANDLERS ===
 
 /**
- * Record an MRR movement
+ * Handle payment failed - marks subscription for involuntary churn
+ * When the final payment attempt fails, Stripe will cancel the subscription
+ * We store the reason so handleSubscriptionDeleted can record it as involuntary churn
  */
-async function recordMrrMovement(
-  subscriptionId,
-  integrationId,
-  previousMrr,
-  newMrr
-) {
-  let type = "NEW";
-  let reason = "";
+async function handlePaymentFailed(invoice, connectedAccountId) {
+  const integration = await findIntegration(connectedAccountId);
+  if (!integration) return;
 
-  if (previousMrr === 0 && newMrr > 0) {
-    type = "NEW";
-    reason = "new_subscription";
-  } else if (previousMrr > 0 && newMrr === 0) {
-    type = "CHURN";
-    reason = "subscription_canceled";
-  } else if (newMrr > previousMrr) {
-    type = "EXPANSION";
-    reason = "upgrade";
-  } else if (newMrr < previousMrr) {
-    type = "CONTRACTION";
-    reason = "downgrade";
+  // Only track if this is the final attempt (next_payment_attempt is null)
+  // and there's a subscription attached
+  if (invoice.next_payment_attempt !== null || !invoice.subscription) {
+    return;
   }
 
-  await prisma.mrrMovement.create({
-    data: {
-      date: new Date(),
-      type,
-      amount: newMrr - previousMrr,
-      previousMrr,
-      newMrr,
-      reason,
-      subscriptionId,
-      integrationId,
+  console.log(
+    `[Webhook] Final payment attempt failed for subscription ${invoice.subscription}`
+  );
+
+  // Find the subscription
+  const subscription = await prisma.subscription.findUnique({
+    where: {
+      platformId_integrationId: {
+        platformId: invoice.subscription,
+        integrationId: integration.id,
+      },
     },
   });
+
+  if (subscription) {
+    // Store pending churn reason - will be used when subscription.deleted fires
+    await storePendingChurnReason(subscription.id, "payment_failed");
+  }
+}
+
+// === HELPER FUNCTIONS ===
+
+// Simple in-memory store for pending churn reasons
+// In production, consider using Redis or a database table
+const pendingChurnReasons = new Map();
+
+/**
+ * Store a pending churn reason for a subscription
+ * Called when payment fails, used when subscription is deleted
+ */
+async function storePendingChurnReason(subscriptionId, reason) {
+  pendingChurnReasons.set(subscriptionId, {
+    reason,
+    timestamp: Date.now(),
+  });
+
+  // Clean up old entries (older than 7 days)
+  const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+  for (const [id, data] of pendingChurnReasons.entries()) {
+    if (data.timestamp < sevenDaysAgo) {
+      pendingChurnReasons.delete(id);
+    }
+  }
+}
+
+/**
+ * Get and clear pending churn reason for a subscription
+ */
+async function getPendingChurnReason(subscriptionId) {
+  const data = pendingChurnReasons.get(subscriptionId);
+  if (data) {
+    pendingChurnReasons.delete(subscriptionId);
+    return data.reason;
+  }
+  return null;
 }
 
 /**

@@ -27,6 +27,7 @@ const stripe = require("../lib/stripe");
 const prisma = require("../lib/prisma");
 const metrics = require("./metrics");
 const { calculateMrr, isActiveMrrStatus } = require("./backfill");
+const { createMrrMovement } = require("./mrrMovement");
 
 /**
  * Run daily sync for all active integrations
@@ -319,6 +320,8 @@ async function syncSubscriptionStatuses(integrationId, accessToken) {
       platformId: true,
       status: true,
       mrr: true,
+      customerId: true,
+      priceId: true,
     },
   });
 
@@ -342,8 +345,25 @@ async function syncSubscriptionStatuses(integrationId, accessToken) {
         ? calculateMrr(amount, interval, intervalCount, quantity)
         : 0;
 
+      const previousMrr = ourSub.mrr;
+      const previousPriceId = ourSub.priceId;
+
+      // Look up the new price in our database
+      let newPriceId = null;
+      if (item?.price?.id) {
+        const newPrice = await prisma.price.findUnique({
+          where: {
+            platformId_integrationId: {
+              platformId: item.price.id,
+              integrationId,
+            },
+          },
+        });
+        newPriceId = newPrice?.id || null;
+      }
+
       // Update if status or MRR changed
-      if (stripeSub.status !== ourSub.status || newMrr !== ourSub.mrr) {
+      if (stripeSub.status !== ourSub.status || newMrr !== previousMrr) {
         await prisma.subscription.update({
           where: { id: ourSub.id },
           data: {
@@ -367,11 +387,29 @@ async function syncSubscriptionStatuses(integrationId, accessToken) {
               : null,
           },
         });
+
+        // Create MRR movement if MRR changed
+        if (newMrr !== previousMrr) {
+          await createMrrMovement({
+            subscriptionId: ourSub.id,
+            integrationId,
+            previousMrr,
+            newMrr,
+            customerId: ourSub.customerId,
+            previousPriceId,
+            newPriceId,
+            churnReason: newMrr === 0 ? "voluntary" : null,
+            date: new Date(),
+          });
+        }
+
         updated++;
       }
     } catch (error) {
       // Subscription might have been deleted in Stripe
       if (error.code === "resource_missing") {
+        const previousMrr = ourSub.mrr;
+
         await prisma.subscription.update({
           where: { id: ourSub.id },
           data: {
@@ -380,6 +418,23 @@ async function syncSubscriptionStatuses(integrationId, accessToken) {
             endedAt: new Date(),
           },
         });
+
+        // Record churn movement
+        // For CHURN: previousPriceId = the plan they churned from, newPriceId = null
+        if (previousMrr > 0) {
+          await createMrrMovement({
+            subscriptionId: ourSub.id,
+            integrationId,
+            previousMrr,
+            newMrr: 0,
+            customerId: ourSub.customerId,
+            previousPriceId: ourSub.priceId,
+            newPriceId: null,
+            churnReason: "voluntary",
+            date: new Date(),
+          });
+        }
+
         updated++;
       } else {
         console.error(

@@ -16,6 +16,7 @@
 
 const prisma = require("../lib/prisma");
 const { subDays } = require("date-fns");
+const { aggregateMovements } = require("./mrrMovement");
 
 /**
  * Get UTC start of day
@@ -172,7 +173,7 @@ async function calculateDailySnapshot(integrationId, date) {
   const netRevenue = grossRevenue - fees - refunds;
 
   // === 3. CALCULATE MRR MOVEMENTS ===
-  // Compare with yesterday to understand changes
+  // Aggregate from MrrMovement table (populated by backfill, webhooks, daily sync)
 
   const yesterday = new Date(dayStart);
   yesterday.setUTCDate(yesterday.getUTCDate() - 1);
@@ -186,40 +187,22 @@ async function calculateDailySnapshot(integrationId, date) {
     },
   });
 
-  // For MRR movements, we look at subscription changes that day
-  const newSubscriptions = await prisma.subscription.findMany({
-    where: {
-      integrationId,
-      status: { in: ["active", "trialing"] },
-      startedAt: {
-        gte: dayStart,
-        lte: dayEnd,
-      },
-    },
-  });
+  // Get MRR movements from the MrrMovement table
+  const movements = await aggregateMovements(integrationId, dayStart, dayEnd);
 
-  const endedSubscriptions = await prisma.subscription.findMany({
-    where: {
-      integrationId,
-      endedAt: {
-        gte: dayStart,
-        lte: dayEnd,
-      },
-    },
-  });
+  // Gross MRR movements
+  const newMrr = movements.newMrr;
+  const expansionMrr = movements.expansionMrr;
+  const contractionMrr = movements.contractionMrr;
+  const churnedMrr = movements.churnedMrr;
+  const reactivationMrr = movements.reactivationMrr;
 
-  // Calculate MRR movements (simplified - full implementation would track plan changes)
-  const newMrr = newSubscriptions.reduce((sum, s) => sum + (s.mrr || 0), 0);
-  const churnedMrr = endedSubscriptions.reduce(
-    (sum, s) => sum + (s.mrr || 0),
-    0
-  );
-
-  // TODO: For expansion/contraction, we'd need to track subscription updates
-  // This requires storing subscription history or MRR movements on each change
-  const expansionMrr = 0;
-  const contractionMrr = 0;
-  const reactivationMrr = 0;
+  // Net MRR movements (after Stripe fees)
+  const newMrrNet = movements.newMrrNet;
+  const expansionMrrNet = movements.expansionMrrNet;
+  const contractionMrrNet = movements.contractionMrrNet;
+  const churnedMrrNet = movements.churnedMrrNet;
+  const reactivationMrrNet = movements.reactivationMrrNet;
 
   // === 4. CALCULATE CUSTOMER CHANGES ===
   // New customers = customers who got their first subscription today
@@ -283,11 +266,18 @@ async function calculateDailySnapshot(integrationId, date) {
       fees,
       refunds,
       netRevenue,
+      // Gross MRR movements
       newMrr,
       expansionMrr,
       contractionMrr,
       churnedMrr,
       reactivationMrr,
+      // Net MRR movements (after fees)
+      newMrrNet,
+      expansionMrrNet,
+      contractionMrrNet,
+      churnedMrrNet,
+      reactivationMrrNet,
       activeSubscriptions: activeSubscriptionCount,
       activeCustomers,
       newCustomers,
@@ -305,11 +295,18 @@ async function calculateDailySnapshot(integrationId, date) {
       fees,
       refunds,
       netRevenue,
+      // Gross MRR movements
       newMrr,
       expansionMrr,
       contractionMrr,
       churnedMrr,
       reactivationMrr,
+      // Net MRR movements (after fees)
+      newMrrNet,
+      expansionMrrNet,
+      contractionMrrNet,
+      churnedMrrNet,
+      reactivationMrrNet,
       activeSubscriptions: activeSubscriptionCount,
       activeCustomers,
       newCustomers,

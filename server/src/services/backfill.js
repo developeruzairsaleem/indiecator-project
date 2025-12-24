@@ -19,6 +19,7 @@
 const stripe = require("../lib/stripe");
 const prisma = require("../lib/prisma");
 const metrics = require("./metrics");
+const { createMrrMovement } = require("./mrrMovement");
 
 /**
  * Calculate MRR from subscription pricing
@@ -86,31 +87,42 @@ async function startBackfill(integrationId) {
       prices: 0,
       customers: 0,
       subscriptions: 0,
+      subscriptionEvents: 0,
       charges: 0,
     };
 
     // 1. Sync Products first (needed for plan hierarchy)
-    console.log("[Backfill] Step 1/6: Syncing products...");
+    console.log("[Backfill] Step 1/7: Syncing products...");
     stats.products = await syncProducts(integrationId, accessToken);
 
     // 2. Sync Prices (links products to subscriptions)
-    console.log("[Backfill] Step 2/6: Syncing prices...");
+    console.log("[Backfill] Step 2/7: Syncing prices...");
     stats.prices = await syncPrices(integrationId, accessToken);
 
     // 3. Sync Customers (needed for foreign keys)
-    console.log("[Backfill] Step 3/6: Syncing customers...");
+    console.log("[Backfill] Step 3/7: Syncing customers...");
     stats.customers = await syncCustomers(integrationId, accessToken);
 
     // 4. Sync Subscriptions (THIS IS WHERE MRR COMES FROM)
-    console.log("[Backfill] Step 4/6: Syncing subscriptions...");
+    console.log("[Backfill] Step 4/7: Syncing subscriptions...");
     stats.subscriptions = await syncSubscriptions(integrationId, accessToken);
 
-    // 5. Sync Charges (THIS IS ACTUAL REVENUE)
-    console.log("[Backfill] Step 5/6: Syncing charges...");
+    // 5. Sync Subscription Events (for historical MRR movements)
+    // This creates EXPANSION/CONTRACTION/CHURN movements from event history
+    console.log(
+      "[Backfill] Step 5/7: Syncing subscription events for MRR movements..."
+    );
+    stats.subscriptionEvents = await syncSubscriptionEvents(
+      integrationId,
+      accessToken
+    );
+
+    // 6. Sync Charges (THIS IS ACTUAL REVENUE)
+    console.log("[Backfill] Step 6/7: Syncing charges...");
     stats.charges = await syncCharges(integrationId, accessToken);
 
-    // 6. Calculate Historical Daily Snapshots
-    console.log("[Backfill] Step 6/6: Calculating historical metrics...");
+    // 7. Calculate Historical Daily Snapshots
+    console.log("[Backfill] Step 7/7: Calculating historical metrics...");
     await metrics.recalculateHistory(integrationId);
 
     // Update integration and sync job
@@ -135,7 +147,7 @@ async function startBackfill(integrationId) {
 
     console.log(`[Backfill] Completed for ${integration.platformId}`);
     console.log(
-      `[Backfill] Stats: ${stats.products} products, ${stats.prices} prices, ${stats.customers} customers, ${stats.subscriptions} subscriptions, ${stats.charges} charges`
+      `[Backfill] Stats: ${stats.products} products, ${stats.prices} prices, ${stats.customers} customers, ${stats.subscriptions} subscriptions, ${stats.subscriptionEvents} MRR movements from events, ${stats.charges} charges`
     );
 
     return stats;
@@ -375,7 +387,13 @@ async function syncSubscriptions(integrationId, accessToken) {
       { apiKey: accessToken }
     );
 
-    for (const sub of subscriptions.data) {
+    // Sort by start_date (oldest first) to ensure CHURNs are created
+    // before we check for REACTIVATIONs
+    const sortedSubs = [...subscriptions.data].sort(
+      (a, b) => (a.start_date || 0) - (b.start_date || 0)
+    );
+
+    for (const sub of sortedSubs) {
       // Find local customer
       const customer = await prisma.customer.findUnique({
         where: {
@@ -423,7 +441,46 @@ async function syncSubscriptions(integrationId, accessToken) {
         },
       });
 
-      await prisma.subscription.upsert({
+      // Check if subscription already exists (for MRR movement tracking)
+      const existingSub = await prisma.subscription.findUnique({
+        where: {
+          platformId_integrationId: {
+            platformId: sub.id,
+            integrationId,
+          },
+        },
+      });
+
+      const previousMrr = existingSub?.mrr || 0;
+      const previousPriceId = existingSub?.priceId || null;
+
+      // #region agent log
+      fetch(
+        "http://127.0.0.1:7242/ingest/9331ddd5-6c63-4c0e-bec6-b87652468fa5",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            location: "backfill.js:438",
+            message: "Subscription state check",
+            data: {
+              subPlatformId: sub.id,
+              existingSubFound: !!existingSub,
+              existingSubMrr: existingSub?.mrr,
+              previousMrr,
+              newMrr: mrr,
+              subStatus: sub.status,
+            },
+            timestamp: Date.now(),
+            sessionId: "debug-session",
+            hypothesisId: "A-B",
+          }),
+        }
+      ).catch(() => {});
+      // #endregion
+
+      // Upsert the subscription
+      const upsertedSub = await prisma.subscription.upsert({
         where: {
           platformId_integrationId: {
             platformId: sub.id,
@@ -473,6 +530,148 @@ async function syncSubscriptions(integrationId, accessToken) {
           trialEnd: sub.trial_end ? new Date(sub.trial_end * 1000) : null,
         },
       });
+
+      // Handle non-active subscriptions that don't exist in our DB yet
+      // These need movements to capture their historical MRR:
+      // - Canceled/ended: NEW + CHURN movements
+      // - Past_due/other: NEW movement only (they had MRR, might recover)
+      const isNewNonActiveSub =
+        !existingSub && !isActiveMrrStatus(sub.status) && sub.start_date;
+
+      // Check if subscription has fully churned (canceled/ended) vs just past_due
+      const hasFullyChurned = sub.canceled_at || sub.ended_at;
+
+      // Calculate what the MRR WOULD HAVE BEEN if this subscription was active
+      const historicalMrr = calculateMrr(
+        amount,
+        interval,
+        intervalCount,
+        quantity
+      );
+
+      // #region agent log
+      fetch(
+        "http://127.0.0.1:7242/ingest/9331ddd5-6c63-4c0e-bec6-b87652468fa5",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            location: "backfill.js:528",
+            message: "Subscription MRR check",
+            data: {
+              subPlatformId: sub.id,
+              subStatus: sub.status,
+              previousMrr,
+              newMrr: mrr,
+              willCreateMovement: previousMrr !== mrr,
+              existingSubFound: !!existingSub,
+              existingSubMrr: existingSub?.mrr,
+              isNewNonActiveSub,
+              hasFullyChurned,
+              historicalMrr,
+            },
+            timestamp: Date.now(),
+            sessionId: "debug-session",
+            hypothesisId: "A-B-D",
+          }),
+        }
+      ).catch(() => {});
+      // #endregion
+
+      // Special handling for non-active subscriptions not in our DB
+      // Create movements to capture their historical MRR
+      if (isNewNonActiveSub && historicalMrr > 0) {
+        // #region agent log
+        fetch(
+          "http://127.0.0.1:7242/ingest/9331ddd5-6c63-4c0e-bec6-b87652468fa5",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              location: "backfill.js:historical-nonactive",
+              message: "Creating historical movements for non-active sub",
+              data: {
+                subPlatformId: sub.id,
+                subStatus: sub.status,
+                historicalMrr,
+                hasFullyChurned,
+                startDate: new Date(sub.start_date * 1000).toISOString(),
+                endDate: hasFullyChurned
+                  ? new Date(
+                      (sub.ended_at || sub.canceled_at) * 1000
+                    ).toISOString()
+                  : null,
+              },
+              timestamp: Date.now(),
+              sessionId: "debug-session",
+              hypothesisId: "FIX-HISTORICAL",
+            }),
+          }
+        ).catch(() => {});
+        // #endregion
+
+        // 1. Create NEW movement at start date (for all non-active subs)
+        await createMrrMovement({
+          subscriptionId: upsertedSub.id,
+          integrationId,
+          previousMrr: 0,
+          newMrr: historicalMrr,
+          customerId: customer.id,
+          previousPriceId: null,
+          newPriceId: price?.id || null,
+          date: new Date(sub.start_date * 1000),
+        });
+
+        // 2. Create CHURN movement ONLY if subscription has fully churned (canceled/ended)
+        // Don't create CHURN for past_due - they might recover
+        if (hasFullyChurned) {
+          await createMrrMovement({
+            subscriptionId: upsertedSub.id,
+            integrationId,
+            previousMrr: historicalMrr,
+            newMrr: 0,
+            customerId: customer.id,
+            previousPriceId: price?.id || null,
+            newPriceId: null,
+            churnReason: "voluntary",
+            date: new Date((sub.ended_at || sub.canceled_at) * 1000),
+          });
+        }
+      } else if (previousMrr !== mrr) {
+        // Determine the movement date
+        let movementDate = new Date();
+        if (!existingSub && sub.start_date) {
+          // New subscription - use start date
+          movementDate = new Date(sub.start_date * 1000);
+        } else if (mrr === 0 && sub.ended_at) {
+          // Churn - use ended date
+          movementDate = new Date(sub.ended_at * 1000);
+        } else if (sub.current_period_start) {
+          // Use current period start for other changes
+          movementDate = new Date(sub.current_period_start * 1000);
+        }
+
+        // Determine churn reason
+        let churnReason = null;
+        if (mrr === 0 && previousMrr > 0) {
+          // Default to voluntary churn during backfill
+          // (we can't reliably detect payment failures from historical data)
+          churnReason = "voluntary";
+        }
+
+        await createMrrMovement({
+          subscriptionId: upsertedSub.id,
+          integrationId,
+          previousMrr,
+          newMrr: mrr,
+          customerId: customer.id,
+          previousPriceId,
+          newPriceId: price?.id || null,
+          churnReason,
+          date: movementDate,
+        });
+      }
+
       totalSynced++;
     }
 
@@ -484,6 +683,207 @@ async function syncSubscriptions(integrationId, accessToken) {
 
   console.log(`[Backfill] Synced ${totalSynced} subscriptions`);
   return totalSynced;
+}
+
+/**
+ * Sync subscription events from Stripe Events API
+ *
+ * WHY THIS EXISTS:
+ * The subscriptions.list API only returns CURRENT state.
+ * To track actual historical MRR movements (expansion, contraction, churn),
+ * we need to look at subscription events which contain previous_attributes.
+ *
+ * This creates proper MRR movements for:
+ * - EXPANSION: subscription.updated with higher MRR
+ * - CONTRACTION: subscription.updated with lower MRR
+ * - CHURN: subscription.deleted or status changed to canceled
+ * - REACTIVATION: status changed from canceled to active
+ */
+async function syncSubscriptionEvents(integrationId, accessToken) {
+  let hasMore = true;
+  let startingAfter = undefined;
+  let totalProcessed = 0;
+
+  console.log(
+    `[Backfill] Syncing subscription events for historical MRR movements...`
+  );
+
+  // Event types we care about for MRR tracking
+  const eventTypes = [
+    "customer.subscription.created",
+    "customer.subscription.updated",
+    "customer.subscription.deleted",
+  ];
+
+  while (hasMore) {
+    const events = await stripe.events.list(
+      {
+        limit: 100,
+        starting_after: startingAfter,
+        types: eventTypes,
+      },
+      { apiKey: accessToken }
+    );
+
+    for (const event of events.data) {
+      const subscription = event.data.object;
+      const previousAttributes = event.data.previous_attributes || {};
+
+      // Find local subscription
+      const localSub = await prisma.subscription.findUnique({
+        where: {
+          platformId_integrationId: {
+            platformId: subscription.id,
+            integrationId,
+          },
+        },
+        include: { customer: true },
+      });
+
+      if (!localSub) {
+        continue; // Skip if subscription not yet synced
+      }
+
+      // Calculate MRR values
+      const item = subscription.items?.data?.[0];
+      const amount = item?.price?.unit_amount || 0;
+      const interval = item?.price?.recurring?.interval || "month";
+      const intervalCount = item?.price?.recurring?.interval_count || 1;
+      const quantity = item?.quantity || 1;
+      const currentMrr = isActiveMrrStatus(subscription.status)
+        ? calculateMrr(amount, interval, intervalCount, quantity)
+        : 0;
+
+      // For updates, calculate previous MRR from previous_attributes
+      let previousMrr = 0;
+      let previousPricePlatformId = null;
+      if (
+        event.type === "customer.subscription.updated" &&
+        Object.keys(previousAttributes).length > 0
+      ) {
+        // Check if items/price/status changed
+        const prevItem = previousAttributes.items?.data?.[0] || item;
+        const prevAmount = prevItem?.price?.unit_amount || amount;
+        const prevInterval = prevItem?.price?.recurring?.interval || interval;
+        const prevIntervalCount =
+          prevItem?.price?.recurring?.interval_count || intervalCount;
+        const prevQuantity = previousAttributes.quantity || quantity;
+        const prevStatus = previousAttributes.status || subscription.status;
+
+        // Get previous price platform ID if it changed
+        if (previousAttributes.items?.data?.[0]?.price?.id) {
+          previousPricePlatformId = previousAttributes.items.data[0].price.id;
+        }
+
+        previousMrr = isActiveMrrStatus(prevStatus)
+          ? calculateMrr(
+              prevAmount,
+              prevInterval,
+              prevIntervalCount,
+              prevQuantity
+            )
+          : 0;
+      } else if (event.type === "customer.subscription.created") {
+        previousMrr = 0; // New subscription, previous is 0
+      } else if (event.type === "customer.subscription.deleted") {
+        // For deleted subscriptions, calculate MRR from the event's subscription data
+        // (which represents the state BEFORE deletion), not from localSub.mrr
+        // (which may already be 0 if syncSubscriptions ran first)
+        // The subscription in the event still has the pricing info from before deletion
+        const wasActive = ["active", "trialing"].includes(subscription.status);
+        previousMrr = wasActive
+          ? calculateMrr(amount, interval, intervalCount, quantity)
+          : 0;
+      }
+
+      // Look up prices in our database
+      const currentPricePlatformId = item?.price?.id;
+      let previousPriceId = null;
+      let newPriceId = null;
+
+      if (previousPricePlatformId) {
+        const prevPrice = await prisma.price.findUnique({
+          where: {
+            platformId_integrationId: {
+              platformId: previousPricePlatformId,
+              integrationId,
+            },
+          },
+        });
+        previousPriceId = prevPrice?.id || null;
+      } else if (event.type === "customer.subscription.deleted") {
+        // For deletions, the previous price is the current subscription's price
+        previousPriceId = localSub.priceId;
+      }
+
+      if (currentPricePlatformId) {
+        const newPrice = await prisma.price.findUnique({
+          where: {
+            platformId_integrationId: {
+              platformId: currentPricePlatformId,
+              integrationId,
+            },
+          },
+        });
+        newPriceId = newPrice?.id || null;
+      }
+
+      // Skip if no MRR change
+      if (previousMrr === currentMrr) {
+        continue;
+      }
+
+      // Check if we already have a movement for this date/subscription
+      const eventDate = new Date(event.created * 1000);
+      const existingMovement = await prisma.mrrMovement.findFirst({
+        where: {
+          subscriptionId: localSub.id,
+          date: {
+            gte: new Date(eventDate.getTime() - 60000), // Within 1 minute
+            lte: new Date(eventDate.getTime() + 60000),
+          },
+        },
+      });
+
+      if (existingMovement) {
+        continue; // Already processed this event
+      }
+
+      // Determine churn reason for deletions
+      let churnReason = null;
+      if (currentMrr === 0 && previousMrr > 0) {
+        churnReason =
+          subscription.cancellation_details?.reason === "payment_failed"
+            ? "payment_failed"
+            : "voluntary";
+      }
+
+      // Create MRR movement
+      await createMrrMovement({
+        subscriptionId: localSub.id,
+        integrationId,
+        previousMrr,
+        newMrr: currentMrr,
+        customerId: localSub.customerId,
+        previousPriceId,
+        newPriceId,
+        churnReason,
+        date: eventDate,
+      });
+
+      totalProcessed++;
+    }
+
+    hasMore = events.has_more;
+    if (hasMore && events.data.length > 0) {
+      startingAfter = events.data[events.data.length - 1].id;
+    }
+  }
+
+  console.log(
+    `[Backfill] Processed ${totalProcessed} subscription events for MRR movements`
+  );
+  return totalProcessed;
 }
 
 /**
