@@ -394,6 +394,245 @@ async function getChurnBreakdown(integrationId, startDate, endDate) {
   };
 }
 
+/**
+ * Aggregate MRR movements by price for a specific date range
+ * Used for plan-level daily snapshots
+ *
+ * Movement attribution:
+ * - NEW/REACTIVATION: attribute to newPriceId (the plan they joined)
+ * - CHURN: attribute to previousPriceId (the plan they left)
+ * - EXPANSION/CONTRACTION: attribute loss to previousPriceId, gain to newPriceId
+ *
+ * @param {string} integrationId - Integration ID
+ * @param {Date} startDate - Start of date range
+ * @param {Date} endDate - End of date range
+ * @returns {Promise<Object>} Map of priceId -> aggregated movement totals
+ */
+async function aggregateMovementsByPrice(integrationId, startDate, endDate) {
+  // Get all movements in the date range with price info
+  const movements = await prisma.mrrMovement.findMany({
+    where: {
+      integrationId,
+      date: {
+        gte: startDate,
+        lte: endDate,
+      },
+    },
+    select: {
+      type: true,
+      amount: true,
+      netAmount: true,
+      previousMrr: true,
+      newMrr: true,
+      previousPriceId: true,
+      newPriceId: true,
+    },
+  });
+
+  // Build per-price aggregations
+  const byPrice = {};
+
+  const ensurePrice = (priceId) => {
+    if (!priceId) return;
+    if (!byPrice[priceId]) {
+      byPrice[priceId] = {
+        // Gains (positive impact on this price's MRR)
+        newMrr: 0,
+        expansionMrr: 0,
+        reactivationMrr: 0,
+        // Losses (negative impact on this price's MRR)
+        contractionMrr: 0,
+        churnedMrr: 0,
+        // Net amounts (after fees)
+        newMrrNet: 0,
+        expansionMrrNet: 0,
+        reactivationMrrNet: 0,
+        contractionMrrNet: 0,
+        churnedMrrNet: 0,
+        // Counts
+        newCount: 0,
+        expansionCount: 0,
+        reactivationCount: 0,
+        contractionCount: 0,
+        churnCount: 0,
+      };
+    }
+  };
+
+  for (const m of movements) {
+    switch (m.type) {
+      case "NEW":
+        // New subscription: attribute to the plan they joined
+        if (m.newPriceId) {
+          ensurePrice(m.newPriceId);
+          byPrice[m.newPriceId].newMrr += m.amount;
+          byPrice[m.newPriceId].newMrrNet += m.netAmount;
+          byPrice[m.newPriceId].newCount += 1;
+        }
+        break;
+
+      case "REACTIVATION":
+        // Reactivation: attribute to the plan they joined
+        if (m.newPriceId) {
+          ensurePrice(m.newPriceId);
+          byPrice[m.newPriceId].reactivationMrr += m.amount;
+          byPrice[m.newPriceId].reactivationMrrNet += m.netAmount;
+          byPrice[m.newPriceId].reactivationCount += 1;
+        }
+        break;
+
+      case "CHURN":
+        // Churn: attribute to the plan they left
+        if (m.previousPriceId) {
+          ensurePrice(m.previousPriceId);
+          byPrice[m.previousPriceId].churnedMrr += Math.abs(m.amount);
+          byPrice[m.previousPriceId].churnedMrrNet += Math.abs(m.netAmount);
+          byPrice[m.previousPriceId].churnCount += 1;
+        }
+        break;
+
+      case "EXPANSION":
+        // Expansion: previousPrice loses MRR, newPrice gains MRR
+        // The movement amount is positive (newMrr - previousMrr)
+        if (m.previousPriceId) {
+          ensurePrice(m.previousPriceId);
+          // Previous price "loses" this customer's MRR (contraction from its perspective)
+          byPrice[m.previousPriceId].contractionMrr += m.previousMrr;
+          byPrice[m.previousPriceId].contractionCount += 1;
+        }
+        if (m.newPriceId) {
+          ensurePrice(m.newPriceId);
+          // New price "gains" this customer's MRR (expansion to its perspective)
+          byPrice[m.newPriceId].expansionMrr += m.newMrr;
+          byPrice[m.newPriceId].expansionCount += 1;
+        }
+        break;
+
+      case "CONTRACTION":
+        // Contraction: previousPrice loses MRR, newPrice gains MRR
+        // The movement amount is negative (newMrr - previousMrr)
+        if (m.previousPriceId) {
+          ensurePrice(m.previousPriceId);
+          // Previous price "loses" this customer's MRR
+          byPrice[m.previousPriceId].contractionMrr += m.previousMrr;
+          byPrice[m.previousPriceId].contractionCount += 1;
+        }
+        if (m.newPriceId) {
+          ensurePrice(m.newPriceId);
+          // New price "gains" this customer's MRR (but at lower amount)
+          byPrice[m.newPriceId].expansionMrr += m.newMrr;
+          byPrice[m.newPriceId].expansionCount += 1;
+        }
+        break;
+    }
+  }
+
+  return byPrice;
+}
+
+/**
+ * Calculate historical MRR broken down by price as of a specific date
+ * Uses MrrMovement history to get accurate historical values
+ *
+ * @param {string} integrationId - Integration ID
+ * @param {Date} asOfDate - Calculate MRR as of this date (end of day)
+ * @returns {Promise<Object>} { byPrice: { priceId: mrr }, total: totalMrr, customersByPrice: { priceId: Set } }
+ */
+async function calculateHistoricalMrrByPrice(integrationId, asOfDate) {
+  // Get the most recent MrrMovement for each subscription as of the target date
+  // We need to find the latest state of each subscription
+  /** @type {Array<{subscriptionId: string, newMrr: number, newPriceId: string|null, type: string, customerId: string}>} */
+  const latestMovements = await prisma.$queryRaw`
+    SELECT DISTINCT ON (m."subscriptionId")
+      m."subscriptionId",
+      m."newMrr",
+      m."newPriceId",
+      m."type",
+      s."customerId"
+    FROM "MrrMovement" m
+    INNER JOIN "Subscription" s ON m."subscriptionId" = s.id
+    WHERE m."integrationId" = ${integrationId}
+      AND m."date" <= ${asOfDate}
+    ORDER BY m."subscriptionId", m."date" DESC, m."createdAt" DESC
+  `;
+
+  const byPrice = {};
+  const customersByPrice = {};
+  let total = 0;
+  const allCustomerIds = new Set();
+
+  for (const movement of latestMovements) {
+    // If the subscription's newMrr is 0 (churned), don't count it
+    if (movement.newMrr <= 0) continue;
+
+    const priceId = movement.newPriceId;
+    if (!priceId) continue; // Skip if no price assigned
+
+    // Initialize price entry if needed
+    if (!byPrice[priceId]) {
+      byPrice[priceId] = 0;
+      customersByPrice[priceId] = new Set();
+    }
+
+    byPrice[priceId] += movement.newMrr;
+    total += movement.newMrr;
+
+    if (movement.customerId) {
+      customersByPrice[priceId].add(movement.customerId);
+      allCustomerIds.add(movement.customerId);
+    }
+  }
+
+  // Convert Sets to counts for the response
+  const customerCountsByPrice = {};
+  for (const priceId of Object.keys(customersByPrice)) {
+    customerCountsByPrice[priceId] = customersByPrice[priceId].size;
+  }
+
+  return {
+    byPrice,
+    total,
+    customerCountsByPrice,
+    totalCustomers: allCustomerIds.size,
+  };
+}
+
+/**
+ * Get subscription counts by price as of a specific date
+ *
+ * @param {string} integrationId - Integration ID
+ * @param {Date} asOfDate - Count subscriptions as of this date
+ * @returns {Promise<Object>} Map of priceId -> subscription count
+ */
+async function getSubscriptionCountsByPrice(integrationId, asOfDate) {
+  // Similar to calculateHistoricalMrrByPrice, but just counts
+  /** @type {Array<{subscriptionId: string, newMrr: number, newPriceId: string|null}>} */
+  const latestMovements = await prisma.$queryRaw`
+    SELECT DISTINCT ON (m."subscriptionId")
+      m."subscriptionId",
+      m."newMrr",
+      m."newPriceId"
+    FROM "MrrMovement" m
+    WHERE m."integrationId" = ${integrationId}
+      AND m."date" <= ${asOfDate}
+    ORDER BY m."subscriptionId", m."date" DESC, m."createdAt" DESC
+  `;
+
+  const countsByPrice = {};
+
+  for (const movement of latestMovements) {
+    // Only count active subscriptions (newMrr > 0)
+    if (movement.newMrr <= 0) continue;
+
+    const priceId = movement.newPriceId;
+    if (!priceId) continue;
+
+    countsByPrice[priceId] = (countsByPrice[priceId] || 0) + 1;
+  }
+
+  return countsByPrice;
+}
+
 module.exports = {
   createMrrMovement,
   determineMovementType,
@@ -401,5 +640,8 @@ module.exports = {
   linkMovementToCharge,
   aggregateMovements,
   getChurnBreakdown,
+  aggregateMovementsByPrice,
+  calculateHistoricalMrrByPrice,
+  getSubscriptionCountsByPrice,
   DEFAULT_FEE_RATE,
 };

@@ -733,4 +733,261 @@ router.get("/integration/:integrationId", async (req, res) => {
   }
 });
 
+/**
+ * GET /api/metrics/:projectId/daily-by-price
+ *
+ * Returns daily metrics broken down by price (pricing tier).
+ * Enables "How did Pro Monthly vs Pro Yearly perform over time?" analysis.
+ *
+ * Query params:
+ *   - startDate: YYYY-MM-DD (default: 30 days ago)
+ *   - endDate: YYYY-MM-DD (default: today)
+ *   - priceIds: comma-separated price IDs (optional filter)
+ *
+ * Returns:
+ *   - prices: array of price objects with daily metrics
+ *   - totals: aggregated totals across all prices
+ */
+router.get("/:projectId/daily-by-price", async (req, res) => {
+  const { projectId } = req.params;
+  const { startDate, endDate, priceIds } = req.query;
+
+  try {
+    // Parse date range
+    const end = endDate ? new Date(endDate) : new Date();
+    end.setUTCHours(23, 59, 59, 999);
+
+    const start = startDate ? new Date(startDate) : subDays(end, 30);
+    start.setUTCHours(0, 0, 0, 0);
+
+    // Get all integrations for this project
+    const integrations = await prisma.integration.findMany({
+      where: { projectId, isActive: true },
+      select: { id: true },
+    });
+
+    if (integrations.length === 0) {
+      return res.json({
+        dateRange: {
+          start: start.toISOString().split("T")[0],
+          end: end.toISOString().split("T")[0],
+        },
+        prices: [],
+        totals: { mrr: 0, activeSubscriptions: 0, activeCustomers: 0 },
+      });
+    }
+
+    const integrationIds = integrations.map((i) => i.id);
+
+    // Parse optional priceIds filter
+    const priceIdFilter = priceIds
+      ? priceIds.split(",").map((id) => id.trim())
+      : null;
+
+    // Get all prices for these integrations (with product info)
+    const pricesQuery = {
+      where: {
+        integrationId: { in: integrationIds },
+        isActive: true,
+      },
+      include: {
+        product: {
+          select: {
+            id: true,
+            name: true,
+            platformId: true,
+          },
+        },
+      },
+      orderBy: { createdAt: "asc" },
+    };
+
+    // Apply price filter if specified
+    if (priceIdFilter) {
+      pricesQuery.where.id = { in: priceIdFilter };
+    }
+
+    const prices = await prisma.price.findMany(pricesQuery);
+
+    if (prices.length === 0) {
+      return res.json({
+        dateRange: {
+          start: start.toISOString().split("T")[0],
+          end: end.toISOString().split("T")[0],
+        },
+        prices: [],
+        totals: { mrr: 0, activeSubscriptions: 0, activeCustomers: 0 },
+      });
+    }
+
+    // Import the mrrMovement functions
+    const {
+      aggregateMovementsByPrice,
+      calculateHistoricalMrrByPrice,
+      getSubscriptionCountsByPrice,
+    } = require("../services/mrrMovement");
+
+    // Generate array of dates in the range
+    const dates = [];
+    const currentDate = new Date(start);
+    while (currentDate <= end) {
+      dates.push(new Date(currentDate));
+      currentDate.setUTCDate(currentDate.getUTCDate() + 1);
+    }
+
+    // Build response for each price
+    const priceResults = await Promise.all(
+      prices.map(async (price) => {
+        const dailyData = [];
+
+        for (const date of dates) {
+          const dayStart = new Date(date);
+          dayStart.setUTCHours(0, 0, 0, 0);
+          const dayEnd = new Date(date);
+          dayEnd.setUTCHours(23, 59, 59, 999);
+
+          // Get MRR for this price as of end of day
+          const mrrData = await calculateHistoricalMrrByPrice(
+            price.integrationId,
+            dayEnd
+          );
+
+          // Get movements for this day
+          const movements = await aggregateMovementsByPrice(
+            price.integrationId,
+            dayStart,
+            dayEnd
+          );
+
+          // Get subscription counts
+          const subCounts = await getSubscriptionCountsByPrice(
+            price.integrationId,
+            dayEnd
+          );
+
+          const priceMovements = movements[price.id] || {
+            newMrr: 0,
+            expansionMrr: 0,
+            contractionMrr: 0,
+            churnedMrr: 0,
+            reactivationMrr: 0,
+            newCount: 0,
+            expansionCount: 0,
+            contractionCount: 0,
+            churnCount: 0,
+            reactivationCount: 0,
+          };
+
+          const priceMrr = mrrData.byPrice[price.id] || 0;
+          const priceCustomers = mrrData.customerCountsByPrice[price.id] || 0;
+          const priceSubscriptions = subCounts[price.id] || 0;
+
+          // Calculate churn rates
+          // MRR churn rate = churned MRR / previous day's MRR * 100
+          const previousDayMrr =
+            dailyData.length > 0
+              ? dailyData[dailyData.length - 1].mrr
+              : priceMrr;
+          const mrrChurnRate =
+            previousDayMrr > 0
+              ? (priceMovements.churnedMrr / previousDayMrr) * 100
+              : 0;
+
+          // Customer churn rate = churned customers / previous day's customers * 100
+          const previousDayCustomers =
+            dailyData.length > 0
+              ? dailyData[dailyData.length - 1].activeCustomers
+              : priceCustomers;
+          const churnRate =
+            previousDayCustomers > 0
+              ? (priceMovements.churnCount / previousDayCustomers) * 100
+              : 0;
+
+          dailyData.push({
+            date: dayStart.toISOString().split("T")[0],
+            mrr: priceMrr,
+            activeSubscriptions: priceSubscriptions,
+            activeCustomers: priceCustomers,
+            newMrr: priceMovements.newMrr,
+            expansionMrr: priceMovements.expansionMrr,
+            contractionMrr: priceMovements.contractionMrr,
+            churnedMrr: priceMovements.churnedMrr,
+            reactivationMrr: priceMovements.reactivationMrr,
+            churnRate: Math.round(churnRate * 100) / 100,
+            mrrChurnRate: Math.round(mrrChurnRate * 100) / 100,
+          });
+        }
+
+        return {
+          priceId: price.id,
+          platformId: price.platformId,
+          priceName:
+            price.nickname || `${price.amount / 100}/${price.interval}`,
+          productId: price.product?.id || null,
+          productName: price.product?.name || "Unknown Product",
+          interval: price.interval,
+          intervalCount: price.intervalCount,
+          amount: price.amount,
+          currency: price.currency,
+          daily: dailyData,
+        };
+      })
+    );
+
+    // Calculate totals (sum across all prices for the last day)
+    const lastDay = dates[dates.length - 1];
+    const lastDayEnd = new Date(lastDay);
+    lastDayEnd.setUTCHours(23, 59, 59, 999);
+
+    let totalMrr = 0;
+    let totalSubscriptions = 0;
+    let totalCustomers = new Set();
+
+    for (const integrationId of integrationIds) {
+      const mrrData = await calculateHistoricalMrrByPrice(
+        integrationId,
+        lastDayEnd
+      );
+      totalMrr += mrrData.total;
+
+      const subCounts = await getSubscriptionCountsByPrice(
+        integrationId,
+        lastDayEnd
+      );
+      for (const count of Object.values(subCounts)) {
+        totalSubscriptions += count;
+      }
+    }
+
+    // Filter out prices with no activity if they have no MRR and no movements
+    const activePrices = priceResults.filter((p) => {
+      const hasMrr = p.daily.some((d) => d.mrr > 0);
+      const hasMovements = p.daily.some(
+        (d) =>
+          d.newMrr > 0 ||
+          d.expansionMrr > 0 ||
+          d.contractionMrr > 0 ||
+          d.churnedMrr > 0 ||
+          d.reactivationMrr > 0
+      );
+      return hasMrr || hasMovements;
+    });
+
+    res.json({
+      dateRange: {
+        start: start.toISOString().split("T")[0],
+        end: end.toISOString().split("T")[0],
+      },
+      prices: activePrices,
+      totals: {
+        mrr: totalMrr,
+        activeSubscriptions: totalSubscriptions,
+      },
+    });
+  } catch (error) {
+    console.error("[API] Error fetching daily metrics by price:", error);
+    res.status(500).json({ error: "Failed to fetch daily metrics by price" });
+  }
+});
+
 module.exports = router;
