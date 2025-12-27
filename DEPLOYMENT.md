@@ -298,16 +298,20 @@ git push origin main
 
 ### Step 4: Configure Build Settings
 
-| Setting                    | Value           |
-| -------------------------- | --------------- |
-| **Framework preset**       | Next.js         |
-| **Root directory**         | `client`        |
-| **Build command**          | `npm run build` |
-| **Build output directory** | `.next`         |
+Cloudflare will auto-detect Next.js and configure SSR/Edge deployment:
+
+| Setting                    | Value                             |
+| -------------------------- | --------------------------------- |
+| **Framework preset**       | Next.js                           |
+| **Root directory**         | `client`                          |
+| **Build command**          | `npx @cloudflare/next-on-pages@1` |
+| **Build output directory** | `.vercel/output/static`           |
+
+> **Note:** These values are auto-filled when you select Next.js. Keep them as-is for SSR/Edge deployment.
 
 ### Step 5: Set Environment Variables
 
-In Cloudflare Pages project settings, add:
+Expand **Environment variables (advanced)** and add:
 
 | Variable Name         | Value                        |
 | --------------------- | ---------------------------- |
@@ -316,7 +320,7 @@ In Cloudflare Pages project settings, add:
 
 ### Step 6: Deploy
 
-Click **Save and Deploy**. Cloudflare will build and deploy your frontend.
+Click **Save and Deploy**. Cloudflare will build your Next.js app and run it on their Edge network with SSR capabilities.
 
 ### Step 7: Set Custom Domain (Optional)
 
