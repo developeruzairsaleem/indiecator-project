@@ -91,7 +91,6 @@ export default function LandingPage() {
   const [activeSection, setActiveSection] = useState<string>("");
   const [chartVisible, setChartVisible] = useState(false);
   const chartRef = useRef<HTMLDivElement>(null);
-
   // Command Palette State
   const [showCmd, setShowCmd] = useState(false);
   useEffect(() => {
@@ -221,136 +220,79 @@ export default function LandingPage() {
     { name: "Real-time Sync", indiecator: true, baremetrics: true, chartmogul: true, profitwell: true },
     { name: "Indie-Focused", indiecator: true, baremetrics: false, chartmogul: false, profitwell: false },
     { name: "MRR Tracking", indiecator: true, baremetrics: true, chartmogul: true, profitwell: true },
-    { name: "Churn Analysis", indiecator: true, baremetrics: true, chartmogul: true, profitwell: true },
-    { name: "Multi-Currency", indiecator: true, baremetrics: true, chartmogul: true, profitwell: true },
-    { name: "Revenue Recognition", indiecator: true, baremetrics: true, chartmogul: true, profitwell: false },
-    { name: "No Usage Limits", indiecator: true, baremetrics: false, chartmogul: false, profitwell: false },
-    { name: "LemonSqueezy Support", indiecator: "Soon", baremetrics: false, chartmogul: false, profitwell: false },
     { name: "Self-Host Option", indiecator: "Planned", baremetrics: false, chartmogul: false, profitwell: false },
   ];
 
+  if (!mounted) return null;
+
   return (
-    <div className="min-h-screen bg-background font-sans">
-      {/* Navigation */}
-      <nav className="fixed top-0 left-0 right-0 z-50 glass">
-        <div className="mx-auto max-w-6xl px-6">
-          <div className="flex h-16 items-center justify-between">
-            <Link href="/" className="flex items-center gap-2.5">
-              <div className="flex h-9 w-9 items-center justify-center bg-primary rounded-lg">
-                <IndieLogo className="h-5 w-5 text-primary-foreground" />
-              </div>
-              <span className="text-lg font-semibold">
-                indie<span className="text-primary">cator</span>
-              </span>
+    <div className="min-h-screen bg-background font-sans selection:bg-primary/20 selection:text-primary">
+
+
+      {/* Navigation - Sticky Full Width */}
+      <nav className="fixed top-0 left-0 right-0 z-50 w-full border-b border-border/40 bg-background/70 backdrop-blur-xl shadow-sm transition-all duration-300">
+        <div className="mx-auto max-w-7xl px-6 h-16 flex items-center justify-between">
+          <div className="flex items-center gap-6">
+            {/* Logo */}
+            <Link href="/" className="flex items-center gap-2 group">
+               <div className="h-8 w-8 bg-primary/10 text-primary flex items-center justify-center font-bold rounded-full group-hover:bg-primary/20 transition-colors">
+                 <Terminal className="w-4 h-4" />
+               </div>
+               <span className="font-bold text-lg tracking-tight group-hover:text-primary transition-colors">indiecator</span>
             </Link>
 
-            <div className="hidden md:flex items-center gap-8">
-              <Link
-                href="#integrations"
-                className={`text-sm transition-colors relative ${
-                  activeSection === "integrations" 
-                    ? "text-primary nav-link-active" 
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                Integrations
-              </Link>
-              <Link
-                href="#how-it-works"
-                className={`text-sm transition-colors relative ${
-                  activeSection === "how-it-works" 
-                    ? "text-primary nav-link-active" 
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                How It Works
-              </Link>
-              <Link
-                href="#features"
-                className={`text-sm transition-colors relative ${
-                  activeSection === "features" 
-                    ? "text-primary nav-link-active" 
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                Features
-              </Link>
-              <Link
-                href="#comparison"
-                className={`text-sm transition-colors relative ${
-                  activeSection === "comparison" 
-                    ? "text-primary nav-link-active" 
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                Compare
-              </Link>
-              <Link
-                href="#changelog"
-                className={`text-sm transition-colors relative ${
-                  activeSection === "changelog" 
-                    ? "text-primary nav-link-active" 
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                Changelog
-              </Link>
-              <Link
-                href="#pricing"
-                className={`text-sm transition-colors relative ${
-                  activeSection === "pricing" 
-                    ? "text-primary nav-link-active" 
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                Pricing
-              </Link>
-              <Link
-                href="#faq"
-                className={`text-sm transition-colors relative ${
-                  activeSection === "faq" 
-                    ? "text-primary nav-link-active" 
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                FAQ
-              </Link>
-              <Link
-                href="/docs"
-                className="text-sm text-muted-foreground hover:text-foreground transition-colors relative"
-              >
-                Docs
-              </Link>
+            {/* Desktop Nav */}
+            <div className="hidden md:flex items-center gap-1 bg-muted/50 p-1 rounded-full border border-white/5">
+                {[
+                  { name: "Integrations", id: "integrations" },
+                  { name: "Pipeline", id: "how-it-works" },
+                  { name: "Specs", id: "comparison" },
+                  { name: "Pricing", id: "pricing" },
+                  { name: "FAQ", id: "faq" },
+                ].map((item) => (
+                  <Link
+                    key={item.id}
+                    href={`#${item.id}`}
+                    className={`px-4 py-1.5 text-xs font-medium rounded-full transition-all duration-300 ${
+                      activeSection === item.id 
+                        ? "bg-background text-foreground shadow-sm" 
+                        : "text-muted-foreground hover:text-foreground hover:bg-background/50"
+                    }`}
+                  >
+                    {item.name}
+                  </Link>
+                ))}
             </div>
+          </div>
 
-            <div className="flex items-center gap-2">
-              {/* Theme Toggle */}
-              {mounted && (
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
-                  className="text-muted-foreground hover:text-foreground"
-                >
-                  {theme === "dark" ? (
-                    <Sun className="h-4 w-4" />
-                  ) : (
-                    <Moon className="h-4 w-4" />
-                  )}
-                </Button>
-              )}
-              <Link href="/connect">
-                <Button variant="ghost" size="sm">
-                  Sign In
-                </Button>
-              </Link>
-              <Link href="/connect">
-                <Button size="sm" className="glow-primary">
-                  Get Started
-                  <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
-                </Button>
-              </Link>
-            </div>
+          <div className="flex items-center gap-3">
+             <Link href="/docs" className="text-xs font-medium text-muted-foreground hover:text-foreground hidden sm:block">
+               Docs
+             </Link>
+             <div className="w-px h-4 bg-border hidden sm:block" />
+             
+            {/* Theme Toggle */}
+            {mounted && (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+                className="text-muted-foreground hover:text-foreground rounded-full h-8 w-8"
+                aria-label="Toggle theme"
+              >
+                {theme === "dark" ? (
+                  <Sun className="h-3.5 w-3.5" />
+                ) : (
+                  <Moon className="h-3.5 w-3.5" />
+                )}
+              </Button>
+            )}
+            
+            <Link href="/connect">
+              <Button size="sm" className="h-8 px-4 rounded-full text-xs font-medium glow-primary">
+                Get Started
+              </Button>
+            </Link>
           </div>
         </div>
       </nav>
@@ -372,8 +314,8 @@ export default function LandingPage() {
           </div>
         </div>
 
-        <div className="mx-auto max-w-6xl px-6">
-          <div className="text-center max-w-3xl mx-auto mb-20">
+        <div className="mx-auto max-w-7xl px-6 grid lg:grid-cols-2 gap-16 items-center pt-10 pb-20">
+          <div className="text-left mb-0">
             <div className="fade-init animate-slide-up inline-flex">
               <Badge
                 variant="outline"
@@ -384,20 +326,21 @@ export default function LandingPage() {
               </Badge>
             </div>
 
-            <h1 className="text-5xl sm:text-7xl font-bold tracking-tight mb-8 fade-init animate-slide-up delay-1 leading-[1.1]">
+            <h1 className="relative text-5xl sm:text-7xl font-bold tracking-tight mb-8 fade-init animate-slide-up delay-1 leading-[1.1]">
+              
               <span className="text-foreground">Stop guessing.</span>
               <br />
-              <span className="bg-clip-text text-transparent bg-gradient-to-r from-primary via-primary/80 to-chart-3 glow-text pb-2">
+              <span className="bg-clip-text text-transparent bg-gradient-to-r from-primary via-primary/80 to-chart-3 pb-2">
                 Know your numbers.
               </span>
             </h1>
 
-            <p className="text-xl text-muted-foreground max-w-xl mx-auto mb-10 fade-init animate-slide-up delay-2 leading-relaxed">
+            <p className="text-xl text-muted-foreground mr-auto mb-10 fade-init animate-slide-up delay-2 leading-relaxed">
               MRR, churn, LTV—the metrics that matter. Built for solo founders
               and bootstrapped teams who ship fast.
             </p>
 
-            <div className="flex flex-col sm:flex-row items-center justify-center gap-4 fade-init animate-slide-up delay-3">
+            <div className="flex flex-col sm:flex-row items-center justify-start gap-4 fade-init animate-slide-up delay-3">
               <Link href="/connect">
                 <Button size="lg" className="h-12 px-8 glow-primary text-base font-medium rounded-full">
                   <Code2 className="mr-2 h-4 w-4" />
@@ -421,8 +364,10 @@ export default function LandingPage() {
 
           {/* 3D Dashboard Preview */}
           <div className="relative fade-init animate-slide-up delay-4 perspective-1000">
-            <div className="transform-3d rotate-x-12 transition-transform duration-700 ease-out hover:rotate-x-0 group">
-              <div className="border border-border bg-card shadow-2xl shadow-primary/10 dark:shadow-primary/5 dark:border-border/60 rounded-xl overflow-hidden ring-1 ring-white/10">
+            {/* Node.js Style Green Glow - Full Centered */}
+            <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-full h-full bg-emerald-500/15 blur-[80px] -z-10 rounded-full pointer-events-none mix-blend-screen" />
+            <div className="transform-3d transition-transform duration-1000 ease-out group [transform:rotateY(-12deg)_rotateX(6deg)_scale(0.9)]">
+              <div className="border border-border bg-card shadow-2xl shadow-primary/10 dark:shadow-primary/5 dark:border-border/60 rounded-xl overflow-hidden ring-1 ring-white/10 relative">
                 <div className="bg-card overflow-hidden">
                 {/* Top bar */}
                 <div className="flex items-center justify-between px-6 py-4 border-b border-border/50">
@@ -433,7 +378,7 @@ export default function LandingPage() {
                       <div className="w-3 h-3 rounded-full bg-primary/70" />
                     </div>
                     <span className="text-xs text-muted-foreground font-mono">
-                      indiecator.app/dashboard
+                      indiecator.com/dashboard
                     </span>
                   </div>
                   <Badge variant="secondary" className="text-xs border-primary/20 bg-primary/5 text-primary">
@@ -460,9 +405,9 @@ export default function LandingPage() {
                         +12.5%
                       </div>
                     </div>
-                    <div className="text-4xl font-bold tracking-tight text-foreground">
-                       $42,500.00
-                    </div>
+                     <div className="text-4xl font-bold tracking-tight text-foreground">
+                        <NumberTicker value={mrr} prefix="$" />
+                     </div>
                     {/* Connectors */}
                     <div className="absolute -bottom-10 left-1/2 w-px h-10 bg-gradient-to-b from-primary/50 to-border/50"></div>
                     <div className="absolute -bottom-[20px] left-[25%] right-[25%] h-px bg-border/50"></div>
@@ -534,7 +479,13 @@ export default function LandingPage() {
                   </div>
                   
                   {/* Background Grid Accent */}
-                  <div className="absolute inset-0 z-0 opacity-20 bg-[linear-gradient(to_right,#80808012_1px,transparent_1px),linear-gradient(to_bottom,#80808012_1px,transparent_1px)] bg-[size:24px_24px]"></div>
+                  <div 
+                    className="absolute inset-0 z-0 opacity-20 bg-[linear-gradient(to_right,#80808012_1px,transparent_1px),linear-gradient(to_bottom,#80808012_1px,transparent_1px)] bg-[size:24px_24px]"
+                    style={{
+                      maskImage: "radial-gradient(ellipse 60% 50% at 50% 50%, #000 70%, transparent 100%)",
+                      WebkitMaskImage: "radial-gradient(ellipse 60% 50% at 50% 50%, #000 70%, transparent 100%)"
+                    }}
+                  />
                 </div>
               </div>
             </div>
@@ -654,9 +605,18 @@ export default function LandingPage() {
 
           <div className="relative max-w-4xl mx-auto">
             {/* Connector Line (Desktop) */}
-            <div className="hidden md:block absolute top-1/2 left-0 w-full h-px border-t-2 border-dashed border-border/60 -z-10 -translate-y-1/2" />
+            {/* Animated Pipeline Beam (Desktop) */}
+            <div className="hidden md:block absolute top-1/2 left-0 w-full h-24 -translate-y-1/2 -z-10 overflow-hidden">
+               <PipelineBeam />
+            </div>
+            
+            {/* Directional Arrows */}
+            <div className="hidden md:flex absolute top-1/2 left-0 w-full justify-between px-[31%] -translate-y-1/2 z-0 pointer-events-none text-emerald-500">
+               <ChevronRight className="w-8 h-8 font-bold animate-pulse text-emerald-500 drop-shadow-[0_0_8px_rgba(16,185,129,0.5)]" />
+               <ChevronRight className="w-8 h-8 font-bold animate-pulse delay-700 text-emerald-500 drop-shadow-[0_0_8px_rgba(16,185,129,0.5)]" />
+            </div>
 
-            <div className="grid md:grid-cols-3 gap-8 md:gap-12">
+            <div className="grid md:grid-cols-3 gap-8 md:gap-12 relative z-10">
               {/* Node 1: Source */}
               <div className="bg-card border border-border p-6 flex flex-col items-center text-center relative group hover:border-primary/50 transition-colors duration-500">
                  <div className="bg-background border-2 border-primary/20 p-1 rounded-full absolute -top-3 left-1/2 -translate-x-1/2">
@@ -676,7 +636,7 @@ export default function LandingPage() {
                  </div>
                  <h3 className="font-bold text-lg mb-2">Connect Provider</h3>
                  <p className="text-sm text-muted-foreground">
-                   Secure OAuth or API Key. Read-only access ensures safety.
+                   Secure OAuth Connection. Read-only access ensures safety.
                  </p>
               </div>
 
@@ -765,9 +725,11 @@ export default function LandingPage() {
             </p>
           </div>
 
-          <div className="border border-border font-mono text-sm bg-card">
-             {/* Header */}
-             <div className="grid grid-cols-12 border-b border-border bg-muted/50">
+          <div className="border border-border font-mono text-sm bg-card overflow-hidden">
+             <div className="overflow-x-auto">
+               <div className="min-w-[600px]">
+                 {/* Header */}
+                 <div className="grid grid-cols-12 border-b border-border bg-muted/50">
                <div className="col-span-6 p-4 border-r border-border font-semibold text-muted-foreground">Parameter</div>
                <div className="col-span-3 p-4 border-r border-border text-center font-semibold text-muted-foreground">Enterprise</div>
                <div className="col-span-3 p-4 text-center font-bold text-primary bg-primary/5">Indiecator</div>
@@ -807,7 +769,9 @@ export default function LandingPage() {
                   $29/mo
                 </div>
              </div>
-          </div>
+           </div>
+         </div>
+      </div>
           
           <p className="text-xs font-mono text-muted-foreground mt-4 text-right">
             [STATUS: OPTIMAL EFFICIENCY]
@@ -858,131 +822,89 @@ export default function LandingPage() {
 
 
 
-      {/* Pricing - Bold & Simple */}
+      {/* Pricing - Compact Ticket */}
       <section id="pricing" className="py-24 relative border-t border-border/40 animate-in fade-in slide-in-from-bottom-8 duration-1000 delay-300">
-        <div className="mx-auto max-w-lg px-6">
-          <div className="text-center mb-10">
-            <h2 className="text-3xl font-bold mb-4">Simple, transparent pricing</h2>
-            <p className="text-muted-foreground">
-              One plan. All features. Unlimited everything.
-            </p>
+        <div className="mx-auto max-w-4xl px-6">
+          {/* Header */}
+          <div className="text-center mb-12">
+            <h2 className="text-3xl font-bold mb-3">One simple plan.</h2>
+            <p className="text-muted-foreground">Everything you need to grow.</p>
           </div>
 
-          {/* Billing Toggle */}
-          <div className="flex items-center justify-center gap-4 mb-10">
-            <span
-              className={`text-sm font-medium ${
-                billingPeriod === "monthly"
-                  ? "text-foreground"
-                  : "text-muted-foreground"
-              }`}
-            >
-              Monthly
-            </span>
-            <button
-              onClick={() =>
-                setBillingPeriod(
-                  billingPeriod === "monthly" ? "annual" : "monthly"
-                )
-              }
-              className={`relative w-12 h-6 border border-border transition-colors rounded-full ${
-                billingPeriod === "annual" ? "bg-primary" : "bg-muted"
-              }`}
-            >
-              <div
-                className={`absolute top-0.5 w-5 h-5 bg-background border border-border transition-transform rounded-full ${
-                  billingPeriod === "annual"
-                    ? "translate-x-6"
-                    : "translate-x-0.5"
-                }`}
-              />
-            </button>
-            <span
-              className={`text-sm font-medium ${
-                billingPeriod === "annual"
-                  ? "text-foreground"
-                  : "text-muted-foreground"
-              }`}
-            >
-              Annual <span className="text-primary text-xs ml-1 font-bold">-20%</span>
-            </span>
-          </div>
+          <div className="border border-border bg-card shadow-sm rounded-none overflow-hidden flex flex-col md:flex-row relative group hover:border-border/80 transition-colors">
+             
+             {/* Left: Value & Price */}
+             <div className="flex-1 p-8 md:p-12 flex flex-col justify-center relative">
+                {/* Decorative Cutouts (Ticket Look) */}
+                <div className="absolute -right-3 top-1/2 -translate-y-1/2 w-6 h-6 bg-background rounded-full border border-border z-10 hidden md:block clip-ticket-left" />
 
-          {/* Pricing Card - The Receipt */}
-          <Card className="max-w-md mx-auto border border-border bg-card shadow-sm rounded-none font-mono text-sm">
-            <div className="border-b border-dashed border-border p-6 text-center">
-               <div className="w-12 h-12 mx-auto bg-primary/10 rounded-full flex items-center justify-center mb-4">
-                  <div className="w-3 h-3 bg-primary rounded-full animate-pulse" />
-               </div>
-               <h3 className="text-lg font-bold uppercase tracking-widest mb-1">Receipt</h3>
-               <p className="text-muted-foreground text-xs">ID: PRO-PLAN-001</p>
-            </div>
-            
-            <CardContent className="p-0">
-               <div className="p-6 space-y-4">
-                  <div className="flex justify-between items-end border-b border-dashed border-border/50 pb-4">
-                     <span className="text-muted-foreground">Item</span>
-                     <span className="text-muted-foreground">Price</span>
-                  </div>
-                  
-                  <div className="flex justify-between items-center">
-                     <div>
-                        <p className="font-bold">Pro Plan License</p>
-                        <p className="text-xs text-muted-foreground">Monthly subscription</p>
-                     </div>
-                     <p className="font-bold text-lg">
-                        ${billingPeriod === "monthly" ? "29.00" : "24.00"}
-                     </p>
-                  </div>
-                  
-                  {billingPeriod === "annual" && (
-                    <div className="flex justify-between items-center text-primary">
-                       <div>
-                          <p className="font-bold">Annual Discount</p>
-                          <p className="text-xs opacity-80">20% off applied</p>
-                       </div>
-                       <p className="font-bold">-$5.00/mo</p>
-                    </div>
-                  )}
+                <div className="mb-6">
+                   <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-primary/10 text-primary text-xs font-bold uppercase tracking-wider mb-4">
+                      <Zap className="w-3 h-3" />
+                      Pro Access
+                   </div>
+                   <h3 className="text-2xl font-bold mb-2">Unlimited License</h3>
+                   <p className="text-muted-foreground text-sm leading-relaxed">
+                      Full access to all revenue metrics and historical data import.
+                   </p>
+                </div>
 
-                  <div className="pt-4 border-t border-dashed border-border flex justify-between items-center">
-                     <span className="font-bold">Total</span>
-                     <div className="text-right">
-                        <span className="text-2xl font-bold block">
-                           ${billingPeriod === "monthly" ? "29.00" : "24.00"}
-                        </span>
-                        <span className="text-xs text-muted-foreground">/ per month</span>
-                     </div>
-                  </div>
-               </div>
-               
-               <div className="p-6 bg-muted/20 border-t border-dashed border-border">
-                  <Link href="/connect">
-                    <Button size="lg" className="w-full h-12 font-bold rounded-md bg-foreground text-background hover:bg-foreground/90 mb-6">
-                      Confirm Purchase
-                    </Button>
-                  </Link>
-                  
-                  <div className="space-y-2 text-xs text-muted-foreground">
-                    {[
-                      "Unlimited revenue metrics",
-                      "Unlimited historical data",
-                      "Priority support channel",
-                    ].map((feature, i) => (
-                      <div key={i} className="flex items-center gap-2">
-                         <div className="w-3 h-3 border border-primary flex items-center justify-center">
-                           <div className="w-1.5 h-1.5 bg-primary" />
+                <div className="flex items-baseline gap-1 mb-8">
+                   <span className="text-5xl font-bold tracking-tighter">
+                      ${billingPeriod === "monthly" ? "29" : "24"}
+                   </span>
+                   <span className="text-muted-foreground font-medium">/mo</span>
+                </div>
+
+                {/* Billing Toggle */}
+                <div className="flex items-center gap-4">
+                   <span className={`text-sm font-medium ${billingPeriod === "monthly" ? "text-foreground" : "text-muted-foreground"}`}>Monthly</span>
+                   <button
+                     onClick={() => setBillingPeriod(billingPeriod === "monthly" ? "annual" : "monthly")}
+                     className={`relative w-12 h-6 border border-border transition-colors rounded-full ${billingPeriod === "annual" ? "bg-primary" : "bg-muted"}`}
+                   >
+                     <div className={`absolute top-0.5 w-5 h-5 bg-background border border-border transition-transform rounded-full ${billingPeriod === "annual" ? "translate-x-6" : "translate-x-0.5"}`} />
+                   </button>
+                   <span className={`text-sm font-medium ${billingPeriod === "annual" ? "text-foreground" : "text-muted-foreground"}`}>
+                      Yearly <span className="text-emerald-500 text-xs font-bold ml-1">-20%</span>
+                   </span>
+                </div>
+             </div>
+
+             {/* Divider */}
+             <div className="w-full h-px md:w-px md:h-auto border-t md:border-t-0 md:border-l border-dashed border-border relative">
+                 <div className="absolute -left-3 top-1/2 -translate-y-1/2 w-6 h-6 bg-background rounded-full border border-border z-10 hidden md:block" />
+             </div>
+
+             {/* Right: Features & CTA */}
+             <div className="md:w-[40%] bg-muted/30 p-8 md:p-12 flex flex-col justify-between border-l border-dashed border-border/50">
+                <ul className="space-y-4 mb-8">
+                   {[
+                      "Unlimited Revenue Sources",
+                      "Real-time Stripe Sync",
+                      "CSV Data Export",
+                      "Secure Data Encryption",
+                      "Priority Support"
+                   ].map((feat) => (
+                      <li key={feat} className="flex items-center gap-3 text-sm">
+                         <div className="w-5 h-5 rounded-full bg-primary/20 text-primary flex items-center justify-center">
+                            <Check className="w-3 h-3" />
                          </div>
-                         {feature}
-                      </div>
-                    ))}
-                  </div>
-                  <p className="text-center text-[10px] uppercase tracking-widest mt-6 opacity-50">
-                     Thank you for your business
-                  </p>
-               </div>
-            </CardContent>
-          </Card>
+                         <span className="text-foreground/80">{feat}</span>
+                      </li>
+                   ))}
+                </ul>
+                
+                <Link href="/connect" className="w-full">
+                  <Button size="lg" className="w-full h-12 font-bold text-base shadow-lg shadow-primary/20 hover:shadow-primary/40 transition-shadow">
+                    Get Started
+                  </Button>
+                </Link>
+                <p className="text-center text-[10px] text-muted-foreground mt-4">
+                  Cancel anytime. 30-day guarantee.
+                </p>
+             </div>
+          </div>
         </div>
       </section>
 
@@ -1211,12 +1133,14 @@ export default function LandingPage() {
               <Link
                 href="#"
                 className="text-muted-foreground hover:text-foreground transition-colors"
+                aria-label="Twitter"
               >
                 <Twitter className="h-4 w-4" />
               </Link>
               <Link
                 href="#"
                 className="text-muted-foreground hover:text-foreground transition-colors"
+                aria-label="GitHub"
               >
                 <Github className="h-4 w-4" />
               </Link>
@@ -1297,39 +1221,84 @@ export default function LandingPage() {
       )}
     </div>
   );
+
 }
 
-function MetricCard({
-  label,
-  value,
-  change,
-  trend,
-  icon: Icon,
-}: {
-  label: string;
-  value: string;
-  change: string;
-  trend: "up" | "down";
-  icon: React.ElementType;
-}) {
+function NumberTicker({ value, prefix = "" }: { value: number, prefix?: string }) {
+  const [displayValue, setDisplayValue] = useState(value);
+
+  useEffect(() => {
+     let start = displayValue;
+     let end = value;
+     if (start === end) return;
+     
+     const duration = 1000;
+     const startTime = performance.now();
+     
+     const animate = (currentTime: number) => {
+        const elapsed = currentTime - startTime;
+        const progress = Math.min(elapsed / duration, 1);
+        const ease = 1 - Math.pow(1 - progress, 4); // quart out
+        
+        const current = start + (end - start) * ease;
+        setDisplayValue(current);
+        
+        if (progress < 1) {
+           requestAnimationFrame(animate);
+        }
+     };
+     
+     requestAnimationFrame(animate);
+  }, [value]);
+
   return (
-    <div className="p-4 bg-muted/30 border border-border/30">
-      <div className="flex items-center justify-between mb-3">
-        <span className="text-xs text-muted-foreground">{label}</span>
-        <Icon className="h-4 w-4 text-muted-foreground/50" />
-      </div>
-      <div className="text-2xl font-bold mb-1">{value}</div>
-      <div
-        className={`text-xs font-medium flex items-center gap-1 ${
-          trend === "up" ? "text-primary" : "text-chart-4"
-        }`}
-      >
-        <ArrowUpRight
-          className={`h-3 w-3 ${trend === "down" ? "rotate-180" : ""}`}
-        />
-        {change}
-      </div>
-    </div>
+    <span>
+      {prefix}{displayValue.toLocaleString(undefined, { maximumFractionDigits: 2, minimumFractionDigits: 2 })}
+    </span>
+  );
+}
+
+function PipelineBeam() {
+  return (
+    <svg className="w-full h-full" preserveAspectRatio="none">
+      <defs>
+        <linearGradient id="beam-gradient" x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" stopColor="transparent" />
+          <stop offset="20%" stopColor="#10b981" stopOpacity="0.2" />
+          <stop offset="50%" stopColor="#10b981" stopOpacity="0.8" />
+          <stop offset="80%" stopColor="#10b981" stopOpacity="0.2" />
+          <stop offset="100%" stopColor="transparent" />
+        </linearGradient>
+        <mask id="beam-mask">
+          <rect x="0" y="0" width="100%" height="100%" fill="url(#beam-mask-gradient)" />
+        </mask>
+        <linearGradient id="beam-mask-gradient" x1="0%" y1="0%" x2="100%" y2="0%">
+           <stop offset="0%" stopColor="black" />
+           <stop offset="100%" stopColor="white" />
+        </linearGradient>
+      </defs>
+      
+      {/* Base Line */}
+      <line x1="0" y1="50%" x2="100%" y2="50%" stroke="var(--border)" strokeWidth="1" strokeDasharray="4 4" />
+      
+      {/* Moving Beam */}
+      <rect 
+         x="-100%" 
+         y="48%" 
+         width="50%" 
+         height="4%" 
+         fill="url(#beam-gradient)"
+         style={{ filter: "blur(4px)", animation: "shimmer 3s infinite linear" }}
+      />
+      <rect 
+         x="-100%" 
+         y="49.5%" 
+         width="50%" 
+         height="1%" 
+         fill="#10b981"
+         style={{ animation: "shimmer 3s infinite linear" }}
+      />
+    </svg>
   );
 }
 
@@ -1348,26 +1317,26 @@ function IntegrationCard({
 
   return (
     <div
-      className={`group relative p-6 border border-dashed transition-all duration-300 flex flex-col h-full ${
+      className={`group relative p-6 border border-dashed transition-all duration-300 flex flex-col h-full overflow-hidden ${
         isConnected
           ? "border-primary/50 bg-primary/5"
           : "border-border/60 bg-card/20 hover:border-primary/30"
       }`}
     >
       {/* Connector Pins Visual */}
-      <div className="absolute -bottom-[1px] left-1/2 -translate-x-1/2 flex gap-1 px-4 bg-background">
+      <div className="absolute -bottom-[1px] left-1/2 -translate-x-1/2 flex gap-1 px-4 bg-background z-10">
         {[...Array(6)].map((_, i) => (
           <div key={i} className={`w-1 h-1.5 rounded-t-sm ${isConnected ? "bg-primary/40" : "bg-border"}`} />
         ))}
       </div>
 
       {/* Mounting Screw Visuals */}
-      <div className="absolute top-2 left-2 w-1.5 h-1.5 rounded-full border border-border/50 bg-muted/50" />
-      <div className="absolute top-2 right-2 w-1.5 h-1.5 rounded-full border border-border/50 bg-muted/50" />
-      <div className="absolute bottom-2 left-2 w-1.5 h-1.5 rounded-full border border-border/50 bg-muted/50" />
-      <div className="absolute bottom-2 right-2 w-1.5 h-1.5 rounded-full border border-border/50 bg-muted/50" />
+      <div className="absolute top-2 left-2 w-1.5 h-1.5 rounded-full border border-border/50 bg-muted/50 z-10" />
+      <div className="absolute top-2 right-2 w-1.5 h-1.5 rounded-full border border-border/50 bg-muted/50 z-10" />
+      <div className="absolute bottom-2 left-2 w-1.5 h-1.5 rounded-full border border-border/50 bg-muted/50 z-10" />
+      <div className="absolute bottom-2 right-2 w-1.5 h-1.5 rounded-full border border-border/50 bg-muted/50 z-10" />
 
-      <div className="flex items-start justify-between mb-4">
+      <div className="flex items-start justify-between mb-4 relative z-10">
         <div className={`p-2 rounded-md ${isConnected ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground"}`}>
           {logo}
         </div>
@@ -1386,13 +1355,13 @@ function IntegrationCard({
         </div>
       </div>
       
-      <div className="flex-1">
+      <div className="flex-1 relative z-10">
         <h3 className="font-mono font-bold text-sm mb-2 uppercase tracking-tight">{name}</h3>
         <p className="text-xs text-muted-foreground leading-relaxed">{description}</p>
       </div>
       
       {/* Static Specs Footer (No Hover Shift) */}
-      <div className="mt-4 pt-3 border-t border-dashed border-border/50 flex justify-between text-[10px] font-mono text-muted-foreground opacity-70">
+      <div className="mt-4 pt-3 border-t border-dashed border-border/50 flex justify-between text-[10px] font-mono text-muted-foreground opacity-70 relative z-10">
          <span>VER: 2.1.0</span>
          <span>LAT: 12ms</span>
       </div>
@@ -1400,28 +1369,5 @@ function IntegrationCard({
   );
 }
 
-function ComparisonCell({
-  value,
-  highlight = false,
-}: {
-  value: boolean | string;
-  highlight?: boolean;
-}) {
-  if (typeof value === "boolean") {
-    return value ? (
-      <div className={`inline-flex items-center justify-center w-6 h-6 rounded-full ${highlight ? "bg-primary/20" : "bg-muted"}`}>
-        <Check className={`h-4 w-4 ${highlight ? "text-primary" : "text-muted-foreground"}`} />
-      </div>
-    ) : (
-      <div className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-muted/50">
-        <X className="h-4 w-4 text-muted-foreground/50" />
-      </div>
-    );
-  }
 
-  return (
-    <span className={`text-sm ${highlight ? "text-primary font-semibold" : "text-muted-foreground"}`}>
-      {value}
-    </span>
-  );
-}
+
