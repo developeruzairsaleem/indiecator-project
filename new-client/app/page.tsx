@@ -339,13 +339,17 @@ export default function LandingPage() {
                   )}
                 </Button>
               )}
-              <Button variant="ghost" size="sm">
-                Sign In
-              </Button>
-              <Button size="sm" className="glow-primary">
-                Get Started
-                <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
-              </Button>
+              <Link href="/connect">
+                <Button variant="ghost" size="sm">
+                  Sign In
+                </Button>
+              </Link>
+              <Link href="/connect">
+                <Button size="sm" className="glow-primary">
+                  Get Started
+                  <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
+                </Button>
+              </Link>
             </div>
           </div>
         </div>
@@ -394,10 +398,12 @@ export default function LandingPage() {
             </p>
 
             <div className="flex flex-col sm:flex-row items-center justify-center gap-4 fade-init animate-slide-up delay-3">
-              <Button size="lg" className="h-12 px-8 glow-primary text-base font-medium rounded-full">
-                <Code2 className="mr-2 h-4 w-4" />
-                Start for Free
-              </Button>
+              <Link href="/connect">
+                <Button size="lg" className="h-12 px-8 glow-primary text-base font-medium rounded-full">
+                  <Code2 className="mr-2 h-4 w-4" />
+                  Start for Free
+                </Button>
+              </Link>
               <Button
                 variant="outline"
                 size="lg"
@@ -951,9 +957,11 @@ export default function LandingPage() {
                </div>
                
                <div className="p-6 bg-muted/20 border-t border-dashed border-border">
-                  <Button size="lg" className="w-full h-12 font-bold rounded-md bg-foreground text-background hover:bg-foreground/90 mb-6">
-                    Confirm Purchase
-                  </Button>
+                  <Link href="/connect">
+                    <Button size="lg" className="w-full h-12 font-bold rounded-md bg-foreground text-background hover:bg-foreground/90 mb-6">
+                      Confirm Purchase
+                    </Button>
+                  </Link>
                   
                   <div className="space-y-2 text-xs text-muted-foreground">
                     {[
@@ -1131,20 +1139,24 @@ export default function LandingPage() {
             </p>
             
             <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
-              <Button
-                size="lg"
-                className="h-14 px-8 text-lg font-bold rounded-full glow-primary"
-              >
-                Start for Free
-                <ArrowRight className="ml-2 h-5 w-5" />
-              </Button>
-              <Button
-                variant="outline" 
-                size="lg"
-                className="h-14 px-8 text-lg font-medium rounded-full hover:bg-muted"
-              >
-                Read the Docs
-              </Button>
+              <Link href="/connect">
+                <Button
+                  size="lg"
+                  className="h-14 px-8 text-lg font-bold rounded-full glow-primary"
+                >
+                  Start for Free
+                  <ArrowRight className="ml-2 h-5 w-5" />
+                </Button>
+              </Link>
+              <Link href="/docs">
+                <Button
+                  variant="outline" 
+                  size="lg"
+                  className="h-14 px-8 text-lg font-medium rounded-full hover:bg-muted"
+                >
+                  Read the Docs
+                </Button>
+              </Link>
             </div>
             <p className="text-xs text-muted-foreground mt-8">
               No credit card required. Cancel anytime.
