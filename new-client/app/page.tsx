@@ -317,17 +317,13 @@ export default function LandingPage() {
         <div className="mx-auto max-w-7xl px-6 grid lg:grid-cols-2 gap-16 items-center pt-10 pb-20">
           <div className="text-left mb-0">
             <div className="fade-init animate-slide-up inline-flex">
-              <Badge
-                variant="outline"
-                className="mb-8 border-primary/20 bg-primary/5 text-primary px-4 py-1.5 rounded-full backdrop-blur-sm"
-              >
-                <Terminal className="h-3.5 w-3.5 mr-2" />
-                Built by indie devs, for indie devs
-              </Badge>
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-primary/10 text-primary mb-8 border border-primary/20">
+                <span className="w-2 h-2 rounded-full bg-primary animate-pulse" />
+                <span className="text-sm font-medium">Built for indie developers</span>
+              </div>
             </div>
 
             <h1 className="relative text-5xl sm:text-7xl font-bold tracking-tight mb-8 fade-init animate-slide-up delay-1 leading-[1.1]">
-              
               <span className="text-foreground">Stop guessing.</span>
               <br />
               <span className="bg-clip-text text-transparent bg-gradient-to-r from-primary via-primary/80 to-chart-3 pb-2">
@@ -335,9 +331,9 @@ export default function LandingPage() {
               </span>
             </h1>
 
-            <p className="text-xl text-muted-foreground mr-auto mb-10 fade-init animate-slide-up delay-2 leading-relaxed">
-              MRR, churn, LTV—the metrics that matter. Built for solo founders
-              and bootstrapped teams who ship fast.
+            <p className="text-xl text-muted-foreground mr-auto mb-10 fade-init animate-slide-up delay-2 leading-relaxed max-w-xl">
+              All apps. All revenue. One source of truth. <br/>
+              Built for <span className="text-foreground font-bold">accuracy</span>, not pretty dashboards.
             </p>
 
             <div className="flex flex-col sm:flex-row items-center justify-start gap-4 fade-init animate-slide-up delay-3">
@@ -591,7 +587,14 @@ export default function LandingPage() {
       <section id="how-it-works" className="py-24 relative animate-in fade-in slide-in-from-bottom-8 duration-1000">
         <div className="mx-auto max-w-6xl px-6">
           <div className="text-center mb-20 px-4">
-            <Badge variant="outline" className="mb-4 border-border/50">
+             <div className="text-center mb-16 max-w-2xl mx-auto">
+            <h2 className="text-3xl font-bold mb-4">All your revenue sources, unified.</h2>
+            <p className="text-muted-foreground max-w-xl mx-auto">
+              Same metrics. Same accuracy. Every source. Normalized into one consistent revenue model.
+            </p>
+          </div>
+
+            {/* <Badge variant="outline" className="mb-4 border-border/50">
               <Zap className="h-3 w-3 mr-1.5" />
               2-Minute Setup
             </Badge>
@@ -600,7 +603,7 @@ export default function LandingPage() {
             </h2>
             <p className="text-muted-foreground max-w-xl mx-auto">
               We allow you to connect any provider.
-            </p>
+            </p> */}
           </div>
 
           <div className="relative max-w-4xl mx-auto">
@@ -685,25 +688,29 @@ export default function LandingPage() {
 
 
       {/* ROI Calculator */}
-
-      {/* System Capabilities */}
+      <section className="py-24 border-b border-border/40 bg-muted/20 dark:bg-zinc-950 relative overflow-hidden transition-colors duration-300">
+        <div className="absolute inset-0 bg-[linear-gradient(to_right,#80808012_1px,transparent_1px),linear-gradient(to_bottom,#80808012_1px,transparent_1px)] bg-[size:24px_24px]"></div>
+        <div className="mx-auto max-w-4xl px-6 relative z-10">
+           <RoiCalculator />
+        </div>
+      </section>
       <section id="features" className="py-24 border-b border-border/40">
         <div className="mx-auto max-w-6xl px-6">
            <div className="mb-16">
               <h2 className="text-2xl font-bold font-mono tracking-tight mb-2">System Capabilities</h2>
-              <p className="text-muted-foreground font-mono text-sm">Technical specifications.</p>
+              <p className="text-muted-foreground font-mono text-sm">Portfolio-grade features.</p>
            </div>
            
            <div className="grid grid-cols-2 lg:grid-cols-4 gap-8">
               {[
-                 { title: "One-Click Connect", desc: "Connect Stripe securely in seconds. No coding required." },
-                 { title: "Full Data Export", desc: "Your data is yours. Export to CSV/Excel anytime." },
-                 { title: "Instant Live Sync", desc: "See transactions on your dashboard the moment they happen." },
-                 { title: "Audit-Ready Logs", desc: "Complete history of every dollar. Perfect for accounting." },
-                 { title: "Bank-Grade Security", desc: "AES-256 Encryption. SOC2 Compliant standards." },
-                 { title: "99.99% Uptime", desc: "Always available. Global edge network distribution." },
-                 { title: "Privacy First", desc: "GDPR/CCPA compliant. No tracking pixels." },
-                 { title: "Transparent Logic", desc: "See exactly how every metric is calculated." }
+                 { title: "Portfolio-Level View", desc: "Track multiple apps and revenue streams in one place." },
+                 { title: "Universal CSV Support", desc: "Import revenue from any platform. Same metrics. Same accuracy." },
+                 { title: "Revenue Recognition", desc: "Earned vs Deferred revenue. See true performance for the period." },
+                 { title: "MRR, Computed Correctly", desc: "No estimates. No inferred math. Just correct MRR you can trust." },
+                 { title: "Take-Home Revenue", desc: "See revenue after processor and platform fees. Often 10–20% lower than gross." },
+                 { title: "FX Done Right", desc: "Consistent foreign currency normalization to a single base currency." },
+                 { title: "Audit Trail", desc: "Every number ties back to raw events. Reconcile with confidence." },
+                 { title: "Diligence Ready", desc: "Exports that match what buyers ask for. Ready for review." }
               ].map((f) => (
                  <div key={f.title} className="space-y-2 group">
                     <div className="h-1 w-8 bg-primary/20 group-hover:bg-primary transition-colors mb-4 rounded-full" />
@@ -825,85 +832,86 @@ export default function LandingPage() {
       {/* Pricing - Compact Ticket */}
       <section id="pricing" className="py-24 relative border-t border-border/40 animate-in fade-in slide-in-from-bottom-8 duration-1000 delay-300">
         <div className="mx-auto max-w-4xl px-6">
-          {/* Header */}
-          <div className="text-center mb-12">
-            <h2 className="text-3xl font-bold mb-3">One simple plan.</h2>
-            <p className="text-muted-foreground">Everything you need to grow.</p>
-          </div>
-
-          <div className="border border-border bg-card shadow-sm rounded-none overflow-hidden flex flex-col md:flex-row relative group hover:border-border/80 transition-colors">
-             
-             {/* Left: Value & Price */}
-             <div className="flex-1 p-8 md:p-12 flex flex-col justify-center relative">
-                {/* Decorative Cutouts (Ticket Look) */}
-                <div className="absolute -right-3 top-1/2 -translate-y-1/2 w-6 h-6 bg-background rounded-full border border-border z-10 hidden md:block clip-ticket-left" />
-
-                <div className="mb-6">
-                   <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-primary/10 text-primary text-xs font-bold uppercase tracking-wider mb-4">
-                      <Zap className="w-3 h-3" />
-                      Pro Access
-                   </div>
-                   <h3 className="text-2xl font-bold mb-2">Unlimited License</h3>
-                   <p className="text-muted-foreground text-sm leading-relaxed">
-                      Full access to all revenue metrics and historical data import.
-                   </p>
-                </div>
-
-                <div className="flex items-baseline gap-1 mb-8">
-                   <span className="text-5xl font-bold tracking-tighter">
-                      ${billingPeriod === "monthly" ? "29" : "24"}
-                   </span>
-                   <span className="text-muted-foreground font-medium">/mo</span>
-                </div>
-
-                {/* Billing Toggle */}
-                <div className="flex items-center gap-4">
-                   <span className={`text-sm font-medium ${billingPeriod === "monthly" ? "text-foreground" : "text-muted-foreground"}`}>Monthly</span>
-                   <button
-                     onClick={() => setBillingPeriod(billingPeriod === "monthly" ? "annual" : "monthly")}
-                     className={`relative w-12 h-6 border border-border transition-colors rounded-full ${billingPeriod === "annual" ? "bg-primary" : "bg-muted"}`}
-                   >
-                     <div className={`absolute top-0.5 w-5 h-5 bg-background border border-border transition-transform rounded-full ${billingPeriod === "annual" ? "translate-x-6" : "translate-x-0.5"}`} />
-                   </button>
-                   <span className={`text-sm font-medium ${billingPeriod === "annual" ? "text-foreground" : "text-muted-foreground"}`}>
-                      Yearly <span className="text-emerald-500 text-xs font-bold ml-1">-20%</span>
-                   </span>
-                </div>
-             </div>
-
-             {/* Divider */}
-             <div className="w-full h-px md:w-px md:h-auto border-t md:border-t-0 md:border-l border-dashed border-border relative">
-                 <div className="absolute -left-3 top-1/2 -translate-y-1/2 w-6 h-6 bg-background rounded-full border border-border z-10 hidden md:block" />
-             </div>
-
-             {/* Right: Features & CTA */}
-             <div className="md:w-[40%] bg-muted/30 p-8 md:p-12 flex flex-col justify-between border-l border-dashed border-border/50">
-                <ul className="space-y-4 mb-8">
-                   {[
-                      "Unlimited Revenue Sources",
-                      "Real-time Stripe Sync",
-                      "CSV Data Export",
-                      "Secure Data Encryption",
-                      "Priority Support"
-                   ].map((feat) => (
-                      <li key={feat} className="flex items-center gap-3 text-sm">
-                         <div className="w-5 h-5 rounded-full bg-primary/20 text-primary flex items-center justify-center">
-                            <Check className="w-3 h-3" />
-                         </div>
-                         <span className="text-foreground/80">{feat}</span>
-                      </li>
-                   ))}
-                </ul>
-                
-                <Link href="/connect" className="w-full">
-                  <Button size="lg" className="w-full h-12 font-bold text-base shadow-lg shadow-primary/20 hover:shadow-primary/40 transition-shadow">
-                    Get Started
-                  </Button>
-                </Link>
-                <p className="text-center text-[10px] text-muted-foreground mt-4">
-                  Cancel anytime. 30-day guarantee.
-                </p>
-             </div>
+           {/* Header */}
+           <div className="text-center mb-12">
+             <h2 className="text-3xl font-bold mb-3">Accuracy for your entire portfolio</h2>
+             <p className="text-muted-foreground">Start 14-day trial. No credit card required.</p>
+           </div>
+ 
+           <div className="border border-border bg-card shadow-sm rounded-none overflow-hidden flex flex-col md:flex-row relative group hover:border-border/80 transition-colors">
+              
+              {/* Left: Value & Price */}
+              <div className="flex-1 p-8 md:p-12 flex flex-col justify-center relative">
+                 {/* Decorative Cutouts (Ticket Look) */}
+                 <div className="absolute -right-3 top-1/2 -translate-y-1/2 w-6 h-6 bg-background rounded-full border border-border z-10 hidden md:block clip-ticket-left" />
+ 
+                 <div className="mb-6">
+                    <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-primary/10 text-primary text-xs font-bold uppercase tracking-wider mb-4">
+                       <Zap className="w-3 h-3" />
+                       Pro Plan
+                    </div>
+                    <h3 className="text-2xl font-bold mb-2">Portfolio License</h3>
+                    <p className="text-muted-foreground text-sm leading-relaxed">
+                       Regular price will be $59/month. Lock in early access pricing now.
+                    </p>
+                 </div>
+ 
+                 <div className="flex items-baseline gap-1 mb-8">
+                    <span className="text-5xl font-bold tracking-tighter">
+                       ${billingPeriod === "monthly" ? "29" : "24"}
+                    </span>
+                    <span className="text-muted-foreground font-medium">/mo</span>
+                 </div>
+ 
+                 {/* Billing Toggle */}
+                 <div className="flex items-center gap-4">
+                    <span className={`text-sm font-medium ${billingPeriod === "monthly" ? "text-foreground" : "text-muted-foreground"}`}>Monthly</span>
+                    <button
+                      onClick={() => setBillingPeriod(billingPeriod === "monthly" ? "annual" : "monthly")}
+                      className={`relative w-12 h-6 border border-border transition-colors rounded-full ${billingPeriod === "annual" ? "bg-primary" : "bg-muted"}`}
+                    >
+                      <div className={`absolute top-0.5 w-5 h-5 bg-background border border-border transition-transform rounded-full ${billingPeriod === "annual" ? "translate-x-6" : "translate-x-0.5"}`} />
+                    </button>
+                    <span className={`text-sm font-medium ${billingPeriod === "annual" ? "text-foreground" : "text-muted-foreground"}`}>
+                       Yearly <span className="text-emerald-500 text-xs font-bold ml-1">-20%</span>
+                    </span>
+                 </div>
+              </div>
+ 
+              {/* Divider */}
+              <div className="w-full h-px md:w-px md:h-auto border-t md:border-t-0 md:border-l border-dashed border-border relative">
+                  <div className="absolute -left-3 top-1/2 -translate-y-1/2 w-6 h-6 bg-background rounded-full border border-border z-10 hidden md:block" />
+              </div>
+ 
+              {/* Right: Features & CTA */}
+              <div className="md:w-[40%] bg-muted/30 p-8 md:p-12 flex flex-col justify-between border-l border-dashed border-border/50">
+                 <ul className="space-y-4 mb-8">
+                    {[
+                       "Portfolio, app, & gateway metrics",
+                       "Revenue recognition (earned vs deferred)",
+                       "Take-home revenue after fees",
+                       "Diligence-ready exports",
+                       "FX normalization",
+                       "Audit trail & reconciliation"
+                    ].map((feat) => (
+                       <li key={feat} className="flex items-center gap-3 text-sm">
+                          <div className="w-5 h-5 rounded-full bg-primary/20 text-primary flex items-center justify-center">
+                             <Check className="w-3 h-3" />
+                          </div>
+                          <span className="text-foreground/80">{feat}</span>
+                       </li>
+                    ))}
+                 </ul>
+                 
+                 <Link href="/connect" className="w-full">
+                   <Button size="lg" className="w-full h-12 font-bold text-base shadow-lg shadow-primary/20 hover:shadow-primary/40 transition-shadow">
+                     Start 14-day trial
+                   </Button>
+                 </Link>
+                 <p className="text-center text-[10px] text-muted-foreground mt-4">
+                   No credit card required.
+                 </p>
+              </div>
           </div>
         </div>
       </section>
@@ -929,61 +937,61 @@ export default function LandingPage() {
             </p>
           </div>
           
-          <div className="grid md:grid-cols-3 gap-6">
-            {/* Review 1 */}
-            <div className="bg-card border border-border/60 p-6 flex flex-col h-full hover:border-border transition-colors rounded-lg">
-               <div className="flex items-center gap-1 mb-4 text-emerald-500">
-                  <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                  <span className="text-xs font-mono font-bold uppercase tracking-wide">Customer</span>
-               </div>
-               <p className="text-sm leading-relaxed mb-6 text-foreground/90 font-medium">
-                  "Finally, metrics that make sense without the enterprise price tag. Indiecator is exactly what I needed for my open startups."
-               </p>
-               <div className="mt-auto flex items-center gap-3">
-                  <div className="w-8 h-8 rounded bg-muted flex items-center justify-center font-bold text-xs">PL</div>
-                  <div>
-                     <p className="text-xs font-bold">@pieterlevels</p>
-                     <p className="text-[10px] text-muted-foreground">Founder, Nomad List</p>
-                  </div>
-               </div>
+            <div className="grid md:grid-cols-3 gap-6">
+              {/* Review 1 */}
+              <div className="bg-card border border-border/60 p-6 flex flex-col h-full hover:border-border transition-colors rounded-lg">
+                 <div className="flex items-center gap-1 mb-4 text-emerald-500">
+                    <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                    <span className="text-xs font-mono font-bold uppercase tracking-wide">Customer</span>
+                 </div>
+                 <p className="text-sm leading-relaxed mb-6 text-foreground/90 font-medium">
+                    "For the first time, I can see all my apps in one place and actually trust the roll-up numbers. Portfolio MRR finally makes sense."
+                 </p>
+                 <div className="mt-auto flex items-center gap-3">
+                    <div className="w-8 h-8 rounded bg-muted flex items-center justify-center font-bold text-xs">IS</div>
+                    <div>
+                       <p className="text-xs font-bold">Indie SaaS Founder</p>
+                       <p className="text-[10px] text-muted-foreground">4 products</p>
+                    </div>
+                 </div>
+              </div>
+  
+              {/* Review 2 */}
+              <div className="bg-card border border-border/60 p-6 flex flex-col h-full hover:border-border transition-colors rounded-lg">
+                 <div className="flex items-center gap-1 mb-4 text-emerald-500">
+                    <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                    <span className="text-xs font-mono font-bold uppercase tracking-wide">Customer</span>
+                 </div>
+                 <p className="text-sm leading-relaxed mb-6 text-foreground/90 font-medium">
+                    "This was the first dashboard where MRR actually matched my records. The earned vs deferred view replaced multiple spreadsheets."
+                 </p>
+                 <div className="mt-auto flex items-center gap-3">
+                    <div className="w-8 h-8 rounded bg-muted flex items-center justify-center font-bold text-xs">MP</div>
+                    <div>
+                       <p className="text-xs font-bold">Founder</p>
+                       <p className="text-[10px] text-muted-foreground">Multi-product subscription SaaS</p>
+                    </div>
+                 </div>
+              </div>
+  
+              {/* Review 3 */}
+              <div className="bg-card border border-border/60 p-6 flex flex-col h-full hover:border-border transition-colors rounded-lg">
+                 <div className="flex items-center gap-1 mb-4 text-emerald-500">
+                    <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                    <span className="text-xs font-mono font-bold uppercase tracking-wide">Customer</span>
+                 </div>
+                 <p className="text-sm leading-relaxed mb-6 text-foreground/90 font-medium">
+                    "Seeing take-home revenue across my entire portfolio completely changed how I think about growth. Stripe showed payments. This shows reality."
+                 </p>
+                 <div className="mt-auto flex items-center gap-3">
+                    <div className="w-8 h-8 rounded bg-muted flex items-center justify-center font-bold text-xs">SF</div>
+                    <div>
+                       <p className="text-xs font-bold">Solo Founder</p>
+                       <p className="text-[10px] text-muted-foreground">Global SaaS portfolio</p>
+                    </div>
+                 </div>
+              </div>
             </div>
-
-            {/* Review 2 */}
-            <div className="bg-card border border-border/60 p-6 flex flex-col h-full hover:border-border transition-colors rounded-lg">
-               <div className="flex items-center gap-1 mb-4 text-emerald-500">
-                  <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                  <span className="text-xs font-mono font-bold uppercase tracking-wide">Customer</span>
-               </div>
-               <p className="text-sm leading-relaxed mb-6 text-foreground/90 font-medium">
-                  "Ditched Baremetrics for this. Half the price, all the insights I need. My investors love the clean reports."
-               </p>
-               <div className="mt-auto flex items-center gap-3">
-                  <div className="w-8 h-8 rounded bg-muted flex items-center justify-center font-bold text-xs">MC</div>
-                  <div>
-                     <p className="text-xs font-bold">@marc_shipfast</p>
-                     <p className="text-[10px] text-muted-foreground">Founder, ShipFast</p>
-                  </div>
-               </div>
-            </div>
-
-            {/* Review 3 */}
-            <div className="bg-card border border-border/60 p-6 flex flex-col h-full hover:border-border transition-colors rounded-lg">
-               <div className="flex items-center gap-1 mb-4 text-emerald-500">
-                  <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                  <span className="text-xs font-mono font-bold uppercase tracking-wide">Customer</span>
-               </div>
-               <p className="text-sm leading-relaxed mb-6 text-foreground/90 font-medium">
-                  "Setup took 2 minutes. Now I actually understand my churn instead of guessing. Absolute game changer!"
-               </p>
-               <div className="mt-auto flex items-center gap-3">
-                  <div className="w-8 h-8 rounded bg-muted flex items-center justify-center font-bold text-xs">SK</div>
-                  <div>
-                     <p className="text-xs font-bold">@swyx_io</p>
-                     <p className="text-[10px] text-muted-foreground">Founder, Smol.ai</p>
-                  </div>
-               </div>
-            </div>
-          </div>
         </div>
       </section>
 
@@ -1256,6 +1264,176 @@ function NumberTicker({ value, prefix = "" }: { value: number, prefix?: string }
       {prefix}{displayValue.toLocaleString(undefined, { maximumFractionDigits: 2, minimumFractionDigits: 2 })}
     </span>
   );
+}
+
+function RoiCalculator() {
+   const [transactions, setTransactions] = useState(1500);
+   const manualTimePerTx = 2; // minutes
+   const hourlyRate = 100; // $
+   
+   const hoursSaved = Math.round((transactions * manualTimePerTx) / 60);
+   const moneySaved = hoursSaved * hourlyRate;
+   const costIndiecator = 29;
+   const roi = Math.round(((moneySaved - costIndiecator) / costIndiecator) * 100);
+
+   // Calculate heights for visualization (max $5000 scale)
+   const maxScale = 5000;
+   const manualHeight = Math.min((moneySaved / maxScale) * 100, 100);
+   const indiecatorHeight = Math.min((costIndiecator / maxScale) * 100, 100);
+
+   return (
+      <div className="w-full">
+         {/* 1. Header Section - Centered & Balanced */}
+         <div className="text-center mb-16 max-w-2xl mx-auto">
+            <div className="inline-flex items-center gap-2 text-primary font-mono text-xs font-bold uppercase tracking-wider mb-6">
+               <div className="w-2 h-2 bg-primary rounded-full animate-pulse" />
+               Value Estimator
+            </div>
+            <h2 className="text-3xl md:text-5xl font-bold mb-6 font-mono tracking-tight text-foreground">
+               Stop wasting time on spreadsheets.
+            </h2>
+            <p className="text-muted-foreground text-lg leading-relaxed">
+               Manual reconciliation takes forever. See how much Indiecator saves you instantly.
+            </p>
+         </div>
+
+         {/* 2. Interactive Grid - Control Center */}
+         <div className="grid lg:grid-cols-2 gap-0 border border-primary/20 shadow-2xl shadow-primary/5 mx-auto max-w-5xl">
+            
+            {/* Left: Input Panel */}
+            <div className="p-8 md:p-12 bg-card/50 border-b lg:border-b-0 lg:border-r border-primary/20 relative group">
+                <div className="absolute top-0 left-0 w-1 h-full bg-primary/0 group-hover:bg-primary transition-colors duration-500"></div>
+                
+                <h3 className="font-mono text-sm font-bold uppercase tracking-wider text-muted-foreground mb-8">
+                  Configure Scale
+                </h3>
+
+                <div className="space-y-12">
+                   <div>
+                     <label className="flex justify-between items-end mb-4 font-mono">
+                        <span className="text-foreground font-medium">Monthly Transactions</span>
+                        <div className="text-right">
+                           <span className="text-3xl font-bold text-primary block leading-none">{transactions.toLocaleString()}</span>
+                        </div>
+                     </label>
+                     
+                     <div className="relative h-12 flex items-center">
+                        <input 
+                           type="range" 
+                           min="0" 
+                           max="3000" 
+                           step="50"
+                           value={transactions}
+                           onChange={(e) => setTransactions(Number(e.target.value))}
+                           className="w-full h-8 bg-transparent rounded-none appearance-none cursor-pointer z-20 relative [&::-webkit-slider-thumb]:w-6 [&::-webkit-slider-thumb]:h-6 [&::-webkit-slider-thumb]:rounded-none [&::-webkit-slider-thumb]:bg-primary [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-background [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:shadow-xl [&::-webkit-slider-thumb]:hover:scale-110 [&::-webkit-slider-thumb]:transition-transform"
+                        />
+                        <div className="absolute top-1/2 left-0 w-full h-1 bg-muted -translate-y-1/2 rounded-full overflow-hidden pointer-events-none">
+                           <div className="h-full bg-primary" style={{ width: `${(transactions / 3000) * 100}%` }} />
+                        </div>
+                     </div>
+                     <div className="flex justify-between text-[10px] text-muted-foreground font-mono uppercase tracking-widest mt-2">
+                        <span>Hobbyist</span>
+                        <span>Enterprise</span>
+                     </div>
+                   </div>
+
+                   <div className="p-4 bg-primary/5 border border-primary/10 rounded-none flex items-start gap-3">
+                      <div className="p-1 bg-primary/10 rounded mt-0.5">
+                        <TrendingUp className="w-4 h-4 text-primary" />
+                      </div>
+                      <div>
+                        <p className="text-xs font-medium text-foreground mb-1">Assumption</p>
+                        <p className="text-xs text-muted-foreground leading-relaxed">
+                           Calculated at 2 mins/tx manual effort and ${hourlyRate}/hr operator cost.
+                        </p>
+                      </div>
+                   </div>
+                </div>
+            </div>
+
+            {/* Right: The Result (The Ledger) */}
+            <div className="p-8 md:p-12 bg-card relative overflow-hidden flex flex-col justify-center">
+               {/* Grid Texture */}
+               <div className="absolute inset-0 bg-[linear-gradient(to_right,#8080800a_1px,transparent_1px),linear-gradient(to_bottom,#8080800a_1px,transparent_1px)] bg-[size:24px_24px] pointer-events-none"></div>
+               
+               <div className="relative z-10 max-w-sm mx-auto w-full">
+                  <h3 className="font-mono text-xs font-bold uppercase tracking-widest text-muted-foreground mb-8 text-center border-b border-border pb-4">
+                     Monthly P&L Statement
+                  </h3>
+
+                  {/* Ledger Items */}
+                  <div className="space-y-6 font-mono text-sm">
+                     
+                     {/* Manual Cost */}
+                     <div className="flex justify-between items-center group">
+                        <div className="flex items-center gap-3">
+                           <div className="w-8 h-8 rounded bg-destructive/10 text-destructive flex items-center justify-center">
+                              <Minus className="w-4 h-4" />
+                           </div>
+                           <div>
+                              <div className="font-bold text-foreground">Manual Labor</div>
+                              <div className="text-[10px] text-muted-foreground">{hoursSaved} hrs @ ${hourlyRate}/hr</div>
+                           </div>
+                        </div>
+                        <div className="text-right">
+                           <div className="font-bold text-destructive">-${moneySaved.toLocaleString()}</div>
+                           <div className="w-16 h-1 bg-destructive/20 mt-1 rounded-full overflow-hidden">
+                              <div className="h-full bg-destructive" style={{ width: '100%' }}></div>
+                           </div>
+                        </div>
+                     </div>
+
+                     {/* Indiecator Cost */}
+                     <div className="flex justify-between items-center group">
+                        <div className="flex items-center gap-3">
+                           <div className="w-8 h-8 rounded bg-primary/10 text-primary flex items-center justify-center">
+                              <Minus className="w-4 h-4" />
+                           </div>
+                           <div>
+                              <div className="font-bold text-foreground">Indiecator</div>
+                              <div className="text-[10px] text-muted-foreground">Portfolio License</div>
+                           </div>
+                        </div>
+                        <div className="text-right">
+                           <div className="font-bold text-primary">-${costIndiecator}</div>
+                           <div className="w-16 h-1 bg-primary/20 mt-1 rounded-full overflow-hidden">
+                               <div className="h-full bg-primary" style={{ width: `${(costIndiecator / Math.max(moneySaved, 29)) * 100}%` }}></div>
+                           </div>
+                        </div>
+                     </div>
+
+                     <Separator className="bg-border/50" />
+
+                     {/* Net Profit */}
+                     <div className="flex justify-between items-center pt-2">
+                        <div className="flex items-center gap-3">
+                           <div className="w-8 h-8 rounded bg-emerald-500/10 text-emerald-500 flex items-center justify-center">
+                              <DollarSign className="w-4 h-4" />
+                           </div>
+                           <div>
+                              <div className="font-bold text-emerald-500">Net Profit</div>
+                              <div className="text-[10px] text-muted-foreground">Cash Savings</div>
+                           </div>
+                        </div>
+                        <div className="text-3xl font-bold font-mono text-emerald-500">
+                           +${(moneySaved - 29).toLocaleString()}
+                        </div>
+                     </div>
+                  </div>
+
+                  {/* ROI Badge */}
+                  <div className="mt-10 flex justify-center">
+                     <Badge variant="outline" className="text-xs font-mono text-muted-foreground font-normal border-dashed border-border py-1.5 px-3">
+                        <Rocket className="w-3 h-3 mr-2 text-primary" />
+                        Efficiency ROI: <span className="font-bold text-primary ml-1">{roi.toLocaleString()}%</span>
+                     </Badge>
+                  </div>
+
+               </div>
+            </div>
+         </div>
+      </div>
+   );
 }
 
 function PipelineBeam() {
