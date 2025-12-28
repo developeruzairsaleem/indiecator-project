@@ -83,25 +83,25 @@ html, html.light {
   --sidebar-ring: oklch(0.55 0.18 145);
 }
 
-/* Dark theme */
+/* Dark theme - high contrast */
 html.dark {
   --background: oklch(0.08 0.01 260);
   --foreground: oklch(0.95 0.01 260);
-  --card: oklch(0.12 0.015 260);
+  --card: oklch(0.18 0.015 260);
   --card-foreground: oklch(0.95 0.01 260);
-  --popover: oklch(0.12 0.015 260);
+  --popover: oklch(0.18 0.015 260);
   --popover-foreground: oklch(0.95 0.01 260);
   --primary: oklch(0.75 0.18 145);
   --primary-foreground: oklch(0.15 0.03 145);
-  --secondary: oklch(0.18 0.02 260);
+  --secondary: oklch(0.24 0.02 260);
   --secondary-foreground: oklch(0.90 0.01 260);
-  --muted: oklch(0.15 0.015 260);
-  --muted-foreground: oklch(0.60 0.02 260);
-  --accent: oklch(0.20 0.025 260);
+  --muted: oklch(0.14 0.015 260);
+  --muted-foreground: oklch(0.65 0.02 260);
+  --accent: oklch(0.26 0.025 260);
   --accent-foreground: oklch(0.95 0.01 260);
   --destructive: oklch(0.65 0.20 25);
-  --border: oklch(0.22 0.02 260);
-  --input: oklch(0.18 0.02 260);
+  --border: oklch(0.30 0.02 260);
+  --input: oklch(0.22 0.02 260);
   --ring: oklch(0.75 0.18 145);
   --chart-1: oklch(0.75 0.18 145);
   --chart-2: oklch(0.70 0.15 200);
@@ -112,9 +112,9 @@ html.dark {
   --sidebar-foreground: oklch(0.95 0.01 260);
   --sidebar-primary: oklch(0.75 0.18 145);
   --sidebar-primary-foreground: oklch(0.15 0.03 145);
-  --sidebar-accent: oklch(0.18 0.02 260);
+  --sidebar-accent: oklch(0.22 0.02 260);
   --sidebar-accent-foreground: oklch(0.95 0.01 260);
-  --sidebar-border: oklch(0.22 0.02 260);
+  --sidebar-border: oklch(0.30 0.02 260);
   --sidebar-ring: oklch(0.75 0.18 145);
 }
 
@@ -218,6 +218,102 @@ html.dark {
 /* Initially hidden */
 .fade-init { opacity: 0; }
 
+/* Floating animation for decorative elements */
+@keyframes float-slow {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  50% { transform: translateY(-20px) rotate(3deg); }
+}
+
+@keyframes float-medium {
+  0%, 100% { transform: translateY(0) translateX(0); }
+  33% { transform: translateY(-15px) translateX(10px); }
+  66% { transform: translateY(-8px) translateX(-5px); }
+}
+
+@keyframes float-reverse {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  50% { transform: translateY(15px) rotate(-2deg); }
+}
+
+.animate-float-slow { animation: float-slow 8s ease-in-out infinite; }
+.animate-float-medium { animation: float-medium 6s ease-in-out infinite; }
+.animate-float-reverse { animation: float-reverse 7s ease-in-out infinite; }
+
+/* 3D Perspective Utilities */
+.perspective-1000 {
+  perspective: 1000px;
+}
+
+.transform-3d {
+  transform-style: preserve-3d;
+}
+
+.rotate-x-12 {
+  transform: rotateX(12deg) scale(0.9);
+}
+
+.mask-gradient-b {
+  mask-image: linear-gradient(to bottom, black 50%, transparent 100%);
+}
+
+/* Card hover effects */
+.card-hover {
+  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  cursor: pointer;
+}
+
+.card-hover:hover {
+  transform: translateY(-4px);
+  box-shadow: 0 20px 40px -15px oklch(0 0 0 / 15%);
+}
+
+.dark .card-hover:hover {
+  box-shadow: 0 20px 40px -15px oklch(0 0 0 / 40%);
+}
+
+/* Chart line draw animation */
+@keyframes draw-line {
+  from { stroke-dashoffset: 2000; }
+  to { stroke-dashoffset: 0; }
+}
+
+.animate-draw-line {
+  stroke-dasharray: 2000;
+  stroke-dashoffset: 2000;
+  animation: draw-line 2s ease-out forwards;
+}
+
+@keyframes fade-in-up {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.animate-fade-in-up {
+  animation: fade-in-up 0.5s ease-out forwards;
+}
+
+/* Stagger animation delays for chart elements */
+.delay-chart-1 { animation-delay: 0.3s; }
+.delay-chart-2 { animation-delay: 0.5s; }
+.delay-chart-3 { animation-delay: 0.8s; }
+
+/* Navigation active state */
+.nav-link-active {
+  color: var(--primary) !important;
+  position: relative;
+}
+
+.nav-link-active::after {
+  content: '';
+  position: absolute;
+  bottom: -4px;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--primary);
+  border-radius: 1px;
+}
+
 /* Integration card styles */
 .integration-connected {
   border-color: var(--primary);
@@ -226,4 +322,29 @@ html.dark {
 
 .dark .integration-connected {
   background: oklch(from var(--primary) l c h / 10%);
+}
+
+/* System Aesthetics */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: oklch(from var(--muted-foreground) l c h / 20%);
+  border-radius: 99px;
+  transition: background 0.2s;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: oklch(from var(--primary) l c h / 50%);
+}
+
+::selection {
+  background: oklch(from var(--primary) l c h / 20%);
+  color: var(--primary);
 }
