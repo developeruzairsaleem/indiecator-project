@@ -235,10 +235,10 @@ export default function LandingPage() {
           <div className="flex items-center gap-6">
             {/* Logo */}
             <Link href="/" className="flex items-center gap-2 group">
-               <div className="h-8 w-8 bg-primary/10 text-primary flex items-center justify-center font-bold rounded-full group-hover:bg-primary/20 transition-colors">
-                 <Terminal className="w-4 h-4" />
+               <div className="font-mono text-xl font-bold tracking-tighter flex items-center gap-0.5">
+                  <span className="text-primary group-hover:animate-pulse">/</span>
+                  <span className="text-foreground group-hover:text-primary transition-colors">Indiecator</span>
                </div>
-               <span className="font-bold text-lg tracking-tight group-hover:text-primary transition-colors">indiecator</span>
             </Link>
 
             {/* Desktop Nav */}
@@ -786,6 +786,124 @@ export default function LandingPage() {
         </div>
       </section>
 
+      {/* Ready to Sell - Exit Strategy */}
+      <section className="py-24 border-b border-border/40 bg-muted/30 dark:bg-zinc-950/50 relative overflow-hidden">
+        <div className="absolute inset-0 -z-10 bg-[radial-gradient(ellipse_at_top,#10b98110_0%,transparent_50%)]" />
+        
+        <div className="mx-auto max-w-6xl px-6">
+          <div className="grid lg:grid-cols-2 gap-16 items-center">
+             {/* Left: Diligence Preview Card */}
+             <div className="relative group perspective-1000">
+                <div className="absolute inset-0 bg-gradient-to-tr from-emerald-500/20 to-primary/20 blur-[60px] -z-10 rounded-full opacity-100" />
+                
+                <div className="bg-card border border-border shadow-2xl rounded-xl overflow-hidden transform-3d [transform:rotateY(-12deg)_rotateX(6deg)_scale(0.9)] transition-transform duration-1000 ease-out">
+                   {/* Fake Browser Bar */}
+                   <div className="h-10 border-b border-border bg-muted/30 flex items-center px-4 gap-2">
+                      <div className="flex gap-1.5">
+                         <div className="w-2.5 h-2.5 rounded-full bg-border" />
+                         <div className="w-2.5 h-2.5 rounded-full bg-border" />
+                      </div>
+                      <div className="ml-4 h-6 bg-background border border-border rounded w-48 mx-auto opacity-50 text-[10px] flex items-center justify-center font-mono text-muted-foreground">
+                         Confidential Information Memorandum
+                      </div>
+                   </div>
+
+                   {/* Report Content */}
+                   <div className="p-8 space-y-8 bg-background/50 backdrop-blur-sm">
+                      <div className="flex justify-between items-start">
+                         <div>
+                            <div className="h-2 w-24 bg-foreground/10 rounded mb-2" />
+                            <div className="h-8 w-48 bg-foreground/10 rounded" />
+                         </div>
+                         <div className="px-3 py-1 bg-emerald-500/10 text-emerald-500 text-xs font-bold rounded border border-emerald-500/20 uppercase tracking-wider">
+                            Verified
+                         </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-4">
+                         <div className="p-4 bg-muted/30 rounded border border-border/50">
+                            <div className="text-xs text-muted-foreground font-mono mb-1">TTM Revenue</div>
+                            <div className="text-2xl font-bold">$342,000</div>
+                         </div>
+                         <div className="p-4 bg-muted/30 rounded border border-border/50">
+                            <div className="text-xs text-muted-foreground font-mono mb-1">Growth (YoY)</div>
+                            <div className="text-2xl font-bold text-emerald-500">+124%</div>
+                         </div>
+                      </div>
+
+                      <div className="space-y-3">
+                         <div className="flex justify-between text-sm py-2 border-b border-border/50 border-dashed">
+                            <span className="text-muted-foreground">Churn Rate (Avg)</span>
+                            <span className="font-mono">2.4%</span>
+                         </div>
+                         <div className="flex justify-between text-sm py-2 border-b border-border/50 border-dashed">
+                            <span className="text-muted-foreground">LTV</span>
+                            <span className="font-mono">$840</span>
+                         </div>
+                         <div className="flex justify-between text-sm py-2 border-b border-border/50 border-dashed">
+                            <span className="text-muted-foreground">Profit Margin</span>
+                            <span className="font-mono">82%</span>
+                         </div>
+                      </div>
+
+                      <div className="pt-4 flex justify-between items-center group/btn cursor-pointer">
+                         <div className="flex items-center gap-2">
+                             <div className="h-8 w-8 rounded-full bg-emerald-500/20 flex items-center justify-center">
+                                <Badge className="w-4 h-4 text-emerald-500" /> 
+                             </div>
+                             <div>
+                                <div className="text-xs font-bold">Acquire.com Offer</div>
+                                <div className="text-[10px] text-muted-foreground">Received 2h ago</div>
+                             </div>
+                         </div>
+                         <Button size="sm" variant="outline" className="h-7 text-xs">View Term Sheet</Button>
+                      </div>
+                   </div>
+                </div>
+             </div>
+
+             {/* Right: Text Content */}
+             <div>
+                <Badge variant="outline" className="mb-6 border-emerald-500/20 bg-emerald-500/5 text-emerald-500">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 mr-2 animate-pulse" />
+                  Exit Strategy
+                </Badge>
+                
+                <h2 className="text-3xl md:text-5xl font-bold mb-6 tracking-tight">
+                   When you're ready to sell
+                </h2>
+                <p className="text-xl text-muted-foreground mb-8 leading-relaxed">
+                   Because your revenue is already recognized, normalized, and reconciled, your financials are ready for buyer review without extra cleanup.
+                </p>
+
+                <div className="space-y-6 mb-10">
+                   {[
+                      "See how buyers typically value businesses like yours",
+                      "Export revenue breakdowns for diligence",
+                      "Get help reviewing your numbers if questions come up"
+                   ].map((item, i) => (
+                      <div key={i} className="flex items-start gap-4 group">
+                         <div className="w-6 h-6 rounded-full bg-primary/10 text-primary flex items-center justify-center shrink-0 mt-0.5 transition-colors">
+                            <Check className="w-3.5 h-3.5" />
+                         </div>
+                         <span className="text-foreground/80">{item}</span>
+                      </div>
+                   ))}
+                </div>
+
+                <div className="flex items-center gap-4 text-xs font-mono text-muted-foreground border-t border-border/50 pt-6">
+                   <span className="flex items-center gap-1.5">
+                      <Shield className="w-3 h-3" />
+                      NDA-protected
+                   </span>
+                   <span className="w-1 h-1 rounded-full bg-border" />
+                   <span>M&A Advisor Network</span>
+                </div>
+             </div>
+          </div>
+        </div>
+      </section>
+
       {/* Changelog - Velocity */}
       <section id="changelog" className="py-24 border-b border-border/40 bg-background relative overflow-hidden">
         <div className="mx-auto max-w-2xl px-6">
@@ -1098,14 +1216,12 @@ export default function LandingPage() {
       <footer className="py-12 border-t border-border/30">
         <div className="mx-auto max-w-6xl px-6">
           <div className="flex flex-col md:flex-row items-center justify-between gap-6">
-            <div className="flex items-center gap-2.5">
-              <div className="flex h-8 w-8 items-center justify-center bg-primary rounded-lg">
-                <IndieLogo className="h-4 w-4 text-primary-foreground" />
-              </div>
-              <span className="font-semibold">
-                indie<span className="text-primary">cator</span>
-              </span>
-            </div>
+            <Link href="/" className="flex items-center gap-2 group">
+               <div className="font-mono text-xl font-bold tracking-tighter flex items-center gap-0.5">
+                  <span className="text-primary group-hover:animate-pulse">/</span>
+                  <span className="text-foreground group-hover:text-primary transition-colors">Indiecator</span>
+               </div>
+            </Link>
 
             <div className="flex items-center gap-6 text-sm text-muted-foreground">
               <Link

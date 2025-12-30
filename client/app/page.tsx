@@ -12,7 +12,7 @@ export default function Page() {
       const projectId = "test-project-id";
 
       const res = await fetch(
-        "https://api.indiecator.com/api/integrations/stripe/connect",
+        `${process.env.NEXT_PUBLIC_API_URL}/api/integrations/stripe/connect`,
         {
           method: "POST",
           headers: {

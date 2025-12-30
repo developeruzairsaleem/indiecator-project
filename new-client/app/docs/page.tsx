@@ -28,10 +28,12 @@ export default function DocsPage() {
       <header className="fixed top-0 w-full z-50 border-b border-border/40 bg-background/80 backdrop-blur-md">
         <div className="flex h-16 items-center justify-between px-6 max-w-7xl mx-auto w-full">
            <div className="flex items-center gap-2">
-              <Link href="/" className="font-bold text-lg flex items-center gap-2">
-                <div className="w-6 h-6 bg-primary text-primary-foreground hidden sm:flex items-center justify-center rounded-sm font-mono text-xs">I</div>
-                <span>Indiecator</span>
-              </Link>
+               <Link href="/" className="flex items-center gap-2 group">
+                  <div className="font-mono text-xl font-bold tracking-tighter flex items-center gap-0.5">
+                     <span className="text-primary group-hover:animate-pulse">/</span>
+                     <span className="text-foreground group-hover:text-primary transition-colors">Indiecator</span>
+                  </div>
+               </Link>
               <Badge variant="outline" className="ml-2 font-mono text-[10px] text-muted-foreground">DOCS</Badge>
            </div>
            

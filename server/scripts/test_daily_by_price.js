@@ -84,7 +84,7 @@ async function test() {
       lastMovement?.date?.toISOString().split("T")[0] || "2024-12-31";
     console.log("\n--- Test the endpoint with: ---");
     console.log(
-      `curl "http://localhost:3001/api/metrics/${project.id}/daily-by-price?startDate=${startDate}&endDate=${endDate}"`
+      `curl ${process.env.NEXT_PUBLIC_API_URL}/api/metrics/${project.id}/daily-by-price?startDate=${startDate}&endDate=${endDate}`
     );
   } catch (error) {
     console.error("Error:", error);
