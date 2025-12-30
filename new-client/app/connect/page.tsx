@@ -9,7 +9,9 @@ import Link from "next/link";
 function ConnectContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
-  const [status, setStatus] = useState<"loading" | "success" | "error" | "idle">("idle");
+  const [status, setStatus] = useState<
+    "loading" | "success" | "error" | "idle"
+  >("idle");
   const [message, setMessage] = useState("");
 
   useEffect(() => {
@@ -57,13 +59,16 @@ function ConnectContent() {
       // Hardcoded projectId for testing (same as old client)
       const projectId = "test-project-id";
 
-      const res = await fetch("http://localhost:3001/api/integrations/stripe/connect", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ projectId }),
-      });
+      const res = await fetch(
+        "https://api.indiecator.com/api/integrations/stripe/connect",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ projectId }),
+        }
+      );
 
       const data = await res.json();
 
@@ -88,7 +93,9 @@ function ConnectContent() {
           {/* Logo */}
           <Link href="/" className="inline-flex items-center gap-2 mb-8">
             <div className="flex h-10 w-10 items-center justify-center bg-primary rounded-lg">
-              <span className="text-primary-foreground font-black text-lg">&lt;/&gt;</span>
+              <span className="text-primary-foreground font-black text-lg">
+                &lt;/&gt;
+              </span>
             </div>
             <span className="text-xl font-semibold">
               indie<span className="text-primary">cator</span>
@@ -99,7 +106,9 @@ function ConnectContent() {
           {status === "loading" && (
             <div className="space-y-4">
               <Loader2 className="w-12 h-12 mx-auto text-primary animate-spin" />
-              <p className="text-muted-foreground">{message || "Connecting..."}</p>
+              <p className="text-muted-foreground">
+                {message || "Connecting..."}
+              </p>
             </div>
           )}
 
@@ -107,7 +116,9 @@ function ConnectContent() {
             <div className="space-y-4">
               <CheckCircle className="w-12 h-12 mx-auto text-emerald-500" />
               <p className="text-foreground font-medium">{message}</p>
-              <p className="text-sm text-muted-foreground">Redirecting to dashboard...</p>
+              <p className="text-sm text-muted-foreground">
+                Redirecting to dashboard...
+              </p>
             </div>
           )}
 
@@ -133,7 +144,8 @@ function ConnectContent() {
             <div className="space-y-6">
               <h1 className="text-2xl font-bold">Connect Your Revenue</h1>
               <p className="text-muted-foreground">
-                Link your Stripe account to start tracking your MRR, churn, and more.
+                Link your Stripe account to start tracking your MRR, churn, and
+                more.
               </p>
 
               <Button
