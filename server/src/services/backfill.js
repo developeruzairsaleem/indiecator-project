@@ -46,9 +46,11 @@ function calculateMrr(amount, interval, intervalCount = 1, quantity = 1) {
 
 /**
  * Check if subscription status counts toward MRR
+ * Includes past_due as these subscriptions are still technically active
+ * and may recover (optimistic approach)
  */
 function isActiveMrrStatus(status) {
-  return ["active", "trialing"].includes(status);
+  return ["active", "trialing", "past_due"].includes(status);
 }
 
 /**
@@ -454,31 +456,6 @@ async function syncSubscriptions(integrationId, accessToken) {
       const previousMrr = existingSub?.mrr || 0;
       const previousPriceId = existingSub?.priceId || null;
 
-      // #region agent log
-      fetch(
-        "http://127.0.0.1:7242/ingest/9331ddd5-6c63-4c0e-bec6-b87652468fa5",
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            location: "backfill.js:438",
-            message: "Subscription state check",
-            data: {
-              subPlatformId: sub.id,
-              existingSubFound: !!existingSub,
-              existingSubMrr: existingSub?.mrr,
-              previousMrr,
-              newMrr: mrr,
-              subStatus: sub.status,
-            },
-            timestamp: Date.now(),
-            sessionId: "debug-session",
-            hypothesisId: "A-B",
-          }),
-        }
-      ).catch(() => {});
-      // #endregion
-
       // Upsert the subscription
       const upsertedSub = await prisma.subscription.upsert({
         where: {
@@ -549,67 +526,9 @@ async function syncSubscriptions(integrationId, accessToken) {
         quantity
       );
 
-      // #region agent log
-      fetch(
-        "http://127.0.0.1:7242/ingest/9331ddd5-6c63-4c0e-bec6-b87652468fa5",
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            location: "backfill.js:528",
-            message: "Subscription MRR check",
-            data: {
-              subPlatformId: sub.id,
-              subStatus: sub.status,
-              previousMrr,
-              newMrr: mrr,
-              willCreateMovement: previousMrr !== mrr,
-              existingSubFound: !!existingSub,
-              existingSubMrr: existingSub?.mrr,
-              isNewNonActiveSub,
-              hasFullyChurned,
-              historicalMrr,
-            },
-            timestamp: Date.now(),
-            sessionId: "debug-session",
-            hypothesisId: "A-B-D",
-          }),
-        }
-      ).catch(() => {});
-      // #endregion
-
       // Special handling for non-active subscriptions not in our DB
       // Create movements to capture their historical MRR
       if (isNewNonActiveSub && historicalMrr > 0) {
-        // #region agent log
-        fetch(
-          "http://127.0.0.1:7242/ingest/9331ddd5-6c63-4c0e-bec6-b87652468fa5",
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              location: "backfill.js:historical-nonactive",
-              message: "Creating historical movements for non-active sub",
-              data: {
-                subPlatformId: sub.id,
-                subStatus: sub.status,
-                historicalMrr,
-                hasFullyChurned,
-                startDate: new Date(sub.start_date * 1000).toISOString(),
-                endDate: hasFullyChurned
-                  ? new Date(
-                      (sub.ended_at || sub.canceled_at) * 1000
-                    ).toISOString()
-                  : null,
-              },
-              timestamp: Date.now(),
-              sessionId: "debug-session",
-              hypothesisId: "FIX-HISTORICAL",
-            }),
-          }
-        ).catch(() => {});
-        // #endregion
-
         // 1. Create NEW movement at start date (for all non-active subs)
         await createMrrMovement({
           subscriptionId: upsertedSub.id,
@@ -698,14 +617,21 @@ async function syncSubscriptions(integrationId, accessToken) {
  * - CONTRACTION: subscription.updated with lower MRR
  * - CHURN: subscription.deleted or status changed to canceled
  * - REACTIVATION: status changed from canceled to active
+ *
+ * LIMITATION: Stripe Events API only retains events for ~30 days.
+ * Historical expansions/contractions older than 30 days won't be captured here.
+ * However, syncSubscriptions handles the main NEW/CHURN movements using
+ * subscription dates (startedAt, endedAt), so core MRR history is preserved.
+ * Only mid-subscription changes (upgrades/downgrades) beyond 30 days will be missing.
  */
 async function syncSubscriptionEvents(integrationId, accessToken) {
   let hasMore = true;
   let startingAfter = undefined;
   let totalProcessed = 0;
 
+  // NOTE: Stripe Events API only retains events for ~30 days
   console.log(
-    `[Backfill] Syncing subscription events for historical MRR movements...`
+    `[Backfill] Syncing subscription events (last ~30 days of changes)...`
   );
 
   // Event types we care about for MRR tracking

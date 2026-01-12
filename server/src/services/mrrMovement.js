@@ -48,26 +48,6 @@ async function determineMovementType(previousMrr, newMrr, customerId) {
       orderBy: { date: "desc" },
     });
 
-    // #region agent log
-    fetch("http://127.0.0.1:7242/ingest/9331ddd5-6c63-4c0e-bec6-b87652468fa5", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        location: "mrrMovement.js:52",
-        message: "Checking reactivation",
-        data: {
-          previousMrr,
-          newMrr,
-          hasPreviousChurn: !!previousChurn,
-          resultType: previousChurn ? "REACTIVATION" : "NEW",
-        },
-        timestamp: Date.now(),
-        sessionId: "debug-session",
-        hypothesisId: "E",
-      }),
-    }).catch(() => {});
-    // #endregion
-
     // If customer previously churned, this is a reactivation
     return previousChurn ? "REACTIVATION" : "NEW";
   }
@@ -189,6 +169,27 @@ async function createMrrMovement(params) {
   // If no change, don't create a record
   if (!type) {
     return null;
+  }
+
+  // Idempotency check: prevent duplicate movements
+  // Check if a movement of the same type already exists for this subscription
+  // within a 1-minute window of the target date
+  const existingMovement = await prisma.mrrMovement.findFirst({
+    where: {
+      subscriptionId,
+      type,
+      date: {
+        gte: new Date(date.getTime() - 60000), // Within 1 minute before
+        lte: new Date(date.getTime() + 60000), // Within 1 minute after
+      },
+    },
+  });
+
+  if (existingMovement) {
+    console.log(
+      `[MrrMovement] Duplicate ${type} movement detected for subscription ${subscriptionId}, skipping`
+    );
+    return existingMovement;
   }
 
   // Calculate amount (positive for gains, negative for losses)

@@ -9,9 +9,15 @@
  * - These are DIFFERENT: MRR is theoretical, Revenue is actual
  *
  * CALCULATION RULES:
- * - MRR from SUBSCRIPTIONS where status in ['active', 'trialing']
+ * - MRR from MrrMovements (point-in-time accurate historical calculation)
  * - Revenue from CHARGES where status = 'succeeded' and isRefund = false
  * - Refunds from CHARGES where isRefund = true
+ *
+ * HISTORICAL MRR CALCULATION:
+ * We use MrrMovement records to calculate historical MRR accurately.
+ * For any given date, we find the latest movement for each subscription
+ * as of that date and sum up newMrr values (where newMrr > 0 means active).
+ * This correctly handles subscriptions that have since been canceled.
  */
 
 const prisma = require("../lib/prisma");
@@ -92,54 +98,41 @@ async function calculateDailySnapshot(integrationId, date) {
   const dayStart = getUtcStartOfDay(date);
   const dayEnd = getUtcEndOfDay(date);
 
-  // === 1. CALCULATE MRR FROM SUBSCRIPTIONS ===
-  // MRR = sum of mrr field from all active subscriptions
-  // A subscription is "active" on this day if:
-  // - status is 'active' or 'trialing'
-  // - startedAt <= dayEnd (started before or during this day)
-  // - endedAt is null OR endedAt > dayEnd (hasn't ended yet as of this day)
+  // === 1. CALCULATE MRR FROM MRR MOVEMENTS ===
+  // Use MrrMovement records for accurate point-in-time historical MRR.
+  // For each subscription, find its latest movement as of dayEnd.
+  // If newMrr > 0, the subscription was active on that date.
+  // This correctly handles subscriptions that have since been canceled.
 
-  // For historical accuracy, we need to determine status AS OF that day
-  // Since we don't store status history, we use current status but filter by dates
-  const activeSubscriptions = await prisma.subscription.findMany({
-    where: {
-      integrationId,
-      status: { in: ["active", "trialing", "past_due"] },
-      // Started before end of this day
-      startedAt: { lte: dayEnd },
-      // AND (not ended OR ended after this day)
-      OR: [{ endedAt: null }, { endedAt: { gt: dayEnd } }],
-    },
-    include: {
-      customer: true,
-    },
-  });
+  /** @type {Array<{subscriptionId: string, newMrr: number, customerId: string}>} */
+  const mrrData = await prisma.$queryRaw`
+    SELECT DISTINCT ON (m."subscriptionId")
+      m."subscriptionId",
+      m."newMrr",
+      s."customerId"
+    FROM "MrrMovement" m
+    INNER JOIN "Subscription" s ON m."subscriptionId" = s.id
+    WHERE m."integrationId" = ${integrationId}
+      AND m."date" <= ${dayEnd}
+    ORDER BY m."subscriptionId", m."date" DESC, m."createdAt" DESC
+  `;
 
-  // Also get subscriptions that were canceled on or before this day
-  // These should NOT count toward MRR
-  const canceledSubs = await prisma.subscription.findMany({
-    where: {
-      integrationId,
-      status: "canceled",
-      // Was active at some point (started before this day)
-      startedAt: { lte: dayEnd },
-      // But ended on or before this day
-      endedAt: { lte: dayEnd },
-    },
-  });
-
-  // Calculate totals
+  // Calculate totals from movement data
   let mrr = 0;
   const activeCustomerIds = new Set();
+  let activeSubscriptionCount = 0;
 
-  for (const sub of activeSubscriptions) {
-    mrr += sub.mrr || 0;
-    activeCustomerIds.add(sub.customerId);
+  for (const row of mrrData) {
+    // newMrr > 0 means subscription was active on that date
+    if (row.newMrr > 0) {
+      mrr += row.newMrr;
+      activeCustomerIds.add(row.customerId);
+      activeSubscriptionCount++;
+    }
   }
 
   const arr = mrr * 12;
   const activeCustomers = activeCustomerIds.size;
-  const activeSubscriptionCount = activeSubscriptions.length;
 
   // === 2. CALCULATE REVENUE FROM CHARGES ===
   // Revenue = actual money movement on this day
@@ -210,17 +203,26 @@ async function calculateDailySnapshot(integrationId, date) {
 
   let yesterdayCustomerIds = new Set();
   if (yesterdaySnapshot) {
-    // Get yesterday's active customers
-    const yesterdaySubs = await prisma.subscription.findMany({
-      where: {
-        integrationId,
-        status: { in: ["active", "trialing", "past_due"] },
-        startedAt: { lte: getUtcEndOfDay(yesterday) },
-        OR: [{ endedAt: null }, { endedAt: { gt: getUtcEndOfDay(yesterday) } }],
-      },
-      select: { customerId: true },
-    });
-    yesterdayCustomerIds = new Set(yesterdaySubs.map((s) => s.customerId));
+    // Get yesterday's active customers using MrrMovement-based approach
+    const yesterdayEnd = getUtcEndOfDay(yesterday);
+    /** @type {Array<{subscriptionId: string, newMrr: number, customerId: string}>} */
+    const yesterdayMrrData = await prisma.$queryRaw`
+      SELECT DISTINCT ON (m."subscriptionId")
+        m."subscriptionId",
+        m."newMrr",
+        s."customerId"
+      FROM "MrrMovement" m
+      INNER JOIN "Subscription" s ON m."subscriptionId" = s.id
+      WHERE m."integrationId" = ${integrationId}
+        AND m."date" <= ${yesterdayEnd}
+      ORDER BY m."subscriptionId", m."date" DESC, m."createdAt" DESC
+    `;
+
+    for (const row of yesterdayMrrData) {
+      if (row.newMrr > 0) {
+        yesterdayCustomerIds.add(row.customerId);
+      }
+    }
   }
 
   let newCustomers = 0;
