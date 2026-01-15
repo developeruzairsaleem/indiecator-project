@@ -89,6 +89,7 @@ model Integration {
   customers      Customer[]
   subscriptions  Subscription[]
   charges        Charge[]
+  invoices       Invoice[]
   dailySnapshots DailySnapshot[]
   mrrMovements   MrrMovement[]
 
@@ -159,6 +160,10 @@ model Price {
   mrrMovementsTo   MrrMovement[] @relation("NewPrice")
   mrrMovementsFrom MrrMovement[] @relation("PreviousPrice")
 
+  // Invoice relations - for plan-based revenue tracking
+  invoices         Invoice[]
+  invoiceLineItems InvoiceLineItem[]
+
   @@unique([platformId, integrationId])
 }
 
@@ -195,6 +200,7 @@ model Customer {
 
   subscriptions Subscription[]
   charges       Charge[]
+  invoices      Invoice[]
 
   // Unique: customer platform ID is unique per integration
   @@unique([platformId, integrationId])
@@ -313,6 +319,109 @@ model Charge {
   mrrMovements MrrMovement[]
 
   @@unique([platformId, integrationId])
+}
+
+// Invoice: Stripe invoice data for historical MRR movement inference
+// Why: The billing_reason field tells us when subscriptions changed (upgrade/downgrade)
+// This enables detecting EXPANSION/CONTRACTION beyond Stripe's 30-day event retention
+model Invoice {
+  id         String @id @default(uuid())
+  platformId String // Stripe invoice ID (in_xxx)
+
+  // KEY FIELD: Tells us what triggered the invoice
+  // - subscription_create: First invoice (NEW - handled by syncSubscriptions)
+  // - subscription_cycle: Regular renewal (no MRR change)
+  // - subscription_update: Plan change (EXPANSION/CONTRACTION!)
+  // - manual: Manual invoice (skip)
+  billingReason String?
+
+  // Link to subscription for grouping invoices
+  subscriptionPlatformId String?
+
+  // Amounts (in cents)
+  amountDue  Int    @default(0)
+  amountPaid Int    @default(0)
+  subtotal   Int    @default(0)
+  total      Int    @default(0)
+  currency   String @default("usd")
+
+  // Pre-calculated MRR from non-proration subscription line items
+  // Why: Avoid re-parsing line items when inferring movements
+  calculatedMrr Int @default(0)
+
+  // Dates
+  invoiceDate DateTime?
+  periodStart DateTime?
+  periodEnd   DateTime?
+  paidAt      DateTime?
+
+  // Status: draft, open, paid, void, uncollectible
+  status String
+
+  // Links
+  customerId    String?
+  customer      Customer?   @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  integrationId String
+  integration   Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+
+  // Primary price from line items (for quick filtering by plan)
+  // This is the main subscription price, extracted from line items
+  priceId String?
+  price   Price?  @relation(fields: [priceId], references: [id], onDelete: SetNull)
+
+  // Line items for detailed plan tracking and MRR calculation
+  lineItems InvoiceLineItem[]
+
+  // URLs for reference
+  hostedInvoiceUrl String?
+  invoicePdf       String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([platformId, integrationId])
+}
+
+// InvoiceLineItem: Individual line items from Stripe invoices
+// Why: Stores the actual price/plan information for each invoice
+// This enables accurate plan-based MRR movement tracking
+model InvoiceLineItem {
+  id         String @id @default(uuid())
+  platformId String // Stripe line item ID (il_xxx or li_xxx)
+
+  // Parent invoice
+  invoiceId String
+  invoice   Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  // Price/Plan info for plan-based tracking
+  priceId         String? // Our internal price ID
+  price           Price?  @relation(fields: [priceId], references: [id], onDelete: SetNull)
+  pricePlatformId String? // Stripe price ID (price_xxx) for reference
+
+  // MRR calculation fields (from Stripe price object)
+  unitAmount    Int     @default(0) // price.unit_amount in cents
+  quantity      Int     @default(1) // Number of units/seats
+  interval      String? // "month", "year", "week", "day"
+  intervalCount Int     @default(1) // Billing every X intervals
+
+  // Type indicators
+  isProration    Boolean @default(false) // True if this is a proration adjustment
+  isSubscription Boolean @default(false) // True if has subscription_item_details
+
+  // Pre-calculated MRR contribution from this line item
+  // Why: Avoid recalculating when aggregating
+  calculatedMrr Int @default(0)
+
+  // Raw amount from Stripe (may include discounts)
+  amount Int @default(0)
+
+  // Description for debugging
+  description String?
+
+  createdAt DateTime @default(now())
+
+  // Unique per line item per invoice (line items can appear in multiple invoices for prorations)
+  @@unique([platformId, invoiceId])
 }
 
 // ============================================================================

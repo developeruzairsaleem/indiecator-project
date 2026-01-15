@@ -54,6 +54,43 @@ function isActiveMrrStatus(status) {
 }
 
 /**
+ * Calculate MRR from invoice line items
+ * Uses price.unit_amount (full price) not discounted amount
+ * Skips proration line items (they're adjustments, not recurring)
+ *
+ * @param {Object} invoice - Stripe invoice object with lines expanded
+ * @returns {number} MRR in cents
+ */
+function calculateInvoiceMrr(invoice) {
+  if (!invoice.lines?.data) return 0;
+
+  let mrr = 0;
+
+  for (const line of invoice.lines.data) {
+    // Check if this is a subscription line item
+    const subDetails = line.parent?.subscription_item_details;
+    if (!subDetails) continue;
+
+    // Skip proration adjustments
+    if (subDetails.proration) continue;
+
+    // Get price info
+    const price = line.price;
+    if (!price?.recurring) continue;
+
+    // Use unit_amount (full price) not line.amount (may be discounted)
+    const amount = price.unit_amount || 0;
+    const interval = price.recurring.interval || "month";
+    const intervalCount = price.recurring.interval_count || 1;
+    const quantity = line.quantity || 1;
+
+    mrr += calculateMrr(amount, interval, intervalCount, quantity);
+  }
+
+  return mrr;
+}
+
+/**
  * Start the backfill process for an integration
  */
 async function startBackfill(integrationId) {
@@ -89,42 +126,66 @@ async function startBackfill(integrationId) {
       prices: 0,
       customers: 0,
       subscriptions: 0,
-      subscriptionEvents: 0,
+      invoices: 0,
+      invoiceMovements: 0,
+      churnMovements: 0,
       charges: 0,
     };
 
+    // ============================================================
+    // PHASE 1: Reference Data (no movements)
+    // ============================================================
+
     // 1. Sync Products first (needed for plan hierarchy)
-    console.log("[Backfill] Step 1/7: Syncing products...");
+    console.log("[Backfill] Step 1/8: Syncing products...");
     stats.products = await syncProducts(integrationId, accessToken);
 
     // 2. Sync Prices (links products to subscriptions)
-    console.log("[Backfill] Step 2/7: Syncing prices...");
+    console.log("[Backfill] Step 2/8: Syncing prices...");
     stats.prices = await syncPrices(integrationId, accessToken);
 
     // 3. Sync Customers (needed for foreign keys)
-    console.log("[Backfill] Step 3/7: Syncing customers...");
+    console.log("[Backfill] Step 3/8: Syncing customers...");
     stats.customers = await syncCustomers(integrationId, accessToken);
 
-    // 4. Sync Subscriptions (THIS IS WHERE MRR COMES FROM)
-    console.log("[Backfill] Step 4/7: Syncing subscriptions...");
+    // 4. Sync Subscriptions (DATA ONLY - no movements!)
+    // Movements are created from invoices in the next phase
+    console.log("[Backfill] Step 4/8: Syncing subscriptions (data only)...");
     stats.subscriptions = await syncSubscriptions(integrationId, accessToken);
 
-    // 5. Sync Subscription Events (for historical MRR movements)
-    // This creates EXPANSION/CONTRACTION/CHURN movements from event history
-    console.log(
-      "[Backfill] Step 5/7: Syncing subscription events for MRR movements..."
-    );
-    stats.subscriptionEvents = await syncSubscriptionEvents(
-      integrationId,
-      accessToken
-    );
+    // ============================================================
+    // PHASE 2: Invoice Data Collection
+    // ============================================================
 
-    // 6. Sync Charges (THIS IS ACTUAL REVENUE)
-    console.log("[Backfill] Step 6/7: Syncing charges...");
+    // 5. Sync Invoices WITH line items (for plan-based tracking)
+    console.log("[Backfill] Step 5/8: Syncing invoices with line items...");
+    stats.invoices = await syncInvoices(integrationId, accessToken);
+
+    // ============================================================
+    // PHASE 3: Movement Creation (single source of truth)
+    // ============================================================
+
+    // 6. Create MRR movements from invoices
+    // This is the PRIMARY source of movements: NEW, EXPANSION, CONTRACTION
+    // Uses line items for accurate previousPriceId/newPriceId tracking
+    console.log("[Backfill] Step 6/8: Creating MRR movements from invoices...");
+    stats.invoiceMovements = await createMovementsFromInvoices(integrationId);
+
+    // 7. Create CHURN movements for subscriptions that ended
+    // Must run AFTER createMovementsFromInvoices to avoid duplicates
+    console.log("[Backfill] Step 7/8: Creating CHURN movements...");
+    stats.churnMovements = await createChurnMovements(integrationId);
+
+    // ============================================================
+    // PHASE 4: Revenue & Snapshots
+    // ============================================================
+
+    // 8. Sync Charges (actual revenue)
+    console.log("[Backfill] Step 8/8: Syncing charges...");
     stats.charges = await syncCharges(integrationId, accessToken);
 
-    // 7. Calculate Historical Daily Snapshots
-    console.log("[Backfill] Step 7/7: Calculating historical metrics...");
+    // Calculate Historical Daily Snapshots from MrrMovements
+    console.log("[Backfill] Calculating historical metrics from movements...");
     await metrics.recalculateHistory(integrationId);
 
     // Update integration and sync job
@@ -149,7 +210,10 @@ async function startBackfill(integrationId) {
 
     console.log(`[Backfill] Completed for ${integration.platformId}`);
     console.log(
-      `[Backfill] Stats: ${stats.products} products, ${stats.prices} prices, ${stats.customers} customers, ${stats.subscriptions} subscriptions, ${stats.subscriptionEvents} MRR movements from events, ${stats.charges} charges`
+      `[Backfill] Stats: ${stats.products} products, ${stats.prices} prices, ` +
+        `${stats.customers} customers, ${stats.subscriptions} subscriptions, ` +
+        `${stats.invoices} invoices, ${stats.invoiceMovements} invoice movements, ` +
+        `${stats.churnMovements} churn movements, ${stats.charges} charges`
     );
 
     return stats;
@@ -367,12 +431,19 @@ async function syncCustomers(integrationId, accessToken) {
 }
 
 /**
- * Sync all subscriptions from Stripe
+ * Sync all subscriptions from Stripe (DATA ONLY - NO MOVEMENTS)
  *
- * IMPORTANT: MRR comes from subscriptions, NOT from charges/invoices!
- * - Active subscriptions = current MRR
- * - Subscription history = MRR over time
- * - Now linked to Price for plan-based analytics
+ * This function ONLY syncs subscription state from Stripe.
+ * It does NOT create any MRR movements.
+ *
+ * MRR movements are created separately by:
+ * - createMovementsFromInvoices() - for NEW and EXPANSION/CONTRACTION
+ * - createChurnMovements() - for CHURN (subscriptions that ended)
+ *
+ * This separation ensures:
+ * - Single source of truth for movements (invoices)
+ * - No duplicate movements
+ * - Correct priceId tracking from invoice line items
  */
 async function syncSubscriptions(integrationId, accessToken) {
   let hasMore = true;
@@ -389,13 +460,7 @@ async function syncSubscriptions(integrationId, accessToken) {
       { apiKey: accessToken }
     );
 
-    // Sort by start_date (oldest first) to ensure CHURNs are created
-    // before we check for REACTIVATIONs
-    const sortedSubs = [...subscriptions.data].sort(
-      (a, b) => (a.start_date || 0) - (b.start_date || 0)
-    );
-
-    for (const sub of sortedSubs) {
+    for (const sub of subscriptions.data) {
       // Find local customer
       const customer = await prisma.customer.findUnique({
         where: {
@@ -427,7 +492,7 @@ async function syncSubscriptions(integrationId, accessToken) {
       const intervalCount = item.price.recurring?.interval_count || 1;
       const quantity = item.quantity || 1;
 
-      // Calculate MRR for this subscription
+      // Calculate MRR for this subscription (current state)
       const mrr = isActiveMrrStatus(sub.status)
         ? calculateMrr(amount, interval, intervalCount, quantity)
         : 0;
@@ -443,21 +508,8 @@ async function syncSubscriptions(integrationId, accessToken) {
         },
       });
 
-      // Check if subscription already exists (for MRR movement tracking)
-      const existingSub = await prisma.subscription.findUnique({
-        where: {
-          platformId_integrationId: {
-            platformId: sub.id,
-            integrationId,
-          },
-        },
-      });
-
-      const previousMrr = existingSub?.mrr || 0;
-      const previousPriceId = existingSub?.priceId || null;
-
-      // Upsert the subscription
-      const upsertedSub = await prisma.subscription.upsert({
+      // Upsert the subscription (DATA ONLY - no movements)
+      await prisma.subscription.upsert({
         where: {
           platformId_integrationId: {
             platformId: sub.id,
@@ -472,7 +524,7 @@ async function syncSubscriptions(integrationId, accessToken) {
           intervalCount,
           quantity,
           mrr,
-          priceId: price?.id || null, // Link to Price
+          priceId: price?.id || null,
           currentPeriodStart: sub.current_period_start
             ? new Date(sub.current_period_start * 1000)
             : null,
@@ -486,7 +538,7 @@ async function syncSubscriptions(integrationId, accessToken) {
           platformId: sub.id,
           integrationId,
           customerId: customer.id,
-          priceId: price?.id || null, // Link to Price
+          priceId: price?.id || null,
           status: sub.status,
           amount,
           currency: sub.currency,
@@ -508,89 +560,6 @@ async function syncSubscriptions(integrationId, accessToken) {
         },
       });
 
-      // Handle non-active subscriptions that don't exist in our DB yet
-      // These need movements to capture their historical MRR:
-      // - Canceled/ended: NEW + CHURN movements
-      // - Past_due/other: NEW movement only (they had MRR, might recover)
-      const isNewNonActiveSub =
-        !existingSub && !isActiveMrrStatus(sub.status) && sub.start_date;
-
-      // Check if subscription has fully churned (canceled/ended) vs just past_due
-      const hasFullyChurned = sub.canceled_at || sub.ended_at;
-
-      // Calculate what the MRR WOULD HAVE BEEN if this subscription was active
-      const historicalMrr = calculateMrr(
-        amount,
-        interval,
-        intervalCount,
-        quantity
-      );
-
-      // Special handling for non-active subscriptions not in our DB
-      // Create movements to capture their historical MRR
-      if (isNewNonActiveSub && historicalMrr > 0) {
-        // 1. Create NEW movement at start date (for all non-active subs)
-        await createMrrMovement({
-          subscriptionId: upsertedSub.id,
-          integrationId,
-          previousMrr: 0,
-          newMrr: historicalMrr,
-          customerId: customer.id,
-          previousPriceId: null,
-          newPriceId: price?.id || null,
-          date: new Date(sub.start_date * 1000),
-        });
-
-        // 2. Create CHURN movement ONLY if subscription has fully churned (canceled/ended)
-        // Don't create CHURN for past_due - they might recover
-        if (hasFullyChurned) {
-          await createMrrMovement({
-            subscriptionId: upsertedSub.id,
-            integrationId,
-            previousMrr: historicalMrr,
-            newMrr: 0,
-            customerId: customer.id,
-            previousPriceId: price?.id || null,
-            newPriceId: null,
-            churnReason: "voluntary",
-            date: new Date((sub.ended_at || sub.canceled_at) * 1000),
-          });
-        }
-      } else if (previousMrr !== mrr) {
-        // Determine the movement date
-        let movementDate = new Date();
-        if (!existingSub && sub.start_date) {
-          // New subscription - use start date
-          movementDate = new Date(sub.start_date * 1000);
-        } else if (mrr === 0 && sub.ended_at) {
-          // Churn - use ended date
-          movementDate = new Date(sub.ended_at * 1000);
-        } else if (sub.current_period_start) {
-          // Use current period start for other changes
-          movementDate = new Date(sub.current_period_start * 1000);
-        }
-
-        // Determine churn reason
-        let churnReason = null;
-        if (mrr === 0 && previousMrr > 0) {
-          // Default to voluntary churn during backfill
-          // (we can't reliably detect payment failures from historical data)
-          churnReason = "voluntary";
-        }
-
-        await createMrrMovement({
-          subscriptionId: upsertedSub.id,
-          integrationId,
-          previousMrr,
-          newMrr: mrr,
-          customerId: customer.id,
-          previousPriceId,
-          newPriceId: price?.id || null,
-          churnReason,
-          date: movementDate,
-        });
-      }
-
       totalSynced++;
     }
 
@@ -600,216 +569,26 @@ async function syncSubscriptions(integrationId, accessToken) {
     }
   }
 
-  console.log(`[Backfill] Synced ${totalSynced} subscriptions`);
+  console.log(`[Backfill] Synced ${totalSynced} subscriptions (data only)`);
   return totalSynced;
 }
 
 /**
- * Sync subscription events from Stripe Events API
+ * @deprecated No longer used - movements now come from invoices
  *
- * WHY THIS EXISTS:
- * The subscriptions.list API only returns CURRENT state.
- * To track actual historical MRR movements (expansion, contraction, churn),
- * we need to look at subscription events which contain previous_attributes.
+ * This function used to sync subscription events from Stripe Events API,
+ * but it had a limitation: Stripe only retains events for ~30 days.
  *
- * This creates proper MRR movements for:
- * - EXPANSION: subscription.updated with higher MRR
- * - CONTRACTION: subscription.updated with lower MRR
- * - CHURN: subscription.deleted or status changed to canceled
- * - REACTIVATION: status changed from canceled to active
- *
- * LIMITATION: Stripe Events API only retains events for ~30 days.
- * Historical expansions/contractions older than 30 days won't be captured here.
- * However, syncSubscriptions handles the main NEW/CHURN movements using
- * subscription dates (startedAt, endedAt), so core MRR history is preserved.
- * Only mid-subscription changes (upgrades/downgrades) beyond 30 days will be missing.
+ * Now we use createMovementsFromInvoices() instead, which:
+ * - Works with full invoice history (years of data)
+ * - Gets accurate priceIds from invoice line items
+ * - Uses billing_reason for proper movement type detection
  */
 async function syncSubscriptionEvents(integrationId, accessToken) {
-  let hasMore = true;
-  let startingAfter = undefined;
-  let totalProcessed = 0;
-
-  // NOTE: Stripe Events API only retains events for ~30 days
-  console.log(
-    `[Backfill] Syncing subscription events (last ~30 days of changes)...`
+  console.warn(
+    "[Backfill] syncSubscriptionEvents is deprecated - movements now come from invoices"
   );
-
-  // Event types we care about for MRR tracking
-  const eventTypes = [
-    "customer.subscription.created",
-    "customer.subscription.updated",
-    "customer.subscription.deleted",
-  ];
-
-  while (hasMore) {
-    const events = await stripe.events.list(
-      {
-        limit: 100,
-        starting_after: startingAfter,
-        types: eventTypes,
-      },
-      { apiKey: accessToken }
-    );
-
-    for (const event of events.data) {
-      const subscription = event.data.object;
-      const previousAttributes = event.data.previous_attributes || {};
-
-      // Find local subscription
-      const localSub = await prisma.subscription.findUnique({
-        where: {
-          platformId_integrationId: {
-            platformId: subscription.id,
-            integrationId,
-          },
-        },
-        include: { customer: true },
-      });
-
-      if (!localSub) {
-        continue; // Skip if subscription not yet synced
-      }
-
-      // Calculate MRR values
-      const item = subscription.items?.data?.[0];
-      const amount = item?.price?.unit_amount || 0;
-      const interval = item?.price?.recurring?.interval || "month";
-      const intervalCount = item?.price?.recurring?.interval_count || 1;
-      const quantity = item?.quantity || 1;
-      const currentMrr = isActiveMrrStatus(subscription.status)
-        ? calculateMrr(amount, interval, intervalCount, quantity)
-        : 0;
-
-      // For updates, calculate previous MRR from previous_attributes
-      let previousMrr = 0;
-      let previousPricePlatformId = null;
-      if (
-        event.type === "customer.subscription.updated" &&
-        Object.keys(previousAttributes).length > 0
-      ) {
-        // Check if items/price/status changed
-        const prevItem = previousAttributes.items?.data?.[0] || item;
-        const prevAmount = prevItem?.price?.unit_amount || amount;
-        const prevInterval = prevItem?.price?.recurring?.interval || interval;
-        const prevIntervalCount =
-          prevItem?.price?.recurring?.interval_count || intervalCount;
-        const prevQuantity = previousAttributes.quantity || quantity;
-        const prevStatus = previousAttributes.status || subscription.status;
-
-        // Get previous price platform ID if it changed
-        if (previousAttributes.items?.data?.[0]?.price?.id) {
-          previousPricePlatformId = previousAttributes.items.data[0].price.id;
-        }
-
-        previousMrr = isActiveMrrStatus(prevStatus)
-          ? calculateMrr(
-              prevAmount,
-              prevInterval,
-              prevIntervalCount,
-              prevQuantity
-            )
-          : 0;
-      } else if (event.type === "customer.subscription.created") {
-        previousMrr = 0; // New subscription, previous is 0
-      } else if (event.type === "customer.subscription.deleted") {
-        // For deleted subscriptions, calculate MRR from the event's subscription data
-        // (which represents the state BEFORE deletion), not from localSub.mrr
-        // (which may already be 0 if syncSubscriptions ran first)
-        // The subscription in the event still has the pricing info from before deletion
-        const wasActive = ["active", "trialing"].includes(subscription.status);
-        previousMrr = wasActive
-          ? calculateMrr(amount, interval, intervalCount, quantity)
-          : 0;
-      }
-
-      // Look up prices in our database
-      const currentPricePlatformId = item?.price?.id;
-      let previousPriceId = null;
-      let newPriceId = null;
-
-      if (previousPricePlatformId) {
-        const prevPrice = await prisma.price.findUnique({
-          where: {
-            platformId_integrationId: {
-              platformId: previousPricePlatformId,
-              integrationId,
-            },
-          },
-        });
-        previousPriceId = prevPrice?.id || null;
-      } else if (event.type === "customer.subscription.deleted") {
-        // For deletions, the previous price is the current subscription's price
-        previousPriceId = localSub.priceId;
-      }
-
-      if (currentPricePlatformId) {
-        const newPrice = await prisma.price.findUnique({
-          where: {
-            platformId_integrationId: {
-              platformId: currentPricePlatformId,
-              integrationId,
-            },
-          },
-        });
-        newPriceId = newPrice?.id || null;
-      }
-
-      // Skip if no MRR change
-      if (previousMrr === currentMrr) {
-        continue;
-      }
-
-      // Check if we already have a movement for this date/subscription
-      const eventDate = new Date(event.created * 1000);
-      const existingMovement = await prisma.mrrMovement.findFirst({
-        where: {
-          subscriptionId: localSub.id,
-          date: {
-            gte: new Date(eventDate.getTime() - 60000), // Within 1 minute
-            lte: new Date(eventDate.getTime() + 60000),
-          },
-        },
-      });
-
-      if (existingMovement) {
-        continue; // Already processed this event
-      }
-
-      // Determine churn reason for deletions
-      let churnReason = null;
-      if (currentMrr === 0 && previousMrr > 0) {
-        churnReason =
-          subscription.cancellation_details?.reason === "payment_failed"
-            ? "payment_failed"
-            : "voluntary";
-      }
-
-      // Create MRR movement
-      await createMrrMovement({
-        subscriptionId: localSub.id,
-        integrationId,
-        previousMrr,
-        newMrr: currentMrr,
-        customerId: localSub.customerId,
-        previousPriceId,
-        newPriceId,
-        churnReason,
-        date: eventDate,
-      });
-
-      totalProcessed++;
-    }
-
-    hasMore = events.has_more;
-    if (hasMore && events.data.length > 0) {
-      startingAfter = events.data[events.data.length - 1].id;
-    }
-  }
-
-  console.log(
-    `[Backfill] Processed ${totalProcessed} subscription events for MRR movements`
-  );
-  return totalProcessed;
+  return 0;
 }
 
 /**
@@ -1008,8 +787,563 @@ async function updateCustomerLifecycle(customerId, charge) {
   }
 }
 
+/**
+ * Sync all invoices from Stripe WITH line items
+ *
+ * WHY: Invoices contain billing_reason which tells us when subscriptions changed.
+ * This enables detecting EXPANSION/CONTRACTION beyond Stripe's 30-day event window.
+ *
+ * We store:
+ * - All paid invoices with subscription associations
+ * - Pre-calculated MRR for quick comparison
+ * - Line items with priceId for plan-based tracking
+ *
+ * KEY: Line items contain the actual price/plan information needed for
+ * accurate previousPriceId/newPriceId tracking in MRR movements.
+ */
+async function syncInvoices(integrationId, accessToken) {
+  let hasMore = true;
+  let startingAfter = undefined;
+  let totalInvoices = 0;
+  let totalLineItems = 0;
+
+  while (hasMore) {
+    const invoices = await stripe.invoices.list(
+      {
+        limit: 100,
+        starting_after: startingAfter,
+        status: "paid",
+        expand: ["data.lines.data.price", "data.subscription"],
+      },
+      { apiKey: accessToken }
+    );
+
+    for (const invoice of invoices.data) {
+      // Skip invoices without subscriptions (one-time purchases)
+      if (!invoice.subscription) continue;
+
+      // Get subscription platform ID
+      const subscriptionPlatformId =
+        typeof invoice.subscription === "object"
+          ? invoice.subscription.id
+          : invoice.subscription;
+
+      // Find local customer
+      let customerId = null;
+      if (invoice.customer) {
+        const customerPlatformId =
+          typeof invoice.customer === "object"
+            ? invoice.customer.id
+            : invoice.customer;
+
+        const customer = await prisma.customer.findUnique({
+          where: {
+            platformId_integrationId: {
+              platformId: customerPlatformId,
+              integrationId,
+            },
+          },
+        });
+        customerId = customer?.id || null;
+      }
+
+      // Process line items and extract price info
+      const { lineItemsData, primaryPriceId, calculatedMrr } =
+        await processInvoiceLineItems(invoice, integrationId);
+
+      // Upsert the invoice
+      const dbInvoice = await prisma.invoice.upsert({
+        where: {
+          platformId_integrationId: {
+            platformId: invoice.id,
+            integrationId,
+          },
+        },
+        update: {
+          billingReason: invoice.billing_reason,
+          subscriptionPlatformId,
+          amountDue: invoice.amount_due || 0,
+          amountPaid: invoice.amount_paid || 0,
+          subtotal: invoice.subtotal || 0,
+          total: invoice.total || 0,
+          currency: invoice.currency,
+          calculatedMrr,
+          priceId: primaryPriceId, // Primary plan from line items
+          status: invoice.status,
+          paidAt: invoice.status_transitions?.paid_at
+            ? new Date(invoice.status_transitions.paid_at * 1000)
+            : null,
+          periodStart: invoice.period_start
+            ? new Date(invoice.period_start * 1000)
+            : null,
+          periodEnd: invoice.period_end
+            ? new Date(invoice.period_end * 1000)
+            : null,
+        },
+        create: {
+          platformId: invoice.id,
+          integrationId,
+          customerId,
+          billingReason: invoice.billing_reason,
+          subscriptionPlatformId,
+          amountDue: invoice.amount_due || 0,
+          amountPaid: invoice.amount_paid || 0,
+          subtotal: invoice.subtotal || 0,
+          total: invoice.total || 0,
+          currency: invoice.currency,
+          calculatedMrr,
+          priceId: primaryPriceId, // Primary plan from line items
+          status: invoice.status,
+          invoiceDate: new Date(invoice.created * 1000),
+          paidAt: invoice.status_transitions?.paid_at
+            ? new Date(invoice.status_transitions.paid_at * 1000)
+            : null,
+          periodStart: invoice.period_start
+            ? new Date(invoice.period_start * 1000)
+            : null,
+          periodEnd: invoice.period_end
+            ? new Date(invoice.period_end * 1000)
+            : null,
+          hostedInvoiceUrl: invoice.hosted_invoice_url,
+          invoicePdf: invoice.invoice_pdf,
+        },
+      });
+
+      // Create/update line items
+      for (const lineItemData of lineItemsData) {
+        await prisma.invoiceLineItem.upsert({
+          where: {
+            platformId_invoiceId: {
+              platformId: lineItemData.platformId,
+              invoiceId: dbInvoice.id,
+            },
+          },
+          update: {
+            priceId: lineItemData.priceId,
+            pricePlatformId: lineItemData.pricePlatformId,
+            unitAmount: lineItemData.unitAmount,
+            quantity: lineItemData.quantity,
+            interval: lineItemData.interval,
+            intervalCount: lineItemData.intervalCount,
+            isProration: lineItemData.isProration,
+            isSubscription: lineItemData.isSubscription,
+            calculatedMrr: lineItemData.calculatedMrr,
+            amount: lineItemData.amount,
+            description: lineItemData.description,
+          },
+          create: {
+            platformId: lineItemData.platformId,
+            invoiceId: dbInvoice.id,
+            priceId: lineItemData.priceId,
+            pricePlatformId: lineItemData.pricePlatformId,
+            unitAmount: lineItemData.unitAmount,
+            quantity: lineItemData.quantity,
+            interval: lineItemData.interval,
+            intervalCount: lineItemData.intervalCount,
+            isProration: lineItemData.isProration,
+            isSubscription: lineItemData.isSubscription,
+            calculatedMrr: lineItemData.calculatedMrr,
+            amount: lineItemData.amount,
+            description: lineItemData.description,
+          },
+        });
+        totalLineItems++;
+      }
+
+      totalInvoices++;
+    }
+
+    hasMore = invoices.has_more;
+    if (hasMore && invoices.data.length > 0) {
+      startingAfter = invoices.data[invoices.data.length - 1].id;
+    }
+  }
+
+  console.log(
+    `[Backfill] Synced ${totalInvoices} invoices with ${totalLineItems} line items`
+  );
+  return totalInvoices;
+}
+
+/**
+ * Process invoice line items and extract price/plan information
+ *
+ * @param {Object} invoice - Stripe invoice object with lines expanded
+ * @param {string} integrationId - Integration ID for price lookup
+ * @returns {Object} { lineItemsData, primaryPriceId, calculatedMrr }
+ */
+async function processInvoiceLineItems(invoice, integrationId) {
+  const lineItemsData = [];
+  let primaryPriceId = null;
+  let calculatedMrr = 0;
+
+  if (!invoice.lines?.data) {
+    return { lineItemsData, primaryPriceId, calculatedMrr };
+  }
+
+  for (const line of invoice.lines.data) {
+    // Check if this is a subscription line item
+    const subDetails = line.parent?.subscription_item_details;
+    const isSubscription = !!subDetails;
+    const isProration = subDetails?.proration || false;
+
+    // Get price info
+    const price = line.price;
+    const pricePlatformId = price?.id || null;
+    const unitAmount = price?.unit_amount || 0;
+    const interval = price?.recurring?.interval || null;
+    const intervalCount = price?.recurring?.interval_count || 1;
+    const quantity = line.quantity || 1;
+
+    // Find our local Price record
+    let priceId = null;
+    if (pricePlatformId) {
+      const localPrice = await prisma.price.findUnique({
+        where: {
+          platformId_integrationId: {
+            platformId: pricePlatformId,
+            integrationId,
+          },
+        },
+      });
+      priceId = localPrice?.id || null;
+    }
+
+    // Calculate MRR for this line item (skip prorations)
+    let lineItemMrr = 0;
+    if (isSubscription && !isProration && price?.recurring) {
+      lineItemMrr = calculateMrr(unitAmount, interval, intervalCount, quantity);
+      calculatedMrr += lineItemMrr;
+
+      // Set primary price from first non-proration subscription line item
+      if (!primaryPriceId && priceId) {
+        primaryPriceId = priceId;
+      }
+    }
+
+    // Add to line items data
+    lineItemsData.push({
+      platformId: line.id,
+      priceId,
+      pricePlatformId,
+      unitAmount,
+      quantity,
+      interval,
+      intervalCount,
+      isProration,
+      isSubscription,
+      calculatedMrr: lineItemMrr,
+      amount: line.amount || 0,
+      description: line.description || null,
+    });
+  }
+
+  return { lineItemsData, primaryPriceId, calculatedMrr };
+}
+
+/**
+ * Create MRR movements from invoices (single source of truth)
+ *
+ * This is the PRIMARY source of MRR movements during backfill.
+ *
+ * Movement detection logic:
+ * - subscription_create → NEW movement (first invoice)
+ * - MRR changed between ANY consecutive invoices → EXPANSION or CONTRACTION
+ *   (catches both subscription_update AND subscription_cycle with new price)
+ *
+ * KEY: Gets previousPriceId/newPriceId from invoice line items for accurate
+ * plan-based tracking.
+ *
+ * @param {string} integrationId - Integration ID
+ * @returns {Promise<number>} Number of movements created
+ */
+async function createMovementsFromInvoices(integrationId) {
+  let totalMovements = 0;
+  let newCount = 0;
+  let changeCount = 0;
+
+  // Get all invoices with their line items, grouped by subscription
+  const invoices = await prisma.invoice.findMany({
+    where: {
+      integrationId,
+      status: "paid",
+      subscriptionPlatformId: { not: null },
+    },
+    include: {
+      lineItems: {
+        where: {
+          isSubscription: true,
+          isProration: false, // Only non-proration subscription items
+        },
+        orderBy: { calculatedMrr: "desc" }, // Primary price first
+      },
+    },
+    orderBy: [{ subscriptionPlatformId: "asc" }, { invoiceDate: "asc" }],
+  });
+
+  // Group invoices by subscription
+  const bySubscription = new Map();
+  for (const invoice of invoices) {
+    const subId = invoice.subscriptionPlatformId;
+    if (!bySubscription.has(subId)) {
+      bySubscription.set(subId, []);
+    }
+    bySubscription.get(subId).push(invoice);
+  }
+
+  console.log(
+    `[Backfill] Processing ${bySubscription.size} subscriptions for MRR movements...`
+  );
+
+  // Process each subscription's invoices chronologically
+  for (const [subscriptionPlatformId, subInvoices] of bySubscription) {
+    // Find our local subscription
+    const subscription = await prisma.subscription.findUnique({
+      where: {
+        platformId_integrationId: {
+          platformId: subscriptionPlatformId,
+          integrationId,
+        },
+      },
+    });
+
+    if (!subscription) {
+      console.warn(
+        `[Backfill] Subscription ${subscriptionPlatformId} not found, skipping invoices`
+      );
+      continue;
+    }
+
+    let previousInvoice = null;
+
+    for (const invoice of subInvoices) {
+      // Get priceId from line items (first non-proration subscription item)
+      const currentPriceId = invoice.lineItems[0]?.priceId || invoice.priceId;
+      const previousPriceId =
+        previousInvoice?.lineItems[0]?.priceId || previousInvoice?.priceId;
+
+      const currentMrr = invoice.calculatedMrr;
+      const previousMrr = previousInvoice?.calculatedMrr || 0;
+
+      // CASE 1: First invoice for subscription (subscription_create)
+      if (invoice.billingReason === "subscription_create") {
+        if (currentMrr > 0) {
+          await createMrrMovement({
+            subscriptionId: subscription.id,
+            integrationId,
+            previousMrr: 0,
+            newMrr: currentMrr,
+            customerId: subscription.customerId,
+            previousPriceId: null, // NEW: no previous price
+            newPriceId: currentPriceId,
+            date: invoice.invoiceDate || new Date(),
+          });
+          totalMovements++;
+          newCount++;
+        }
+      }
+      // CASE 2: MRR changed between consecutive invoices
+      // This catches BOTH:
+      // - subscription_update (mid-cycle upgrade with proration)
+      // - subscription_cycle with different MRR (upgrade scheduled for next cycle)
+      else if (
+        currentMrr !== previousMrr &&
+        previousMrr > 0 &&
+        currentMrr > 0
+      ) {
+        await createMrrMovement({
+          subscriptionId: subscription.id,
+          integrationId,
+          previousMrr,
+          newMrr: currentMrr,
+          customerId: subscription.customerId,
+          previousPriceId, // From previous invoice line items
+          newPriceId: currentPriceId, // From current invoice line items
+          date: invoice.invoiceDate || new Date(),
+        });
+        totalMovements++;
+        changeCount++;
+      }
+      // CASE 3: subscription_cycle with same MRR = no movement (just renewal)
+
+      previousInvoice = invoice;
+    }
+  }
+
+  console.log(
+    `[Backfill] Created ${totalMovements} MRR movements from invoices (${newCount} NEW, ${changeCount} EXPANSION/CONTRACTION)`
+  );
+  return totalMovements;
+}
+
+/**
+ * @deprecated Use createMovementsFromInvoices instead
+ * Kept for backwards compatibility during migration
+ */
+async function inferMovementsFromInvoices(integrationId) {
+  console.warn(
+    "[Backfill] inferMovementsFromInvoices is deprecated, use createMovementsFromInvoices"
+  );
+  return createMovementsFromInvoices(integrationId);
+}
+
+/**
+ * Create CHURN movements for subscriptions that have ended
+ *
+ * This handles:
+ * 1. Subscriptions that ended but don't have a CHURN movement yet
+ * 2. Subscriptions that had invoices (NEW movement created) but no CHURN
+ * 3. Subscriptions that never had invoices (creates both NEW and CHURN)
+ *
+ * Must be called AFTER createMovementsFromInvoices() to avoid duplicates.
+ *
+ * @param {string} integrationId - Integration ID
+ * @returns {Promise<number>} Number of churn movements created
+ */
+async function createChurnMovements(integrationId) {
+  let totalChurns = 0;
+  let totalNewForChurn = 0;
+
+  // Find all subscriptions that are canceled or ended
+  const churnedSubs = await prisma.subscription.findMany({
+    where: {
+      integrationId,
+      OR: [{ status: "canceled" }, { endedAt: { not: null } }],
+    },
+    include: {
+      customer: true,
+      price: true,
+    },
+  });
+
+  console.log(
+    `[Backfill] Processing ${churnedSubs.length} churned subscriptions...`
+  );
+
+  for (const subscription of churnedSubs) {
+    // Check if this subscription already has a CHURN movement
+    const existingChurn = await prisma.mrrMovement.findFirst({
+      where: {
+        subscriptionId: subscription.id,
+        type: "CHURN",
+      },
+    });
+
+    if (existingChurn) {
+      continue; // Already has a churn movement
+    }
+
+    // Get the last invoice for this subscription to determine the MRR and priceId
+    const lastInvoice = await prisma.invoice.findFirst({
+      where: {
+        integrationId,
+        subscriptionPlatformId: subscription.platformId,
+        status: "paid",
+      },
+      include: {
+        lineItems: {
+          where: {
+            isSubscription: true,
+            isProration: false,
+          },
+          orderBy: { calculatedMrr: "desc" },
+        },
+      },
+      orderBy: { invoiceDate: "desc" },
+    });
+
+    // Check if this subscription has any movements at all (NEW, EXPANSION, etc.)
+    const existingMovements = await prisma.mrrMovement.findFirst({
+      where: {
+        subscriptionId: subscription.id,
+      },
+      orderBy: { date: "desc" },
+    });
+
+    // Get priceId from last invoice line items, or fallback to subscription's priceId
+    const priceId =
+      lastInvoice?.lineItems[0]?.priceId ||
+      lastInvoice?.priceId ||
+      subscription.priceId;
+
+    // Calculate the MRR that was lost
+    // Use last invoice's MRR if available, otherwise calculate from subscription
+    let churnedMrr = lastInvoice?.calculatedMrr || 0;
+    if (churnedMrr === 0) {
+      // Calculate from subscription data
+      churnedMrr = calculateMrr(
+        subscription.amount,
+        subscription.interval,
+        subscription.intervalCount,
+        subscription.quantity
+      );
+    }
+
+    // If no existing movements, we need to create a NEW movement first
+    // This handles subscriptions that never had invoices
+    if (!existingMovements && churnedMrr > 0) {
+      const startDate = subscription.startedAt || subscription.createdAt;
+      await createMrrMovement({
+        subscriptionId: subscription.id,
+        integrationId,
+        previousMrr: 0,
+        newMrr: churnedMrr,
+        customerId: subscription.customerId,
+        previousPriceId: null,
+        newPriceId: priceId,
+        date: startDate,
+      });
+      totalNewForChurn++;
+    }
+
+    // Determine the churn date
+    const churnDate =
+      subscription.endedAt || subscription.canceledAt || new Date();
+
+    // Get the most recent MRR (from movements or calculated)
+    const lastMovement = await prisma.mrrMovement.findFirst({
+      where: {
+        subscriptionId: subscription.id,
+        newMrr: { gt: 0 }, // Find last movement where sub was active
+      },
+      orderBy: { date: "desc" },
+    });
+    const previousMrr = lastMovement?.newMrr || churnedMrr;
+    const previousPriceId = lastMovement?.newPriceId || priceId;
+
+    // Skip if no MRR to churn
+    if (previousMrr === 0) {
+      continue;
+    }
+
+    // Create the CHURN movement
+    await createMrrMovement({
+      subscriptionId: subscription.id,
+      integrationId,
+      previousMrr,
+      newMrr: 0,
+      customerId: subscription.customerId,
+      previousPriceId, // The plan they churned from
+      newPriceId: null, // CHURN: no new price
+      churnReason: "voluntary", // Default to voluntary during backfill
+      date: churnDate,
+    });
+    totalChurns++;
+  }
+
+  console.log(
+    `[Backfill] Created ${totalChurns} CHURN movements (plus ${totalNewForChurn} NEW movements for subs without invoices)`
+  );
+  return totalChurns;
+}
+
 module.exports = {
   startBackfill,
   calculateMrr,
   isActiveMrrStatus,
+  calculateInvoiceMrr,
+  syncInvoices,
+  createMovementsFromInvoices,
+  createChurnMovements,
+  inferMovementsFromInvoices, // Deprecated, use createMovementsFromInvoices
 };
