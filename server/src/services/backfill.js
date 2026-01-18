@@ -640,10 +640,15 @@ async function syncCharges(integrationId, accessToken) {
       const fee = charge.balance_transaction?.fee || 0;
       const netAmount = charge.balance_transaction?.net || charge.amount - fee;
 
-      // Extract subscription ID and billing period from invoice
-      // invoice can be null (one-time charge), string (ID only), or object (expanded)
+      // Extract invoice data (can be null for one-time charges, string ID only, or expanded object)
       const invoice =
         typeof charge.invoice === "object" ? charge.invoice : null;
+
+      // Get tax from invoice (if available)
+      // Note: Tax is on the invoice level, not charge level in Stripe
+      const tax = invoice?.tax || 0;
+
+      // Extract subscription ID and billing period from invoice
       const subscriptionPlatformId = invoice?.subscription || null;
       const periodStart = invoice?.period_start
         ? new Date(invoice.period_start * 1000)
@@ -652,20 +657,25 @@ async function syncCharges(integrationId, accessToken) {
         ? new Date(invoice.period_end * 1000)
         : null;
 
-      // Find the Price for this charge (via subscription's price)
+      // Find the Price for this charge from the SYNCED INVOICE (not subscription!)
+      // Why: Subscription.priceId is the CURRENT price, not the price at time of charge.
+      // If customer upgraded Pro → Enterprise, old charges would wrongly link to Enterprise.
+      // The Invoice record (synced earlier) has the correct historical priceId.
       let priceId = null;
-      if (subscriptionPlatformId) {
-        const subscription = await prisma.subscription.findUnique({
+      if (invoice?.id) {
+        const syncedInvoice = await prisma.invoice.findUnique({
           where: {
             platformId_integrationId: {
-              platformId: subscriptionPlatformId,
+              platformId: invoice.id,
               integrationId,
             },
           },
           select: { priceId: true },
         });
-        priceId = subscription?.priceId || null;
+        priceId = syncedInvoice?.priceId || null;
       }
+      // If no invoice, leave priceId as null (one-time charge, not tied to a plan)
+      // DO NOT fall back to subscription.priceId - it would be the wrong (current) price!
 
       // Upsert the charge
       await prisma.charge.upsert({
@@ -680,22 +690,24 @@ async function syncCharges(integrationId, accessToken) {
           grossAmount: charge.amount,
           fee,
           netAmount,
+          tax,
           refundedAmount: charge.amount_refunded || 0,
           description: charge.description,
           subscriptionPlatformId,
           periodStart,
           periodEnd,
-          priceId, // Link to Price
+          priceId, // Link to Price (from synced Invoice for historical accuracy)
         },
         create: {
           platformId: charge.id,
           integrationId,
           customerId,
-          priceId, // Link to Price
+          priceId, // Link to Price (from synced Invoice for historical accuracy)
           status: charge.status,
           grossAmount: charge.amount,
           fee,
           netAmount,
+          tax,
           currency: charge.currency,
           chargeDate: new Date(charge.created * 1000),
           refundedAmount: charge.amount_refunded || 0,
@@ -722,6 +734,7 @@ async function syncCharges(integrationId, accessToken) {
               status: refund.status,
               grossAmount: refund.amount,
               netAmount: refund.amount,
+              priceId, // Same price as original charge (for plan-based revenue tracking)
               description: `Refund for ${charge.id}`,
             },
             create: {
