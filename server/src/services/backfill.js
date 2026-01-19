@@ -998,7 +998,12 @@ async function processInvoiceLineItems(invoice, integrationId) {
     // Check if this is a subscription line item
     const subDetails = line.parent?.subscription_item_details;
     const isSubscription = !!subDetails;
-    const isProration = subDetails?.proration || false;
+    // For subscription_create invoices, prorations are semantically impossible
+    // (there's nothing to prorate from on the first invoice)
+    // This also handles incorrectly generated test data
+    const rawProration = subDetails?.proration || false;
+    const isProration =
+      invoice.billing_reason === "subscription_create" ? false : rawProration;
 
     // Get price info
     const price = line.price;
@@ -1138,25 +1143,40 @@ async function createMovementsFromInvoices(integrationId) {
       const currentMrr = invoice.calculatedMrr;
       const previousMrr = previousInvoice?.calculatedMrr || 0;
 
-      // CASE 1: First invoice for subscription (subscription_create)
-      if (invoice.billingReason === "subscription_create") {
-        if (currentMrr > 0) {
-          await createMrrMovement({
-            subscriptionId: subscription.id,
-            integrationId,
-            previousMrr: 0,
-            newMrr: currentMrr,
-            customerId: subscription.customerId,
-            previousPriceId: null, // NEW: no previous price
-            newPriceId: currentPriceId,
-            date: invoice.invoiceDate || new Date(),
-          });
-          totalMovements++;
-          newCount++;
-        }
+      // CASE 1: subscription_create with MRR (immediate payment, no trial)
+      if (invoice.billingReason === "subscription_create" && currentMrr > 0) {
+        await createMrrMovement({
+          subscriptionId: subscription.id,
+          integrationId,
+          previousMrr: 0,
+          newMrr: currentMrr,
+          customerId: subscription.customerId,
+          previousPriceId: null, // NEW: no previous price
+          newPriceId: currentPriceId,
+          date: invoice.invoiceDate || new Date(),
+        });
+        totalMovements++;
+        newCount++;
       }
-      // CASE 2: MRR changed between consecutive invoices
-      // This catches BOTH:
+      // CASE 2: First invoice with MRR (after trial ended, or reactivation)
+      // This handles subscriptions that started with a trial (subscription_create had MRR=0)
+      // The createMrrMovement will detect if it's a REACTIVATION vs NEW based on customer history
+      else if (previousMrr === 0 && currentMrr > 0) {
+        await createMrrMovement({
+          subscriptionId: subscription.id,
+          integrationId,
+          previousMrr: 0,
+          newMrr: currentMrr,
+          customerId: subscription.customerId,
+          previousPriceId: null, // First real payment, no previous price
+          newPriceId: currentPriceId,
+          date: invoice.invoiceDate || new Date(),
+        });
+        totalMovements++;
+        newCount++; // Will be NEW or REACTIVATION, both count as "new MRR"
+      }
+      // CASE 3: MRR changed between consecutive invoices (EXPANSION or CONTRACTION)
+      // This catches:
       // - subscription_update (mid-cycle upgrade with proration)
       // - subscription_cycle with different MRR (upgrade scheduled for next cycle)
       else if (
@@ -1177,7 +1197,7 @@ async function createMovementsFromInvoices(integrationId) {
         totalMovements++;
         changeCount++;
       }
-      // CASE 3: subscription_cycle with same MRR = no movement (just renewal)
+      // CASE 4: subscription_cycle with same MRR = no movement (just renewal)
 
       previousInvoice = invoice;
     }
