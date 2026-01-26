@@ -1,5 +1,7 @@
 'use client'
 
+export const runtime = 'edge'
+
 import { use, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { useProject } from '@/lib/hooks/use-projects'
