@@ -1,13 +1,11 @@
 'use client'
 
-export const runtime = 'edge'
-
 import { use } from 'react'
 import { useProject } from '@/lib/hooks/use-projects'
 import { useProjectMetrics } from '@/lib/hooks/use-metrics'
 import { MetricsCard } from '@/components/dashboard/metrics-card'
 import { Button } from '@/components/ui/button'
-import { Loader2, TrendingUp, ArrowUpRight, ArrowDownRight } from 'lucide-react'
+import { Loader2, TrendingUp } from 'lucide-react'
 
 export default function ProjectMrrPage({ params }: { params: Promise<{ projectId: string }> }) {
   const { projectId } = use(params)

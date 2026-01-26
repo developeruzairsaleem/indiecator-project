@@ -1,7 +1,5 @@
 'use client'
 
-export const runtime = 'edge'
-
 import { use } from 'react'
 import { useProject } from '@/lib/hooks/use-projects'
 import { useIntegrationMetrics } from '@/lib/hooks/use-metrics'

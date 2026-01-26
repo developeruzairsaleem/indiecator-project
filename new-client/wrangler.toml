@@ -1,0 +1,10 @@
+#:schema node_modules/wrangler/config-schema.json
+name = "indiecator-frontend"
+compatibility_date = "2024-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+# OpenNext output
+main = ".open-next/worker.js"
+
+# Static assets
+assets = { directory = ".open-next/assets", binding = "ASSETS" }
