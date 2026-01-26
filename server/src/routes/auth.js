@@ -1,0 +1,136 @@
+/**
+ * Auth Routes
+ * 
+ * Handles user authentication and sync with Supabase.
+ * Users authenticate via Supabase (Google OAuth, email/password)
+ * and we sync their info to our database.
+ */
+
+const express = require('express');
+const router = express.Router();
+const prisma = require('../lib/prisma');
+
+/**
+ * Middleware to verify Supabase auth token
+ */
+async function authMiddleware(req, res, next) {
+  const token = req.headers.authorization?.replace('Bearer ', '');
+  
+  if (!token) {
+    return res.status(401).json({ error: 'No token provided' });
+  }
+
+  // In production, you'd verify the JWT with Supabase
+  // For now, we trust the token and extract user info from the request
+  // The frontend sends the user data after Supabase auth
+  req.authToken = token;
+  next();
+}
+
+/**
+ * POST /api/auth/sync
+ * 
+ * Sync user from Supabase to our database.
+ * Called after successful Supabase auth to ensure user exists in our DB.
+ */
+router.post('/sync', authMiddleware, async (req, res) => {
+  try {
+    const { supabaseId, email, name, avatarUrl } = req.body;
+
+    if (!supabaseId || !email) {
+      return res.status(400).json({ error: 'supabaseId and email are required' });
+    }
+
+    // Find or create user
+    let user = await prisma.user.findUnique({
+      where: { supabaseId },
+    });
+
+    if (!user) {
+      // Check if user exists by email (could have been created before Supabase integration)
+      user = await prisma.user.findUnique({
+        where: { email },
+      });
+
+      if (user) {
+        // Link existing user to Supabase
+        user = await prisma.user.update({
+          where: { id: user.id },
+          data: {
+            supabaseId,
+            name: name || user.name,
+            avatarUrl: avatarUrl || user.avatarUrl,
+          },
+        });
+      } else {
+        // Create new user with trial
+        const trialStartedAt = new Date();
+        const trialEndsAt = new Date(trialStartedAt);
+        trialEndsAt.setDate(trialEndsAt.getDate() + 14); // 14-day trial
+
+        user = await prisma.user.create({
+          data: {
+            supabaseId,
+            email,
+            name,
+            avatarUrl,
+            trialStartedAt,
+            trialEndsAt,
+            subscriptionStatus: 'trialing',
+          },
+        });
+      }
+    } else {
+      // Update existing user
+      user = await prisma.user.update({
+        where: { id: user.id },
+        data: {
+          name: name || user.name,
+          avatarUrl: avatarUrl || user.avatarUrl,
+        },
+      });
+    }
+
+    res.json(user);
+  } catch (error) {
+    console.error('[Auth] Sync error:', error);
+    res.status(500).json({ error: 'Failed to sync user' });
+  }
+});
+
+/**
+ * GET /api/auth/me
+ * 
+ * Get current user info
+ */
+router.get('/me', authMiddleware, async (req, res) => {
+  try {
+    const { supabaseId } = req.query;
+
+    if (!supabaseId) {
+      return res.status(400).json({ error: 'supabaseId is required' });
+    }
+
+    const user = await prisma.user.findUnique({
+      where: { supabaseId },
+      include: {
+        projects: {
+          include: {
+            integrations: true,
+          },
+        },
+      },
+    });
+
+    if (!user) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    res.json(user);
+  } catch (error) {
+    console.error('[Auth] Get user error:', error);
+    res.status(500).json({ error: 'Failed to get user' });
+  }
+});
+
+module.exports = router;

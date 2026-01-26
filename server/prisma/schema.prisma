@@ -26,6 +26,30 @@ model User {
   id        String   @id @default(uuid())
   email     String   @unique
   name      String?
+  avatarUrl String?  // Profile picture from OAuth
+  
+  // Supabase Auth Integration
+  supabaseId String?  @unique // Links to Supabase Auth user
+  
+  // Trial & Subscription for Indiecator Platform
+  // Why: Users get 14-day trial, then must subscribe to access dashboard
+  trialStartedAt DateTime?  // When they signed up
+  trialEndsAt    DateTime?  // 14 days after signup
+  
+  // Subscription Status: "trialing", "active", "past_due", "canceled", "expired"
+  // trialing = in free trial period
+  // active = paid subscription active
+  // past_due = payment failed, grace period
+  // canceled = user canceled, access until period end
+  // expired = trial ended without payment, no access
+  subscriptionStatus String @default("trialing")
+  
+  // Stripe billing for Indiecator subscription (our own Stripe, not user's)
+  stripeCustomerId     String?  @unique // cus_xxx in our Stripe
+  stripeSubscriptionId String?  @unique // sub_xxx in our Stripe
+  stripePriceId        String?  // Which plan they're on (monthly/yearly)
+  currentPeriodEnd     DateTime? // When current billing period ends
+  
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 

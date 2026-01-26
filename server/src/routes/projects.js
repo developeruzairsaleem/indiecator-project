@@ -1,0 +1,215 @@
+/**
+ * Projects Routes
+ * 
+ * CRUD operations for projects.
+ * Projects are business/products that users want to track.
+ */
+
+const express = require('express');
+const router = express.Router();
+const prisma = require('../lib/prisma');
+
+/**
+ * Middleware to verify auth and get user
+ */
+async function authMiddleware(req, res, next) {
+  const token = req.headers.authorization?.replace('Bearer ', '');
+  
+  if (!token) {
+    return res.status(401).json({ error: 'No token provided' });
+  }
+
+  // Get supabaseId from the decoded token or request
+  // In production, decode the JWT to get the supabaseId
+  const supabaseId = req.headers['x-supabase-id'];
+  
+  if (!supabaseId) {
+    return res.status(401).json({ error: 'User not identified' });
+  }
+
+  const user = await prisma.user.findUnique({
+    where: { supabaseId },
+  });
+
+  if (!user) {
+    return res.status(404).json({ error: 'User not found' });
+  }
+
+  req.user = user;
+  next();
+}
+
+/**
+ * GET /api/projects
+ * 
+ * Get all projects for the current user
+ */
+router.get('/', authMiddleware, async (req, res) => {
+  try {
+    const projects = await prisma.project.findMany({
+      where: { userId: req.user.id },
+      include: {
+        integrations: {
+          select: {
+            id: true,
+            provider: true,
+            platformId: true,
+            isActive: true,
+            lastSyncAt: true,
+            lastSyncStatus: true,
+            createdAt: true,
+          },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    res.json(projects);
+  } catch (error) {
+    console.error('[Projects] Get all error:', error);
+    res.status(500).json({ error: 'Failed to get projects' });
+  }
+});
+
+/**
+ * GET /api/projects/:id
+ * 
+ * Get a specific project
+ */
+router.get('/:id', authMiddleware, async (req, res) => {
+  try {
+    const project = await prisma.project.findFirst({
+      where: {
+        id: req.params.id,
+        userId: req.user.id,
+      },
+      include: {
+        integrations: {
+          select: {
+            id: true,
+            provider: true,
+            platformId: true,
+            isActive: true,
+            lastSyncAt: true,
+            lastSyncStatus: true,
+            createdAt: true,
+          },
+        },
+      },
+    });
+
+    if (!project) {
+      return res.status(404).json({ error: 'Project not found' });
+    }
+
+    res.json(project);
+  } catch (error) {
+    console.error('[Projects] Get one error:', error);
+    res.status(500).json({ error: 'Failed to get project' });
+  }
+});
+
+/**
+ * POST /api/projects
+ * 
+ * Create a new project
+ */
+router.post('/', authMiddleware, async (req, res) => {
+  try {
+    const { name, homeCurrency = 'USD', timezone = 'UTC' } = req.body;
+
+    if (!name || name.trim().length === 0) {
+      return res.status(400).json({ error: 'Project name is required' });
+    }
+
+    const project = await prisma.project.create({
+      data: {
+        name: name.trim(),
+        homeCurrency,
+        timezone,
+        userId: req.user.id,
+      },
+      include: {
+        integrations: true,
+      },
+    });
+
+    res.status(201).json(project);
+  } catch (error) {
+    console.error('[Projects] Create error:', error);
+    res.status(500).json({ error: 'Failed to create project' });
+  }
+});
+
+/**
+ * PUT /api/projects/:id
+ * 
+ * Update a project
+ */
+router.put('/:id', authMiddleware, async (req, res) => {
+  try {
+    const { name, homeCurrency, timezone } = req.body;
+
+    // Verify ownership
+    const existing = await prisma.project.findFirst({
+      where: {
+        id: req.params.id,
+        userId: req.user.id,
+      },
+    });
+
+    if (!existing) {
+      return res.status(404).json({ error: 'Project not found' });
+    }
+
+    const project = await prisma.project.update({
+      where: { id: req.params.id },
+      data: {
+        ...(name && { name: name.trim() }),
+        ...(homeCurrency && { homeCurrency }),
+        ...(timezone && { timezone }),
+      },
+      include: {
+        integrations: true,
+      },
+    });
+
+    res.json(project);
+  } catch (error) {
+    console.error('[Projects] Update error:', error);
+    res.status(500).json({ error: 'Failed to update project' });
+  }
+});
+
+/**
+ * DELETE /api/projects/:id
+ * 
+ * Delete a project and all its data
+ */
+router.delete('/:id', authMiddleware, async (req, res) => {
+  try {
+    // Verify ownership
+    const existing = await prisma.project.findFirst({
+      where: {
+        id: req.params.id,
+        userId: req.user.id,
+      },
+    });
+
+    if (!existing) {
+      return res.status(404).json({ error: 'Project not found' });
+    }
+
+    // Delete project (cascades to integrations and all data)
+    await prisma.project.delete({
+      where: { id: req.params.id },
+    });
+
+    res.json({ success: true });
+  } catch (error) {
+    console.error('[Projects] Delete error:', error);
+    res.status(500).json({ error: 'Failed to delete project' });
+  }
+});
+
+module.exports = router;

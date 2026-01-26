@@ -28,6 +28,9 @@ const webhookRoutes = require("./routes/webhooks");
 const metricsRoutes = require("./routes/metrics");
 const transactionRoutes = require("./routes/transactions");
 const plansRoutes = require("./routes/plans");
+const authRoutes = require("./routes/auth");
+const projectsRoutes = require("./routes/projects");
+const billingRoutes = require("./routes/billing");
 
 // Services
 const dailySync = require("./services/dailySync");
@@ -51,10 +54,17 @@ app.use("/api/webhooks", webhookRoutes);
 app.use(express.json());
 
 // API Routes
+app.use("/api/auth", authRoutes);
+app.use("/api/projects", projectsRoutes);
 app.use("/api/integrations", integrationRoutes);
 app.use("/api/metrics", metricsRoutes);
 app.use("/api/transactions", transactionRoutes);
 app.use("/api/plans", plansRoutes);
+
+// Billing routes need raw body for webhook signature
+app.use("/api/billing/webhook", billingRoutes);
+// Other billing routes with JSON parsing
+app.use("/api/billing", billingRoutes);
 
 // Health check
 app.get("/", (req, res) => {

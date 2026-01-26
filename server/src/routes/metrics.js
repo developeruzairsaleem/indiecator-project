@@ -17,7 +17,546 @@ const { subDays } = require("date-fns");
 const { getChurnBreakdown } = require("../services/mrrMovement");
 
 /**
- * GET /api/metrics/:projectId
+ * Auth middleware for metrics routes
+ */
+async function authMiddleware(req, res, next) {
+  const token = req.headers.authorization?.replace('Bearer ', '');
+  
+  if (!token) {
+    return res.status(401).json({ error: 'No token provided' });
+  }
+
+  const supabaseId = req.headers['x-supabase-id'];
+  
+  if (!supabaseId) {
+    return res.status(401).json({ error: 'User not identified' });
+  }
+
+  const user = await prisma.user.findUnique({
+    where: { supabaseId },
+  });
+
+  if (!user) {
+    return res.status(404).json({ error: 'User not found' });
+  }
+
+  req.user = user;
+  next();
+}
+
+/**
+ * GET /api/metrics/portfolio
+ *
+ * Returns combined metrics across ALL user's projects
+ * This is the "portfolio view" - aggregate of all connected integrations
+ */
+router.get("/portfolio", authMiddleware, async (req, res) => {
+  try {
+    const { period = '30d' } = req.query;
+    
+    // Get days from period
+    const days = period === '7d' ? 7 : period === '90d' ? 90 : 30;
+    
+    const end = new Date();
+    end.setUTCHours(23, 59, 59, 999);
+    const start = subDays(end, days);
+    start.setUTCHours(0, 0, 0, 0);
+
+    // Get all user's projects
+    const projects = await prisma.project.findMany({
+      where: { userId: req.user.id },
+      include: {
+        integrations: {
+          where: { isActive: true },
+          select: { id: true },
+        },
+      },
+    });
+
+    const integrationIds = projects.flatMap(p => p.integrations.map(i => i.id));
+
+    if (integrationIds.length === 0) {
+      return res.json({
+        summary: {
+          mrr: 0,
+          arr: 0,
+          activeCustomers: 0,
+          activeSubscriptions: 0,
+          churnRate: 0,
+          mrrChurnRate: 0,
+          arpu: 0,
+          netRevenue: 0,
+          grossRevenue: 0,
+          fees: 0,
+          refunds: 0,
+        },
+        movement: {
+          newMrr: 0,
+          expansionMrr: 0,
+          contractionMrr: 0,
+          churnedMrr: 0,
+          reactivationMrr: 0,
+          netMrr: 0,
+        },
+        history: [],
+      });
+    }
+
+    // Get latest snapshots for summary
+    const latestSnapshots = await prisma.dailySnapshot.findMany({
+      where: {
+        integrationId: { in: integrationIds },
+      },
+      orderBy: { date: 'desc' },
+      take: integrationIds.length,
+      distinct: ['integrationId'],
+    });
+
+    // Aggregate summary metrics
+    const summary = {
+      mrr: 0,
+      arr: 0,
+      activeCustomers: 0,
+      activeSubscriptions: 0,
+      churnRate: 0,
+      mrrChurnRate: 0,
+      arpu: 0,
+      netRevenue: 0,
+      grossRevenue: 0,
+      fees: 0,
+      refunds: 0,
+    };
+
+    for (const snapshot of latestSnapshots) {
+      summary.mrr += snapshot.mrr || 0;
+      summary.arr += snapshot.arr || 0;
+      summary.activeCustomers += snapshot.activeCustomers || 0;
+      summary.activeSubscriptions += snapshot.activeSubscriptions || 0;
+      summary.netRevenue += snapshot.netRevenue || 0;
+      summary.grossRevenue += snapshot.grossRevenue || 0;
+      summary.fees += snapshot.fees || 0;
+      summary.refunds += snapshot.refunds || 0;
+    }
+
+    // Calculate derived metrics
+    summary.arpu = summary.activeCustomers > 0 ? Math.round(summary.mrr / summary.activeCustomers) : 0;
+    summary.churnRate = latestSnapshots.length > 0 
+      ? latestSnapshots.reduce((sum, s) => sum + (s.churnRate || 0), 0) / latestSnapshots.length 
+      : 0;
+    summary.mrrChurnRate = latestSnapshots.length > 0 
+      ? latestSnapshots.reduce((sum, s) => sum + (s.mrrChurnRate || 0), 0) / latestSnapshots.length 
+      : 0;
+
+    // Get MRR movement for the month
+    const monthStart = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth(), 1));
+    const movementSnapshots = await prisma.dailySnapshot.findMany({
+      where: {
+        integrationId: { in: integrationIds },
+        date: { gte: monthStart },
+      },
+    });
+
+    const movement = {
+      newMrr: 0,
+      expansionMrr: 0,
+      contractionMrr: 0,
+      churnedMrr: 0,
+      reactivationMrr: 0,
+      netMrr: 0,
+    };
+
+    for (const snapshot of movementSnapshots) {
+      movement.newMrr += snapshot.newMrr || 0;
+      movement.expansionMrr += snapshot.expansionMrr || 0;
+      movement.contractionMrr += snapshot.contractionMrr || 0;
+      movement.churnedMrr += snapshot.churnedMrr || 0;
+      movement.reactivationMrr += snapshot.reactivationMrr || 0;
+    }
+    movement.netMrr = movement.newMrr + movement.expansionMrr + movement.reactivationMrr 
+                     - movement.contractionMrr - movement.churnedMrr;
+
+    // Get history (daily snapshots aggregated)
+    const historySnapshots = await prisma.dailySnapshot.findMany({
+      where: {
+        integrationId: { in: integrationIds },
+        date: { gte: start, lte: end },
+      },
+      orderBy: { date: 'asc' },
+    });
+
+    // Group by date and aggregate
+    const historyByDate = {};
+    for (const snapshot of historySnapshots) {
+      const dateKey = snapshot.date.toISOString().split('T')[0];
+      if (!historyByDate[dateKey]) {
+        historyByDate[dateKey] = {
+          date: dateKey,
+          mrr: 0,
+          arr: 0,
+          activeCustomers: 0,
+          activeSubscriptions: 0,
+          grossRevenue: 0,
+          netRevenue: 0,
+          newMrr: 0,
+          expansionMrr: 0,
+          contractionMrr: 0,
+          churnedMrr: 0,
+          reactivationMrr: 0,
+        };
+      }
+      historyByDate[dateKey].mrr += snapshot.mrr || 0;
+      historyByDate[dateKey].arr += snapshot.arr || 0;
+      historyByDate[dateKey].activeCustomers += snapshot.activeCustomers || 0;
+      historyByDate[dateKey].activeSubscriptions += snapshot.activeSubscriptions || 0;
+      historyByDate[dateKey].grossRevenue += snapshot.grossRevenue || 0;
+      historyByDate[dateKey].netRevenue += snapshot.netRevenue || 0;
+      historyByDate[dateKey].newMrr += snapshot.newMrr || 0;
+      historyByDate[dateKey].expansionMrr += snapshot.expansionMrr || 0;
+      historyByDate[dateKey].contractionMrr += snapshot.contractionMrr || 0;
+      historyByDate[dateKey].churnedMrr += snapshot.churnedMrr || 0;
+      historyByDate[dateKey].reactivationMrr += snapshot.reactivationMrr || 0;
+    }
+
+    const history = Object.values(historyByDate).sort((a, b) => a.date.localeCompare(b.date));
+
+    res.json({ summary, movement, history });
+  } catch (error) {
+    console.error("[API] Error fetching portfolio metrics:", error);
+    res.status(500).json({ error: "Failed to fetch portfolio metrics" });
+  }
+});
+
+/**
+ * GET /api/metrics/portfolio/customers
+ *
+ * Returns customers across all user's projects
+ */
+router.get("/portfolio/customers", authMiddleware, async (req, res) => {
+  try {
+    const { page = 1, limit = 20, search, status = 'all' } = req.query;
+    const skip = (parseInt(page) - 1) * parseInt(limit);
+
+    // Get all user's integrations
+    const projects = await prisma.project.findMany({
+      where: { userId: req.user.id },
+      include: {
+        integrations: {
+          where: { isActive: true },
+          select: { id: true },
+        },
+      },
+    });
+
+    const integrationIds = projects.flatMap(p => p.integrations.map(i => i.id));
+
+    if (integrationIds.length === 0) {
+      return res.json({ customers: [], total: 0, page: parseInt(page), limit: parseInt(limit) });
+    }
+
+    // Build where clause
+    const where = {
+      integrationId: { in: integrationIds },
+    };
+
+    if (search) {
+      where.OR = [
+        { email: { contains: search, mode: 'insensitive' } },
+        { name: { contains: search, mode: 'insensitive' } },
+      ];
+    }
+
+    if (status === 'active') {
+      where.churnedAt = null;
+    } else if (status === 'churned') {
+      where.churnedAt = { not: null };
+    }
+
+    const [customers, total] = await Promise.all([
+      prisma.customer.findMany({
+        where,
+        orderBy: { mrr: 'desc' },
+        skip,
+        take: parseInt(limit),
+      }),
+      prisma.customer.count({ where }),
+    ]);
+
+    res.json({ customers, total, page: parseInt(page), limit: parseInt(limit) });
+  } catch (error) {
+    console.error("[API] Error fetching portfolio customers:", error);
+    res.status(500).json({ error: "Failed to fetch customers" });
+  }
+});
+
+/**
+ * GET /api/metrics/portfolio/subscriptions
+ *
+ * Returns subscriptions across all user's projects
+ */
+router.get("/portfolio/subscriptions", authMiddleware, async (req, res) => {
+  try {
+    const { page = 1, limit = 20, status: statusFilter } = req.query;
+    const skip = (parseInt(page) - 1) * parseInt(limit);
+
+    // Get all user's integrations
+    const projects = await prisma.project.findMany({
+      where: { userId: req.user.id },
+      include: {
+        integrations: {
+          where: { isActive: true },
+          select: { id: true },
+        },
+      },
+    });
+
+    const integrationIds = projects.flatMap(p => p.integrations.map(i => i.id));
+
+    if (integrationIds.length === 0) {
+      return res.json({ subscriptions: [], total: 0, page: parseInt(page), limit: parseInt(limit) });
+    }
+
+    // Build where clause
+    const where = {
+      integrationId: { in: integrationIds },
+    };
+
+    if (statusFilter) {
+      where.status = statusFilter;
+    }
+
+    const [subscriptions, total] = await Promise.all([
+      prisma.subscription.findMany({
+        where,
+        include: {
+          customer: {
+            select: { email: true, name: true },
+          },
+          price: {
+            include: {
+              product: {
+                select: { name: true },
+              },
+            },
+          },
+        },
+        orderBy: { mrr: 'desc' },
+        skip,
+        take: parseInt(limit),
+      }),
+      prisma.subscription.count({ where }),
+    ]);
+
+    // Transform for frontend
+    const transformed = subscriptions.map(sub => ({
+      id: sub.id,
+      platformId: sub.platformId,
+      status: sub.status,
+      mrr: sub.mrr,
+      amount: sub.amount,
+      currency: sub.currency,
+      interval: sub.interval,
+      customerEmail: sub.customer?.email,
+      customerName: sub.customer?.name,
+      planName: sub.price?.product?.name || sub.price?.nickname,
+      startedAt: sub.startedAt,
+      canceledAt: sub.canceledAt,
+    }));
+
+    res.json({ subscriptions: transformed, total, page: parseInt(page), limit: parseInt(limit) });
+  } catch (error) {
+    console.error("[API] Error fetching portfolio subscriptions:", error);
+    res.status(500).json({ error: "Failed to fetch subscriptions" });
+  }
+});
+
+/**
+ * GET /api/metrics/project/:projectId
+ *
+ * Returns metrics for a specific project (aggregated across its integrations)
+ */
+router.get("/project/:projectId", authMiddleware, async (req, res) => {
+  const { projectId } = req.params;
+  const { period = '30d' } = req.query;
+
+  try {
+    // Verify user owns this project
+    const project = await prisma.project.findFirst({
+      where: { id: projectId, userId: req.user.id },
+      include: {
+        integrations: {
+          where: { isActive: true },
+          select: { id: true },
+        },
+      },
+    });
+
+    if (!project) {
+      return res.status(404).json({ error: 'Project not found' });
+    }
+
+    const integrationIds = project.integrations.map(i => i.id);
+    
+    // Get days from period
+    const days = period === '7d' ? 7 : period === '90d' ? 90 : 30;
+    
+    const end = new Date();
+    end.setUTCHours(23, 59, 59, 999);
+    const start = subDays(end, days);
+    start.setUTCHours(0, 0, 0, 0);
+
+    if (integrationIds.length === 0) {
+      return res.json({
+        summary: {
+          mrr: 0,
+          arr: 0,
+          activeCustomers: 0,
+          activeSubscriptions: 0,
+          churnRate: 0,
+          mrrChurnRate: 0,
+          arpu: 0,
+          netRevenue: 0,
+          grossRevenue: 0,
+          fees: 0,
+          refunds: 0,
+        },
+        movement: {
+          newMrr: 0,
+          expansionMrr: 0,
+          contractionMrr: 0,
+          churnedMrr: 0,
+          reactivationMrr: 0,
+          netMrr: 0,
+        },
+        history: [],
+      });
+    }
+
+    // Get latest snapshots for summary
+    const latestSnapshots = await prisma.dailySnapshot.findMany({
+      where: {
+        integrationId: { in: integrationIds },
+      },
+      orderBy: { date: 'desc' },
+      take: integrationIds.length,
+      distinct: ['integrationId'],
+    });
+
+    // Aggregate summary metrics
+    const summary = {
+      mrr: 0,
+      arr: 0,
+      activeCustomers: 0,
+      activeSubscriptions: 0,
+      churnRate: 0,
+      mrrChurnRate: 0,
+      arpu: 0,
+      netRevenue: 0,
+      grossRevenue: 0,
+      fees: 0,
+      refunds: 0,
+    };
+
+    for (const snapshot of latestSnapshots) {
+      summary.mrr += snapshot.mrr || 0;
+      summary.arr += snapshot.arr || 0;
+      summary.activeCustomers += snapshot.activeCustomers || 0;
+      summary.activeSubscriptions += snapshot.activeSubscriptions || 0;
+      summary.netRevenue += snapshot.netRevenue || 0;
+      summary.grossRevenue += snapshot.grossRevenue || 0;
+      summary.fees += snapshot.fees || 0;
+      summary.refunds += snapshot.refunds || 0;
+    }
+
+    // Calculate derived metrics
+    summary.arpu = summary.activeCustomers > 0 ? Math.round(summary.mrr / summary.activeCustomers) : 0;
+    summary.churnRate = latestSnapshots.length > 0 
+      ? latestSnapshots.reduce((sum, s) => sum + (s.churnRate || 0), 0) / latestSnapshots.length 
+      : 0;
+    summary.mrrChurnRate = latestSnapshots.length > 0 
+      ? latestSnapshots.reduce((sum, s) => sum + (s.mrrChurnRate || 0), 0) / latestSnapshots.length 
+      : 0;
+
+    // Get MRR movement for the month
+    const monthStart = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth(), 1));
+    const movementSnapshots = await prisma.dailySnapshot.findMany({
+      where: {
+        integrationId: { in: integrationIds },
+        date: { gte: monthStart },
+      },
+    });
+
+    const movement = {
+      newMrr: 0,
+      expansionMrr: 0,
+      contractionMrr: 0,
+      churnedMrr: 0,
+      reactivationMrr: 0,
+      netMrr: 0,
+    };
+
+    for (const snapshot of movementSnapshots) {
+      movement.newMrr += snapshot.newMrr || 0;
+      movement.expansionMrr += snapshot.expansionMrr || 0;
+      movement.contractionMrr += snapshot.contractionMrr || 0;
+      movement.churnedMrr += snapshot.churnedMrr || 0;
+      movement.reactivationMrr += snapshot.reactivationMrr || 0;
+    }
+    movement.netMrr = movement.newMrr + movement.expansionMrr + movement.reactivationMrr 
+                     - movement.contractionMrr - movement.churnedMrr;
+
+    // Get history (daily snapshots aggregated)
+    const historySnapshots = await prisma.dailySnapshot.findMany({
+      where: {
+        integrationId: { in: integrationIds },
+        date: { gte: start, lte: end },
+      },
+      orderBy: { date: 'asc' },
+    });
+
+    // Group by date and aggregate
+    const historyByDate = {};
+    for (const snapshot of historySnapshots) {
+      const dateKey = snapshot.date.toISOString().split('T')[0];
+      if (!historyByDate[dateKey]) {
+        historyByDate[dateKey] = {
+          date: dateKey,
+          mrr: 0,
+          arr: 0,
+          activeCustomers: 0,
+          activeSubscriptions: 0,
+          grossRevenue: 0,
+          netRevenue: 0,
+          newMrr: 0,
+          expansionMrr: 0,
+          contractionMrr: 0,
+          churnedMrr: 0,
+          reactivationMrr: 0,
+        };
+      }
+      historyByDate[dateKey].mrr += snapshot.mrr || 0;
+      historyByDate[dateKey].arr += snapshot.arr || 0;
+      historyByDate[dateKey].activeCustomers += snapshot.activeCustomers || 0;
+      historyByDate[dateKey].activeSubscriptions += snapshot.activeSubscriptions || 0;
+      historyByDate[dateKey].grossRevenue += snapshot.grossRevenue || 0;
+      historyByDate[dateKey].netRevenue += snapshot.netRevenue || 0;
+      historyByDate[dateKey].newMrr += snapshot.newMrr || 0;
+      historyByDate[dateKey].expansionMrr += snapshot.expansionMrr || 0;
+      historyByDate[dateKey].contractionMrr += snapshot.contractionMrr || 0;
+      historyByDate[dateKey].churnedMrr += snapshot.churnedMrr || 0;
+      historyByDate[dateKey].reactivationMrr += snapshot.reactivationMrr || 0;
+    }
+
+    const history = Object.values(historyByDate).sort((a, b) => a.date.localeCompare(b.date));
+
+    res.json({ summary, movement, history });
+  } catch (error) {
+    console.error("[API] Error fetching project metrics:", error);
+    res.status(500).json({ error: "Failed to fetch project metrics" });
+  }
+});
+
+/**
+ * GET /api/metrics/:projectId (LEGACY - keep for backwards compatibility)
  *
  * Returns daily metrics for a project (aggregated across all integrations)
  * Query params:
@@ -704,29 +1243,104 @@ router.get("/:projectId/revenue-by-plan", async (req, res) => {
  * Returns metrics for a specific integration
  * Useful for showing per-provider breakdown
  */
-router.get("/integration/:integrationId", async (req, res) => {
+router.get("/integration/:integrationId", authMiddleware, async (req, res) => {
   const { integrationId } = req.params;
-  const { startDate, endDate } = req.query;
+  const { period = '30d' } = req.query;
 
   try {
-    const end = endDate ? new Date(endDate) : new Date();
-    end.setUTCHours(23, 59, 59, 999);
+    // Verify user owns this integration
+    const integration = await prisma.integration.findFirst({
+      where: { id: integrationId },
+      include: {
+        project: { select: { userId: true } },
+      },
+    });
 
-    const start = startDate ? new Date(startDate) : subDays(end, 30);
+    if (!integration || integration.project.userId !== req.user.id) {
+      return res.status(404).json({ error: 'Integration not found' });
+    }
+
+    // Get days from period
+    const days = period === '7d' ? 7 : period === '90d' ? 90 : 30;
+    
+    const end = new Date();
+    end.setUTCHours(23, 59, 59, 999);
+    const start = subDays(end, days);
     start.setUTCHours(0, 0, 0, 0);
 
-    const snapshots = await prisma.dailySnapshot.findMany({
+    // Get latest snapshot for summary
+    const latestSnapshot = await prisma.dailySnapshot.findFirst({
+      where: { integrationId },
+      orderBy: { date: 'desc' },
+    });
+
+    const summary = latestSnapshot ? {
+      mrr: latestSnapshot.mrr || 0,
+      arr: latestSnapshot.arr || 0,
+      activeCustomers: latestSnapshot.activeCustomers || 0,
+      activeSubscriptions: latestSnapshot.activeSubscriptions || 0,
+      churnRate: latestSnapshot.churnRate || 0,
+      mrrChurnRate: latestSnapshot.mrrChurnRate || 0,
+      arpu: latestSnapshot.activeCustomers > 0 ? Math.round(latestSnapshot.mrr / latestSnapshot.activeCustomers) : 0,
+      netRevenue: latestSnapshot.netRevenue || 0,
+      grossRevenue: latestSnapshot.grossRevenue || 0,
+      fees: latestSnapshot.fees || 0,
+      refunds: latestSnapshot.refunds || 0,
+    } : {
+      mrr: 0, arr: 0, activeCustomers: 0, activeSubscriptions: 0,
+      churnRate: 0, mrrChurnRate: 0, arpu: 0, netRevenue: 0,
+      grossRevenue: 0, fees: 0, refunds: 0,
+    };
+
+    // Get MRR movement for the month
+    const monthStart = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth(), 1));
+    const movementSnapshots = await prisma.dailySnapshot.findMany({
       where: {
         integrationId,
-        date: {
-          gte: start,
-          lte: end,
-        },
+        date: { gte: monthStart },
+      },
+    });
+
+    const movement = {
+      newMrr: 0, expansionMrr: 0, contractionMrr: 0,
+      churnedMrr: 0, reactivationMrr: 0, netMrr: 0,
+    };
+
+    for (const snapshot of movementSnapshots) {
+      movement.newMrr += snapshot.newMrr || 0;
+      movement.expansionMrr += snapshot.expansionMrr || 0;
+      movement.contractionMrr += snapshot.contractionMrr || 0;
+      movement.churnedMrr += snapshot.churnedMrr || 0;
+      movement.reactivationMrr += snapshot.reactivationMrr || 0;
+    }
+    movement.netMrr = movement.newMrr + movement.expansionMrr + movement.reactivationMrr 
+                     - movement.contractionMrr - movement.churnedMrr;
+
+    // Get history
+    const historySnapshots = await prisma.dailySnapshot.findMany({
+      where: {
+        integrationId,
+        date: { gte: start, lte: end },
       },
       orderBy: { date: "asc" },
     });
 
-    res.json(snapshots);
+    const history = historySnapshots.map(s => ({
+      date: s.date.toISOString().split('T')[0],
+      mrr: s.mrr || 0,
+      arr: s.arr || 0,
+      activeCustomers: s.activeCustomers || 0,
+      activeSubscriptions: s.activeSubscriptions || 0,
+      grossRevenue: s.grossRevenue || 0,
+      netRevenue: s.netRevenue || 0,
+      newMrr: s.newMrr || 0,
+      expansionMrr: s.expansionMrr || 0,
+      contractionMrr: s.contractionMrr || 0,
+      churnedMrr: s.churnedMrr || 0,
+      reactivationMrr: s.reactivationMrr || 0,
+    }));
+
+    res.json({ summary, movement, history });
   } catch (error) {
     console.error("[API] Error fetching integration metrics:", error);
     res.status(500).json({ error: "Failed to fetch integration metrics" });

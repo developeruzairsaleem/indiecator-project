@@ -288,7 +288,10 @@ export default function LandingPage() {
               </Button>
             )}
             
-            <Link href="/connect">
+            <Link href="/login" className="text-sm font-medium text-muted-foreground hover:text-foreground hidden sm:block mr-2">
+              Sign In
+            </Link>
+            <Link href="/signup">
               <Button size="sm" className="h-8 px-4 rounded-full text-xs font-medium glow-primary">
                 Get Started
               </Button>
@@ -337,7 +340,7 @@ export default function LandingPage() {
             </p>
 
             <div className="flex flex-col sm:flex-row items-center justify-start gap-4 fade-init animate-slide-up delay-3">
-              <Link href="/connect">
+              <Link href="/signup">
                 <Button size="lg" className="h-12 px-8 glow-primary text-base font-medium rounded-full">
                   <Code2 className="mr-2 h-4 w-4" />
                   Start for Free
@@ -1021,7 +1024,7 @@ export default function LandingPage() {
                     ))}
                  </ul>
                  
-                 <Link href="/connect" className="w-full">
+                 <Link href="/signup" className="w-full">
                    <Button size="lg" className="w-full h-12 font-bold text-base shadow-lg shadow-primary/20 hover:shadow-primary/40 transition-shadow">
                      Start 14-day trial
                    </Button>
@@ -1187,7 +1190,7 @@ export default function LandingPage() {
             </p>
             
             <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
-              <Link href="/connect">
+              <Link href="/signup">
                 <Button
                   size="lg"
                   className="h-14 px-8 text-lg font-bold rounded-full glow-primary"
