@@ -11,9 +11,10 @@ interface UseBackfillStatusReturn {
   refresh: () => Promise<void>
   startPolling: () => void
   stopPolling: () => void
+  isPolling: boolean
 }
 
-const POLL_INTERVAL = 5000 // 2 seconds
+const POLL_INTERVAL = 3000 // 3 seconds for responsive UI
 
 export function useBackfillStatus(integrationId: string | null): UseBackfillStatusReturn {
   const [status, setStatus] = useState<BackfillStatus | null>(null)
@@ -22,6 +23,7 @@ export function useBackfillStatus(integrationId: string | null): UseBackfillStat
   const [isPolling, setIsPolling] = useState(false)
   
   const intervalRef = useRef<NodeJS.Timeout | null>(null)
+  const hasAutoStartedPolling = useRef(false)
   const supabase = createClient()
 
   const fetchStatus = useCallback(async () => {
@@ -43,6 +45,12 @@ export function useBackfillStatus(integrationId: string | null): UseBackfillStat
 
       const data = await getIntegrationStatus(session.access_token, integrationId)
       setStatus(data)
+
+      // Auto-start polling if status is pending or running (on initial fetch)
+      if (!hasAutoStartedPolling.current && (data.status === 'pending' || data.status === 'running')) {
+        hasAutoStartedPolling.current = true
+        setIsPolling(true)
+      }
 
       // Auto-stop polling if completed or failed
       if (data.status === 'completed' || data.status === 'failed') {
@@ -84,6 +92,7 @@ export function useBackfillStatus(integrationId: string | null): UseBackfillStat
   // Initial fetch
   useEffect(() => {
     if (integrationId) {
+      hasAutoStartedPolling.current = false // Reset on integrationId change
       fetchStatus()
     }
   }, [integrationId, fetchStatus])
@@ -104,5 +113,6 @@ export function useBackfillStatus(integrationId: string | null): UseBackfillStat
     refresh: fetchStatus,
     startPolling,
     stopPolling,
+    isPolling,
   }
 }

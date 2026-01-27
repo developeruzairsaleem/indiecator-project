@@ -277,6 +277,7 @@ router.delete("/:integrationId", async (req, res) => {
  * GET /api/integrations/:integrationId/status
  *
  * Get sync status and stats for an integration
+ * Returns format expected by frontend BackfillStatus interface
  */
 router.get("/:integrationId/status", async (req, res) => {
   const { integrationId } = req.params;
@@ -297,29 +298,111 @@ router.get("/:integrationId/status", async (req, res) => {
       return res.status(404).json({ error: "Integration not found" });
     }
 
-    // Get recent sync jobs
-    const recentSyncs = await prisma.syncJob.findMany({
-      where: { integrationId },
+    // Check for active backfill jobs (running status)
+    const activeJob = await prisma.syncJob.findFirst({
+      where: {
+        integrationId,
+        type: "backfill",
+        status: "running",
+      },
       orderBy: { startedAt: "desc" },
-      take: 5,
     });
 
-    // Get data counts
-    const [customerCount, subscriptionCount, chargeCount] = await Promise.all([
+    // Get most recent completed/failed job for error info
+    const lastJob = await prisma.syncJob.findFirst({
+      where: { integrationId },
+      orderBy: { startedAt: "desc" },
+    });
+
+    // Get data counts for stats and progress estimation
+    const [productCount, priceCount, customerCount, subscriptionCount, invoiceCount, chargeCount] = await Promise.all([
+      prisma.product.count({ where: { integrationId } }),
+      prisma.price.count({ where: { integrationId } }),
       prisma.customer.count({ where: { integrationId } }),
       prisma.subscription.count({ where: { integrationId } }),
+      prisma.invoice.count({ where: { integrationId } }),
       prisma.charge.count({ where: { integrationId } }),
     ]);
 
-    res.json({
-      ...integration,
-      recentSyncs,
+    // Map lastSyncStatus to frontend expected status
+    // Backend uses: "pending", "in_progress", "success", "failed"
+    // Frontend expects: "pending", "running", "completed", "failed"
+    let status = "pending";
+    if (activeJob) {
+      status = "running";
+    } else if (integration.lastSyncStatus === "success") {
+      status = "completed";
+    } else if (integration.lastSyncStatus === "failed") {
+      status = "failed";
+    } else if (integration.lastSyncStatus === "in_progress") {
+      status = "running";
+    } else if (integration.lastSyncStatus === "pending") {
+      status = "pending";
+    }
+
+    // Build progress info when running
+    let progress = undefined;
+    if (status === "running") {
+      // Estimate progress based on what data has been synced
+      // Backfill steps: products, prices, customers, subscriptions, invoices, movements, churn, charges
+      const totalSteps = 8;
+      let currentStep = 0;
+      let stepName = "Starting...";
+
+      if (productCount > 0) {
+        currentStep = 1;
+        stepName = "Syncing prices...";
+      }
+      if (priceCount > 0) {
+        currentStep = 2;
+        stepName = "Syncing customers...";
+      }
+      if (customerCount > 0) {
+        currentStep = 3;
+        stepName = "Syncing subscriptions...";
+      }
+      if (subscriptionCount > 0) {
+        currentStep = 4;
+        stepName = "Syncing invoices...";
+      }
+      if (invoiceCount > 0) {
+        currentStep = 5;
+        stepName = "Creating MRR movements...";
+      }
+      // Steps 6-7 (movements, churn) don't have direct counts easily available
+      if (chargeCount > 0) {
+        currentStep = 7;
+        stepName = "Calculating snapshots...";
+      }
+
+      progress = {
+        step: stepName,
+        current: currentStep,
+        total: totalSteps,
+        percentage: Math.round((currentStep / totalSteps) * 100),
+      };
+    }
+
+    // Build response matching BackfillStatus interface
+    const response = {
+      status,
+      progress,
       stats: {
+        products: productCount,
+        prices: priceCount,
         customers: customerCount,
         subscriptions: subscriptionCount,
+        invoices: invoiceCount,
         charges: chargeCount,
       },
-    });
+    };
+
+    // Add error if failed
+    if (status === "failed" && lastJob?.error) {
+      response.error = lastJob.error;
+    }
+
+    res.json(response);
   } catch (error) {
     console.error("[API] Error fetching integration status:", error);
     res.status(500).json({ error: "Failed to fetch integration status" });

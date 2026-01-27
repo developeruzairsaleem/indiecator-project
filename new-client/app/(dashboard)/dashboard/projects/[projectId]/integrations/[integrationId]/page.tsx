@@ -6,9 +6,11 @@ import { useIntegrationMetrics } from '@/lib/hooks/use-metrics'
 import { useBackfillStatus } from '@/lib/hooks/use-backfill-status'
 import { BackfillProgress } from '@/components/dashboard/backfill-progress'
 import { MetricsCard } from '@/components/dashboard/metrics-card'
+import { MrrLineChart, MrrMovementChart, RevenueBarChart } from '@/components/charts'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
-import { Loader2, AlertCircle, Check, RefreshCw } from 'lucide-react'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Loader2, AlertCircle, Check, RefreshCw, TrendingUp, BarChart3, DollarSign } from 'lucide-react'
 
 export default function IntegrationPage({ 
   params 
@@ -137,6 +139,7 @@ export default function IntegrationPage({
       {/* Metrics */}
       {backfillComplete && hasMetrics && (
         <>
+          {/* Key Metrics Cards */}
           <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
             <MetricsCard
               title="MRR"
@@ -160,45 +163,153 @@ export default function IntegrationPage({
             />
           </div>
 
-          {/* MRR Movement */}
-          <div className="border border-border bg-card p-6">
-            <h3 className="font-bold mb-6">MRR Movement This Month</h3>
-            
-            <div className="space-y-4">
-              <div className="flex items-center justify-between">
-                <span className="text-sm">New MRR</span>
-                <span className="font-mono text-sm text-emerald-500">
-                  +{formatCurrency(metrics.movement.newMrr)}
-                </span>
+          {/* MRR Trend Chart */}
+          <Card>
+            <CardHeader>
+              <div className="flex items-center gap-2">
+                <TrendingUp className="h-5 w-5 text-blue-500" />
+                <CardTitle>MRR Trend</CardTitle>
               </div>
-              <div className="flex items-center justify-between">
-                <span className="text-sm">Expansion</span>
-                <span className="font-mono text-sm text-blue-500">
-                  +{formatCurrency(metrics.movement.expansionMrr)}
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-sm">Contraction</span>
-                <span className="font-mono text-sm text-amber-500">
-                  -{formatCurrency(metrics.movement.contractionMrr)}
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-sm">Churn</span>
-                <span className="font-mono text-sm text-destructive">
-                  -{formatCurrency(metrics.movement.churnedMrr)}
-                </span>
-              </div>
-              
-              <div className="border-t border-border pt-4 mt-4">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold">Net Movement</span>
-                  <span className={`font-mono font-bold ${metrics.movement.netMrr >= 0 ? 'text-emerald-500' : 'text-destructive'}`}>
-                    {metrics.movement.netMrr >= 0 ? '+' : ''}{formatCurrency(metrics.movement.netMrr)}
-                  </span>
+              <CardDescription>
+                Monthly Recurring Revenue over the selected period
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              {metrics.history && metrics.history.length > 0 ? (
+                <MrrLineChart data={metrics.history} height={280} />
+              ) : (
+                <div className="h-[280px] flex items-center justify-center text-muted-foreground">
+                  Not enough data to display trend
                 </div>
+              )}
+            </CardContent>
+          </Card>
+
+          {/* MRR Movement Chart + Summary */}
+          <div className="grid gap-6 lg:grid-cols-3">
+            {/* Movement Chart */}
+            <Card className="lg:col-span-2">
+              <CardHeader>
+                <div className="flex items-center gap-2">
+                  <BarChart3 className="h-5 w-5 text-violet-500" />
+                  <CardTitle>MRR Movement</CardTitle>
+                </div>
+                <CardDescription>
+                  Daily breakdown of new, expansion, contraction, and churn
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                {metrics.history && metrics.history.length > 0 ? (
+                  <MrrMovementChart data={metrics.history} height={280} />
+                ) : (
+                  <div className="h-[280px] flex items-center justify-center text-muted-foreground">
+                    Not enough data to display movement
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+
+            {/* Movement Summary */}
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Period Summary</CardTitle>
+                <CardDescription>
+                  Total movement for selected period
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <div className="w-3 h-3 rounded-sm bg-green-500" />
+                      <span className="text-sm">New MRR</span>
+                    </div>
+                    <span className="font-mono text-sm text-green-500">
+                      +{formatCurrency(metrics.movement.newMrr)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <div className="w-3 h-3 rounded-sm bg-blue-500" />
+                      <span className="text-sm">Expansion</span>
+                    </div>
+                    <span className="font-mono text-sm text-blue-500">
+                      +{formatCurrency(metrics.movement.expansionMrr)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <div className="w-3 h-3 rounded-sm bg-violet-500" />
+                      <span className="text-sm">Reactivation</span>
+                    </div>
+                    <span className="font-mono text-sm text-violet-500">
+                      +{formatCurrency(metrics.movement.reactivationMrr || 0)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <div className="w-3 h-3 rounded-sm bg-amber-500" />
+                      <span className="text-sm">Contraction</span>
+                    </div>
+                    <span className="font-mono text-sm text-amber-500">
+                      -{formatCurrency(metrics.movement.contractionMrr)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <div className="w-3 h-3 rounded-sm bg-red-500" />
+                      <span className="text-sm">Churn</span>
+                    </div>
+                    <span className="font-mono text-sm text-red-500">
+                      -{formatCurrency(metrics.movement.churnedMrr)}
+                    </span>
+                  </div>
+                  
+                  <div className="border-t border-border pt-4 mt-4">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold">Net Movement</span>
+                      <span className={`font-mono font-bold ${metrics.movement.netMrr >= 0 ? 'text-green-500' : 'text-red-500'}`}>
+                        {metrics.movement.netMrr >= 0 ? '+' : ''}{formatCurrency(metrics.movement.netMrr)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+
+          {/* Revenue Chart */}
+          <Card>
+            <CardHeader>
+              <div className="flex items-center gap-2">
+                <DollarSign className="h-5 w-5 text-green-500" />
+                <CardTitle>Revenue</CardTitle>
               </div>
-            </div>
+              <CardDescription>
+                Daily gross and net revenue (after payment processor fees)
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              {metrics.history && metrics.history.length > 0 ? (
+                <RevenueBarChart data={metrics.history} height={280} />
+              ) : (
+                <div className="h-[280px] flex items-center justify-center text-muted-foreground">
+                  Not enough data to display revenue
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
+          {/* Data Source Info */}
+          <div className="text-xs text-muted-foreground bg-muted/30 rounded-lg p-4 flex items-center justify-between">
+            <span>
+              Based on {metrics.summary.activeSubscriptions} active subscription{metrics.summary.activeSubscriptions !== 1 ? 's' : ''} from {metrics.summary.activeCustomers} customer{metrics.summary.activeCustomers !== 1 ? 's' : ''}
+            </span>
+            {integration.lastSyncAt && (
+              <span>
+                Last synced: {new Date(integration.lastSyncAt).toLocaleString()}
+              </span>
+            )}
           </div>
         </>
       )}
