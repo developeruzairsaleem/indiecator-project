@@ -45,12 +45,21 @@ const COLORS = {
     netRevenue: '#22c55e',   // green-500
 }
 
+interface ChartDataPoint {
+    date: string
+    grossRevenue: number
+    netRevenue: number
+    fees: number
+    refunds: number
+}
+
 interface CustomTooltipProps {
     active?: boolean
     payload?: Array<{
         value: number
         dataKey: string
         color: string
+        payload: ChartDataPoint
     }>
     label?: string
 }
@@ -60,9 +69,11 @@ function CustomTooltip({ active, payload, label }: CustomTooltipProps) {
         return null
     }
 
-    const grossRevenue = payload.find(p => p.dataKey === 'grossRevenue')?.value || 0
-    const netRevenue = payload.find(p => p.dataKey === 'netRevenue')?.value || 0
-    const fees = grossRevenue - netRevenue
+    const data = payload[0].payload
+    const grossRevenue = data.grossRevenue ?? 0
+    const netRevenue = data.netRevenue ?? 0
+    const fees = data.fees ?? 0
+    const refunds = data.refunds ?? 0
 
     return (
         <div className="bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg shadow-lg p-3 min-w-[180px]">
@@ -94,11 +105,17 @@ function CustomTooltip({ active, payload, label }: CustomTooltipProps) {
                         {formatCurrency(netRevenue)}
                     </span>
                 </div>
-                <div className="border-t border-zinc-200 dark:border-zinc-700 mt-2 pt-2">
+                <div className="border-t border-zinc-200 dark:border-zinc-700 mt-2 pt-2 space-y-1">
                     <div className="flex items-center justify-between">
                         <span className="text-xs text-zinc-500 dark:text-zinc-500">Fees</span>
                         <span className="text-xs text-red-500 dark:text-red-400">
                             -{formatCurrency(fees)}
+                        </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                        <span className="text-xs text-zinc-500 dark:text-zinc-500">Refunds</span>
+                        <span className="text-xs text-amber-500 dark:text-amber-400">
+                            -{formatCurrency(refunds)}
                         </span>
                     </div>
                 </div>
@@ -116,8 +133,10 @@ export function CashflowLineChart({ data, height = 300 }: CashflowLineChartProps
             .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
             .map(snapshot => ({
                 date: snapshot.date,
-                grossRevenue: snapshot.grossRevenue || 0,
-                netRevenue: snapshot.netRevenue || 0,
+                grossRevenue: snapshot.grossRevenue ?? 0,
+                netRevenue: snapshot.netRevenue ?? 0,
+                fees: snapshot.fees ?? 0,
+                refunds: snapshot.refunds ?? 0,
             }))
     }, [data])
 

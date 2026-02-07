@@ -51,54 +51,27 @@ export default function CashflowPage() {
         period,
     })
 
-    // Get starting net revenue from the first snapshot in history
-    const startingNetRevenue = useMemo(() => {
-        if (!metrics?.history || metrics.history.length === 0) return 0
-        const sorted = [...metrics.history].sort(
-            (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()
-        )
-        return sorted[0].netRevenue || 0
-    }, [metrics?.history])
-
     // Get cumulative totals for the period
     const periodTotals = useMemo(() => {
         if (!metrics?.history || metrics.history.length === 0) {
             return {
-                grossRevenue: metrics?.summary?.grossRevenue || 0,
-                netRevenue: metrics?.summary?.netRevenue || 0,
-                fees: metrics?.summary?.fees || 0,
-                refunds: metrics?.summary?.refunds || 0,
+                grossRevenue: metrics?.summary?.grossRevenue ?? 0,
+                netRevenue: metrics?.summary?.netRevenue ?? 0,
+                fees: metrics?.summary?.fees ?? 0,
+                refunds: metrics?.summary?.refunds ?? 0,
             }
         }
 
-        // Sum up all values in the period
         return metrics.history.reduce(
             (acc, snapshot) => ({
-                grossRevenue: acc.grossRevenue + (snapshot.grossRevenue || 0),
-                netRevenue: acc.netRevenue + (snapshot.netRevenue || 0),
-                fees: acc.fees + (snapshot.fees || 0),
-                refunds: acc.refunds + (snapshot.refunds || 0),
+                grossRevenue: acc.grossRevenue + (snapshot.grossRevenue ?? 0),
+                netRevenue: acc.netRevenue + (snapshot.netRevenue ?? 0),
+                fees: acc.fees + (snapshot.fees ?? 0),
+                refunds: acc.refunds + (snapshot.refunds ?? 0),
             }),
             { grossRevenue: 0, netRevenue: 0, fees: 0, refunds: 0 }
         )
     }, [metrics?.history, metrics?.summary])
-
-
-    // Use calculated period totals, falling back to summary values
-    const displayTotals = useMemo(() => ({
-        grossRevenue: periodTotals.grossRevenue || metrics?.summary?.grossRevenue || 0,
-        netRevenue: periodTotals.netRevenue || metrics?.summary?.netRevenue || 0,
-        fees: periodTotals.fees || metrics?.summary?.fees || 0,
-        refunds: periodTotals.refunds || metrics?.summary?.refunds || 0,
-    }), [periodTotals, metrics?.summary])
-
-
-    // Calculate percentage change based on starting vs ending net revenue
-    const endingNetRevenue = displayTotals.netRevenue
-    const percentageChange = useMemo(() => {
-        if (startingNetRevenue === 0) return endingNetRevenue > 0 ? 100 : 0
-        return ((endingNetRevenue - startingNetRevenue) / startingNetRevenue) * 100
-    }, [startingNetRevenue, endingNetRevenue])
 
     if (isLoading) {
         return (
@@ -135,9 +108,8 @@ export default function CashflowPage() {
                         <div className="lg:col-span-2 p-6 bg-card border border-border rounded-lg">
                             <MetricHero
                                 title="Net Revenue"
-                                value={formatLargeCurrency(displayTotals.netRevenue)}
-                                change={percentageChange}
-                                changeLabel={`in ${getPeriodLabel(period)}`}
+                                value={formatLargeCurrency(periodTotals.netRevenue)}
+                                subtitle={`Total ${getPeriodLabel(period)}`}
                                 info="Net Revenue is your take-home money after payment processor fees and refunds are deducted."
                             />
 
@@ -145,11 +117,11 @@ export default function CashflowPage() {
                             <div className="mt-6 pt-6 border-t border-border grid grid-cols-2 gap-4">
                                 <div>
                                     <p className="text-xs text-muted-foreground uppercase tracking-wider">Gross Revenue</p>
-                                    <p className="text-xl font-bold">{formatLargeCurrency(displayTotals.grossRevenue)}</p>
+                                    <p className="text-xl font-bold">{formatLargeCurrency(periodTotals.grossRevenue)}</p>
                                 </div>
                                 <div>
                                     <p className="text-xs text-muted-foreground uppercase tracking-wider">Total Fees</p>
-                                    <p className="text-xl font-bold text-destructive">-{formatLargeCurrency(displayTotals.fees)}</p>
+                                    <p className="text-xl font-bold text-destructive">-{formatLargeCurrency(periodTotals.fees)}</p>
                                 </div>
                             </div>
                         </div>
@@ -160,10 +132,10 @@ export default function CashflowPage() {
                                 Revenue Breakdown
                             </h3>
                             <CashflowSummary
-                                grossRevenue={displayTotals.grossRevenue}
-                                fees={displayTotals.fees}
-                                refunds={displayTotals.refunds}
-                                netRevenue={displayTotals.netRevenue}
+                                grossRevenue={periodTotals.grossRevenue}
+                                fees={periodTotals.fees}
+                                refunds={periodTotals.refunds}
+                                netRevenue={periodTotals.netRevenue}
                             />
                         </div>
                     </div>
@@ -178,10 +150,10 @@ export default function CashflowPage() {
                     <div>
                         <h3 className="font-bold mb-3">Cashflow Breakdown <span className="text-sm font-normal text-muted-foreground">({getPeriodLabel(period)})</span></h3>
                         <CashflowFormulaBar
-                            grossRevenue={displayTotals.grossRevenue}
-                            fees={displayTotals.fees}
-                            refunds={displayTotals.refunds}
-                            netRevenue={displayTotals.netRevenue}
+                            grossRevenue={periodTotals.grossRevenue}
+                            fees={periodTotals.fees}
+                            refunds={periodTotals.refunds}
+                            netRevenue={periodTotals.netRevenue}
                         />
                     </div>
 
