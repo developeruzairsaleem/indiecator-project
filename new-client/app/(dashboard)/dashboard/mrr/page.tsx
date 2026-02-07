@@ -21,9 +21,6 @@ function formatCurrency(amount: number): string {
 
 function formatLargeCurrency(amount: number): string {
   const absAmount = Math.abs(amount)
-  // #region agent log
-  fetch('http://127.0.0.1:7242/ingest/fd8cb10e-1dfa-4c2e-9cd4-fc085b619f72',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'mrr/page.tsx:formatLargeCurrency',message:'Currency formatting',data:{rawAmount:amount,rawAmountDollars:amount/100,absAmount,willUseKFormat:absAmount>=100000&&absAmount<100000000},timestamp:Date.now(),sessionId:'debug-session',hypothesisId:'H1'})}).catch(()=>{});
-  // #endregion
   if (absAmount >= 100000000) {
     return `$${(amount / 100000000).toFixed(2)}M`
   }
@@ -62,9 +59,6 @@ export default function MrrPage() {
     const sorted = [...metrics.history].sort(
       (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()
     )
-    // #region agent log
-    fetch('http://127.0.0.1:7242/ingest/fd8cb10e-1dfa-4c2e-9cd4-fc085b619f72',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'mrr/page.tsx:startingMrr',message:'Starting MRR calculation',data:{historyLength:metrics.history.length,firstDate:sorted[0]?.date,firstMrr:sorted[0]?.mrr,lastDate:sorted[sorted.length-1]?.date,lastMrr:sorted[sorted.length-1]?.mrr},timestamp:Date.now(),sessionId:'debug-session',hypothesisId:'H4'})}).catch(()=>{});
-    // #endregion
     return sorted[0].mrr
   }, [metrics?.history])
 
@@ -74,9 +68,6 @@ export default function MrrPage() {
     const sorted = [...metrics.history].sort(
       (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()
     )
-    // #region agent log
-    fetch('http://127.0.0.1:7242/ingest/fd8cb10e-1dfa-4c2e-9cd4-fc085b619f72',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'mrr/page.tsx:endingMrr',message:'Ending MRR calculation',data:{summaryMrr:metrics?.summary?.mrr,historyLastMrr:sorted[sorted.length-1]?.mrr,usingHistory:true},timestamp:Date.now(),sessionId:'debug-session',hypothesisId:'H4'})}).catch(()=>{});
-    // #endregion
     return sorted[sorted.length - 1].mrr
   }, [metrics?.history, metrics?.summary?.mrr])
 
@@ -85,14 +76,6 @@ export default function MrrPage() {
     if (startingMrr === 0) return endingMrr > 0 ? 100 : 0
     return ((endingMrr - startingMrr) / startingMrr) * 100
   }, [startingMrr, endingMrr])
-
-  // #region agent log
-  useMemo(() => {
-    if (!metrics?.movement) return;
-    const netCalc = (metrics.movement.newMrr || 0) + (metrics.movement.expansionMrr || 0) + (metrics.movement.reactivationMrr || 0) - (metrics.movement.contractionMrr || 0) - (metrics.movement.churnedMrr || 0);
-    fetch('http://127.0.0.1:7242/ingest/fd8cb10e-1dfa-4c2e-9cd4-fc085b619f72',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'mrr/page.tsx:movements',message:'Movement values and discrepancy check',data:{newMrr:metrics.movement.newMrr,expansionMrr:metrics.movement.expansionMrr,reactivationMrr:metrics.movement.reactivationMrr,contractionMrr:metrics.movement.contractionMrr,churnedMrr:metrics.movement.churnedMrr,calculatedNet:netCalc,startingMrr,endingMrr,expectedEndingFromMovements:startingMrr+netCalc,discrepancy:endingMrr-(startingMrr+netCalc),period},timestamp:Date.now(),sessionId:'debug-session',hypothesisId:'H1,H2,H5'})}).catch(()=>{});
-  }, [metrics?.movement, startingMrr, endingMrr, period]);
-  // #endregion
 
   if (isLoading) {
     return (

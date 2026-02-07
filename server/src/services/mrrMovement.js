@@ -331,12 +331,6 @@ async function aggregateMovements(integrationId, startDate, endDate) {
     },
   });
 
-  // #region agent log
-  const fs = require('fs');
-  const logEntry = JSON.stringify({location:'mrrMovement.js:aggregateMovements',message:'Raw movement aggregation',data:{startDate:startDate.toISOString(),endDate:endDate.toISOString(),rawMovements:movements.map(m=>({type:m.type,count:m._count.id,sumAmount:m._sum.amount}))},timestamp:Date.now(),sessionId:'debug-session',hypothesisId:'H2,H3'}) + '\n';
-  fs.appendFileSync('/Users/macbookpro/Desktop/indiecator_project/.cursor/debug.log', logEntry);
-  // #endregion
-
   const getMovement = (type) => movements.find((m) => m.type === type);
 
   return {

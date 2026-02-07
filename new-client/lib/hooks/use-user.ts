@@ -25,18 +25,11 @@ export function useUser(): UseUserReturn {
   const supabase = createClient()
 
   const fetchUser = useCallback(async () => {
-    // #region agent log
-    fetch('http://127.0.0.1:7242/ingest/fd8cb10e-1dfa-4c2e-9cd4-fc085b619f72',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'use-user.ts:fetchUser:start',message:'fetchUser called',data:{},timestamp:Date.now(),sessionId:'debug-session',hypothesisId:'S'})}).catch(()=>{});
-    // #endregion
     try {
       setIsLoading(true)
       setError(null)
 
       const { data: { user: sbUser }, error: sbError } = await supabase.auth.getUser()
-      
-      // #region agent log
-      fetch('http://127.0.0.1:7242/ingest/fd8cb10e-1dfa-4c2e-9cd4-fc085b619f72',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'use-user.ts:fetchUser:getUser',message:'getUser result',data:{hasUser:!!sbUser,userId:sbUser?.id,error:sbError?.message},timestamp:Date.now(),sessionId:'debug-session',hypothesisId:'S'})}).catch(()=>{});
-      // #endregion
 
       if (sbError || !sbUser) {
         setUser(null)
@@ -48,10 +41,6 @@ export function useUser(): UseUserReturn {
 
       // Get session for access token
       const { data: { session } } = await supabase.auth.getSession()
-
-      // #region agent log
-      fetch('http://127.0.0.1:7242/ingest/fd8cb10e-1dfa-4c2e-9cd4-fc085b619f72',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'use-user.ts:fetchUser:getSession',message:'getSession result',data:{hasSession:!!session,userId:session?.user?.id},timestamp:Date.now(),sessionId:'debug-session',hypothesisId:'S'})}).catch(()=>{});
-      // #endregion
 
       if (session) {
         // Sync user with our backend

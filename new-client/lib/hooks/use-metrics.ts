@@ -451,7 +451,6 @@ export function useCashflowBreakdown({
   const supabase = createClient()
 
   const fetchData = useCallback(async () => {
-    console.log('[useCashflowBreakdown] fetchData called with:', { scope, projectId, integrationId })
     try {
       setIsLoading(true)
       setError(null)
@@ -459,7 +458,6 @@ export function useCashflowBreakdown({
       const { data: { session } } = await supabase.auth.getSession()
 
       if (!session?.access_token) {
-        console.log('[useCashflowBreakdown] No session token, returning null')
         setData(null)
         return
       }
@@ -476,33 +474,28 @@ export function useCashflowBreakdown({
 
       switch (scope) {
         case 'integration':
-          console.log('[useCashflowBreakdown] Using INTEGRATION endpoint with id:', integrationId)
           if (integrationId) {
             breakdownData = await getIntegrationCashflowBreakdown(session.access_token, integrationId)
           }
           break
         case 'plan':
-          console.log('[useCashflowBreakdown] Using PLAN endpoint with id:', planId)
           if (planId) {
             breakdownData = await getPlanCashflowBreakdown(session.access_token, planId)
           }
           break
         case 'project':
-          console.log('[useCashflowBreakdown] Using PROJECT endpoint with id:', projectId)
           if (projectId) {
             breakdownData = await getProjectCashflowBreakdown(session.access_token, projectId)
           }
           break
         case 'portfolio':
         default:
-          console.log('[useCashflowBreakdown] Using PORTFOLIO endpoint')
           breakdownData = await getPortfolioCashflowBreakdown(session.access_token)
           break
       }
 
       setData(breakdownData)
     } catch (err) {
-      console.error('[useCashflowBreakdown] Error fetching data:', err, { scope, projectId, integrationId })
       setError(err instanceof Error ? err : new Error('Failed to fetch cashflow breakdown'))
     } finally {
       setIsLoading(false)

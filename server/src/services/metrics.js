@@ -183,12 +183,6 @@ async function calculateDailySnapshot(integrationId, date) {
   // Get MRR movements from the MrrMovement table
   const movements = await aggregateMovements(integrationId, dayStart, dayEnd);
 
-  // #region agent log
-  const fs = require('fs');
-  const logEntry = JSON.stringify({location:'metrics.js:calculateDailySnapshot',message:'Daily snapshot movements aggregation',data:{date:dayStart.toISOString().split('T')[0],mrrFromMovements:mrr,newMrr:movements.newMrr,expansionMrr:movements.expansionMrr,contractionMrr:movements.contractionMrr,churnedMrr:movements.churnedMrr,reactivationMrr:movements.reactivationMrr,activeSubCount:activeSubscriptionCount},timestamp:Date.now(),sessionId:'debug-session',hypothesisId:'H2,H3'}) + '\n';
-  fs.appendFileSync('/Users/macbookpro/Desktop/indiecator_project/.cursor/debug.log', logEntry);
-  // #endregion
-
   // Gross MRR movements
   const newMrr = movements.newMrr;
   const expansionMrr = movements.expansionMrr;
