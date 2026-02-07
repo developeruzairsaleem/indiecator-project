@@ -172,18 +172,31 @@ async function createMrrMovement(params) {
   }
 
   // Idempotency check: prevent duplicate movements
-  // Check if a movement of the same type already exists for this subscription
-  // within a 1-minute window of the target date
-  const existingMovement = await prisma.mrrMovement.findFirst({
-    where: {
-      subscriptionId,
-      type,
-      date: {
-        gte: new Date(date.getTime() - 60000), // Within 1 minute before
-        lte: new Date(date.getTime() + 60000), // Within 1 minute after
+  // For NEW movements: a subscription should only ever have ONE NEW movement
+  // For other types: check within a 1-minute window to allow legitimate multiple changes
+  let existingMovement;
+  
+  if (type === "NEW") {
+    // Strict check: only one NEW movement per subscription ever
+    existingMovement = await prisma.mrrMovement.findFirst({
+      where: {
+        subscriptionId,
+        type: "NEW",
       },
-    },
-  });
+    });
+  } else {
+    // Time-window check for other movement types
+    existingMovement = await prisma.mrrMovement.findFirst({
+      where: {
+        subscriptionId,
+        type,
+        date: {
+          gte: new Date(date.getTime() - 60000), // Within 1 minute before
+          lte: new Date(date.getTime() + 60000), // Within 1 minute after
+        },
+      },
+    });
+  }
 
   if (existingMovement) {
     console.log(
@@ -317,6 +330,12 @@ async function aggregateMovements(integrationId, startDate, endDate) {
       id: true,
     },
   });
+
+  // #region agent log
+  const fs = require('fs');
+  const logEntry = JSON.stringify({location:'mrrMovement.js:aggregateMovements',message:'Raw movement aggregation',data:{startDate:startDate.toISOString(),endDate:endDate.toISOString(),rawMovements:movements.map(m=>({type:m.type,count:m._count.id,sumAmount:m._sum.amount}))},timestamp:Date.now(),sessionId:'debug-session',hypothesisId:'H2,H3'}) + '\n';
+  fs.appendFileSync('/Users/macbookpro/Desktop/indiecator_project/.cursor/debug.log', logEntry);
+  // #endregion
 
   const getMovement = (type) => movements.find((m) => m.type === type);
 

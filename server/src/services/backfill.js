@@ -129,6 +129,7 @@ async function startBackfill(integrationId) {
       invoices: 0,
       invoiceMovements: 0,
       churnMovements: 0,
+      missingNewMovements: 0,
       charges: 0,
     };
 
@@ -173,15 +174,20 @@ async function startBackfill(integrationId) {
 
     // 7. Create CHURN movements for subscriptions that ended
     // Must run AFTER createMovementsFromInvoices to avoid duplicates
-    console.log("[Backfill] Step 7/8: Creating CHURN movements...");
+    console.log("[Backfill] Step 7/9: Creating CHURN movements...");
     stats.churnMovements = await createChurnMovements(integrationId);
+
+    // 8. Create NEW movements for active subs that have MRR but no movements
+    // This catches subscriptions that never had a paid invoice (e.g., past_due)
+    console.log("[Backfill] Step 8/9: Creating missing NEW movements...");
+    stats.missingNewMovements = await createMissingNewMovements(integrationId);
 
     // ============================================================
     // PHASE 4: Revenue & Snapshots
     // ============================================================
 
-    // 8. Sync Charges (actual revenue)
-    console.log("[Backfill] Step 8/8: Syncing charges...");
+    // 9. Sync Charges (actual revenue)
+    console.log("[Backfill] Step 9/9: Syncing charges...");
     stats.charges = await syncCharges(integrationId, accessToken);
 
     // Calculate Historical Daily Snapshots from MrrMovements
@@ -213,7 +219,8 @@ async function startBackfill(integrationId) {
       `[Backfill] Stats: ${stats.products} products, ${stats.prices} prices, ` +
         `${stats.customers} customers, ${stats.subscriptions} subscriptions, ` +
         `${stats.invoices} invoices, ${stats.invoiceMovements} invoice movements, ` +
-        `${stats.churnMovements} churn movements, ${stats.charges} charges`
+        `${stats.churnMovements} churn movements, ${stats.missingNewMovements} missing NEW movements, ` +
+        `${stats.charges} charges`
     );
 
     return stats;
@@ -1370,6 +1377,67 @@ async function createChurnMovements(integrationId) {
   return totalChurns;
 }
 
+/**
+ * Create NEW movements for active subscriptions that have MRR but no movements
+ *
+ * This catches edge cases where:
+ * 1. Subscription was created but never had a PAID invoice (e.g., past_due status)
+ * 2. Subscription was synced with MRR but invoice sync failed
+ * 3. Test data or migrated data without proper invoice history
+ *
+ * Must run AFTER createMovementsFromInvoices() and createChurnMovements()
+ *
+ * @param {string} integrationId - Integration ID
+ * @returns {Promise<number>} Number of NEW movements created
+ */
+async function createMissingNewMovements(integrationId) {
+  let totalCreated = 0;
+
+  // Find active subscriptions with MRR > 0 that have NO movements at all
+  const subsWithoutMovements = await prisma.$queryRaw`
+    SELECT s.id, s."platformId", s.status, s.mrr, s."customerId", s."priceId", 
+           s."startedAt", s."createdAt"
+    FROM "Subscription" s
+    LEFT JOIN "MrrMovement" m ON m."subscriptionId" = s.id
+    WHERE s."integrationId" = ${integrationId}
+      AND s.mrr > 0
+      AND s.status IN ('active', 'trialing', 'past_due')
+      AND m.id IS NULL
+  `;
+
+  console.log(
+    `[Backfill] Found ${subsWithoutMovements.length} active subscriptions without movements`
+  );
+
+  for (const sub of subsWithoutMovements) {
+    // Use subscription start date or creation date for the movement
+    const movementDate = sub.startedAt || sub.createdAt || new Date();
+
+    await createMrrMovement({
+      subscriptionId: sub.id,
+      integrationId,
+      previousMrr: 0,
+      newMrr: Number(sub.mrr),
+      customerId: sub.customerId,
+      previousPriceId: null, // NEW: no previous price
+      newPriceId: sub.priceId,
+      date: movementDate,
+    });
+
+    console.log(
+      `[Backfill] Created missing NEW movement for ${sub.platformId}: $${(
+        Number(sub.mrr) / 100
+      ).toFixed(2)}`
+    );
+    totalCreated++;
+  }
+
+  console.log(
+    `[Backfill] Created ${totalCreated} missing NEW movements for active subscriptions`
+  );
+  return totalCreated;
+}
+
 module.exports = {
   startBackfill,
   calculateMrr,
@@ -1378,5 +1446,6 @@ module.exports = {
   syncInvoices,
   createMovementsFromInvoices,
   createChurnMovements,
+  createMissingNewMovements,
   inferMovementsFromInvoices, // Deprecated, use createMovementsFromInvoices
 };

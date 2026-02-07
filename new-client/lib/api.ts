@@ -18,14 +18,14 @@ function decodeJwtPayload(token: string): { sub?: string } | null {
 
 async function fetchAPI<T>(endpoint: string, options: FetchOptions = {}): Promise<T> {
   const { token, ...fetchOptions } = options
-  
+
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   }
-  
+
   if (token) {
     headers['Authorization'] = `Bearer ${token}`
-    
+
     // Extract supabaseId from JWT and add as header for backend auth
     const payload = decodeJwtPayload(token)
     if (payload?.sub) {
@@ -213,6 +213,8 @@ export interface DailySnapshot {
   activeSubscriptions: number
   grossRevenue: number
   netRevenue: number
+  fees: number
+  refunds: number
   newMrr: number
   expansionMrr: number
   contractionMrr: number
@@ -327,4 +329,76 @@ export async function createBillingPortalSession(token: string): Promise<{ url: 
     method: 'POST',
     token,
   })
+}
+
+// ============================================================================
+// Plans API
+// ============================================================================
+
+export interface Plan {
+  id: string
+  name: string
+  productName: string | null
+  amount: number
+  currency: string
+  interval: string
+  mrr: number
+  subscriptionCount: number
+}
+
+export async function getIntegrationPlans(token: string, integrationId: string): Promise<{ plans: Plan[] }> {
+  return fetchAPI<{ plans: Plan[] }>(`/api/metrics/plans/${integrationId}`, { token })
+}
+
+export interface PlanMetrics {
+  plan: {
+    id: string
+    name: string
+    productName: string | null
+    amount: number
+    currency: string
+    interval: string
+  }
+  summary: MetricsSummary
+  movement: MrrMovementSummary
+  history: DailySnapshot[]
+}
+
+export async function getPlanMetrics(token: string, priceId: string, period?: string): Promise<PlanMetrics> {
+  const params = period ? `?period=${period}` : ''
+  return fetchAPI<PlanMetrics>(`/api/metrics/plan/${priceId}${params}`, { token })
+}
+
+// ============================================================================
+// Cashflow Breakdown API
+// ============================================================================
+
+export interface MonthlyCashflow {
+  month: string
+  yearlyGross: number
+  monthlyGross: number
+  onetimeGross: number
+  fees: number
+  refunds: number
+  netCash: number
+}
+
+export interface CashflowBreakdownResponse {
+  monthly: MonthlyCashflow[]
+}
+
+export async function getPortfolioCashflowBreakdown(token: string): Promise<CashflowBreakdownResponse> {
+  return fetchAPI<CashflowBreakdownResponse>('/api/metrics/portfolio/cashflow-breakdown', { token })
+}
+
+export async function getProjectCashflowBreakdown(token: string, projectId: string): Promise<CashflowBreakdownResponse> {
+  return fetchAPI<CashflowBreakdownResponse>(`/api/metrics/project/${projectId}/cashflow-breakdown`, { token })
+}
+
+export async function getIntegrationCashflowBreakdown(token: string, integrationId: string): Promise<CashflowBreakdownResponse> {
+  return fetchAPI<CashflowBreakdownResponse>(`/api/metrics/integration/${integrationId}/cashflow-breakdown`, { token })
+}
+
+export async function getPlanCashflowBreakdown(token: string, planId: string): Promise<CashflowBreakdownResponse> {
+  return fetchAPI<CashflowBreakdownResponse>(`/api/metrics/plan/${planId}/cashflow-breakdown`, { token })
 }

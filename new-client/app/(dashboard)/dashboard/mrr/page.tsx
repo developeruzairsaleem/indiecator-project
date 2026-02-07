@@ -1,25 +1,98 @@
 'use client'
 
-import { usePortfolioMetrics } from '@/lib/hooks/use-metrics'
-import { MetricsCard } from '@/components/dashboard/metrics-card'
-import { Button } from '@/components/ui/button'
+import { useMemo } from 'react'
+import { Loader2, Info } from 'lucide-react'
+import { useMetricsContext } from '@/lib/context/metrics-context'
+import { useContextMetrics } from '@/lib/hooks/use-metrics'
+import { MetricHero } from '@/components/dashboard/metric-hero'
+import { MrrFormulaBar, MrrMovementSummary } from '@/components/dashboard/mrr-formula-bar'
+import { MrrLineChart } from '@/components/charts/mrr-line-chart'
+import { MrrMovementChart } from '@/components/charts/mrr-movement-chart'
 import { Badge } from '@/components/ui/badge'
-import { 
-  Loader2,
-  TrendingUp
-} from 'lucide-react'
+
+function formatCurrency(amount: number): string {
+  return new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: 'USD',
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 0,
+  }).format(amount / 100)
+}
+
+function formatLargeCurrency(amount: number): string {
+  const absAmount = Math.abs(amount)
+  // #region agent log
+  fetch('http://127.0.0.1:7242/ingest/fd8cb10e-1dfa-4c2e-9cd4-fc085b619f72',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'mrr/page.tsx:formatLargeCurrency',message:'Currency formatting',data:{rawAmount:amount,rawAmountDollars:amount/100,absAmount,willUseKFormat:absAmount>=100000&&absAmount<100000000},timestamp:Date.now(),sessionId:'debug-session',hypothesisId:'H1'})}).catch(()=>{});
+  // #endregion
+  if (absAmount >= 100000000) {
+    return `$${(amount / 100000000).toFixed(2)}M`
+  }
+  if (absAmount >= 100000) {
+    return `$${(amount / 100000).toFixed(0)}K`
+  }
+  return formatCurrency(amount)
+}
+
+function getPeriodLabel(period: string): string {
+  switch (period) {
+    case '7d': return 'last 7 days'
+    case '30d': return 'last 30 days'
+    case '90d': return 'last 90 days'
+    case '1y': return 'last year'
+    default: return 'selected period'
+  }
+}
 
 export default function MrrPage() {
-  const { data: metrics, isLoading, period, setPeriod } = usePortfolioMetrics()
+  const { scope, selectedProjectId, selectedIntegrationId, selectedPlanId, period, getContextLabel } = useMetricsContext()
+  
+  // Use the optimized hook that only fetches data for the current scope
+  const { data: metrics, isLoading } = useContextMetrics({
+    scope,
+    projectId: selectedProjectId,
+    integrationId: selectedIntegrationId,
+    planId: selectedPlanId,
+    period,
+  })
 
-  const formatCurrency = (amount: number) => {
-    return new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency: 'USD',
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 0,
-    }).format(amount / 100)
-  }
+  // Get starting MRR from the first snapshot in history (beginning of selected period)
+  const startingMrr = useMemo(() => {
+    if (!metrics?.history || metrics.history.length === 0) return 0
+    // Sort by date and get the first snapshot's MRR
+    const sorted = [...metrics.history].sort(
+      (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()
+    )
+    // #region agent log
+    fetch('http://127.0.0.1:7242/ingest/fd8cb10e-1dfa-4c2e-9cd4-fc085b619f72',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'mrr/page.tsx:startingMrr',message:'Starting MRR calculation',data:{historyLength:metrics.history.length,firstDate:sorted[0]?.date,firstMrr:sorted[0]?.mrr,lastDate:sorted[sorted.length-1]?.date,lastMrr:sorted[sorted.length-1]?.mrr},timestamp:Date.now(),sessionId:'debug-session',hypothesisId:'H4'})}).catch(()=>{});
+    // #endregion
+    return sorted[0].mrr
+  }, [metrics?.history])
+
+  // Get ending MRR from the last snapshot in history (end of selected period)
+  const endingMrr = useMemo(() => {
+    if (!metrics?.history || metrics.history.length === 0) return metrics?.summary?.mrr || 0
+    const sorted = [...metrics.history].sort(
+      (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()
+    )
+    // #region agent log
+    fetch('http://127.0.0.1:7242/ingest/fd8cb10e-1dfa-4c2e-9cd4-fc085b619f72',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'mrr/page.tsx:endingMrr',message:'Ending MRR calculation',data:{summaryMrr:metrics?.summary?.mrr,historyLastMrr:sorted[sorted.length-1]?.mrr,usingHistory:true},timestamp:Date.now(),sessionId:'debug-session',hypothesisId:'H4'})}).catch(()=>{});
+    // #endregion
+    return sorted[sorted.length - 1].mrr
+  }, [metrics?.history, metrics?.summary?.mrr])
+
+  // Calculate percentage change based on starting vs ending MRR
+  const percentageChange = useMemo(() => {
+    if (startingMrr === 0) return endingMrr > 0 ? 100 : 0
+    return ((endingMrr - startingMrr) / startingMrr) * 100
+  }, [startingMrr, endingMrr])
+
+  // #region agent log
+  useMemo(() => {
+    if (!metrics?.movement) return;
+    const netCalc = (metrics.movement.newMrr || 0) + (metrics.movement.expansionMrr || 0) + (metrics.movement.reactivationMrr || 0) - (metrics.movement.contractionMrr || 0) - (metrics.movement.churnedMrr || 0);
+    fetch('http://127.0.0.1:7242/ingest/fd8cb10e-1dfa-4c2e-9cd4-fc085b619f72',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'mrr/page.tsx:movements',message:'Movement values and discrepancy check',data:{newMrr:metrics.movement.newMrr,expansionMrr:metrics.movement.expansionMrr,reactivationMrr:metrics.movement.reactivationMrr,contractionMrr:metrics.movement.contractionMrr,churnedMrr:metrics.movement.churnedMrr,calculatedNet:netCalc,startingMrr,endingMrr,expectedEndingFromMovements:startingMrr+netCalc,discrepancy:endingMrr-(startingMrr+netCalc),period},timestamp:Date.now(),sessionId:'debug-session',hypothesisId:'H1,H2,H5'})}).catch(()=>{});
+  }, [metrics?.movement, startingMrr, endingMrr, period]);
+  // #endregion
 
   if (isLoading) {
     return (
@@ -32,224 +105,100 @@ export default function MrrPage() {
   const hasMetrics = metrics && metrics.summary
 
   return (
-    <div className="space-y-8">
-      {/* Header */}
-      <div className="flex items-center justify-between">
+    <div className="space-y-6">
+      {/* Page Header */}
+      <div className="flex items-start justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">Monthly Recurring Revenue</h1>
-          <p className="text-muted-foreground">
-            Detailed breakdown of your MRR metrics
+          <div className="flex items-center gap-3">
+            <h1 className="text-2xl font-bold tracking-tight">Monthly Recurring Revenue</h1>
+            <Badge variant="secondary" className="text-xs">
+              {getContextLabel()}
+            </Badge>
+          </div>
+          <p className="text-muted-foreground mt-1">
+            Track your subscription revenue growth and movements
           </p>
-        </div>
-        
-        <div className="flex items-center gap-4">
-          {/* Gross/Net Toggle */}
-          <div className="flex items-center gap-2 bg-muted/50 p-1 rounded-lg">
-            <Button variant="default" size="sm" className="h-7 text-xs">
-              Gross
-            </Button>
-            <Button variant="ghost" size="sm" className="h-7 text-xs">
-              Net
-            </Button>
-          </div>
-          
-          {/* Period Selector */}
-          <div className="flex items-center gap-2 bg-muted/50 p-1 rounded-lg">
-            {['7d', '30d', '90d'].map((p) => (
-              <Button
-                key={p}
-                variant={period === p ? 'default' : 'ghost'}
-                size="sm"
-                className="h-7 text-xs"
-                onClick={() => setPeriod(p)}
-              >
-                {p === '7d' ? '7 Days' : p === '30d' ? '30 Days' : '90 Days'}
-              </Button>
-            ))}
-          </div>
         </div>
       </div>
 
       {hasMetrics ? (
         <>
-          {/* Current MRR */}
-          <div className="border border-border bg-card p-8">
-            <div className="flex items-start justify-between">
-              <div>
-                <p className="text-xs font-mono uppercase tracking-wider text-muted-foreground mb-2">
-                  Current MRR
-                </p>
-                <p className="text-5xl font-bold tracking-tight">
-                  {formatCurrency(metrics.summary.mrr)}
-                </p>
-                <div className="flex items-center gap-2 mt-3">
-                  <Badge variant="secondary" className="text-emerald-500 bg-emerald-500/10">
-                    <TrendingUp className="h-3 w-3 mr-1" />
-                    +8.3%
-                  </Badge>
-                  <span className="text-sm text-muted-foreground">vs last month</span>
-                </div>
+          {/* Hero Section - Large MRR Display */}
+          <div className="grid gap-6 lg:grid-cols-3">
+            {/* Main MRR */}
+            <div className="lg:col-span-2 p-6 bg-card border border-border rounded-lg">
+              <MetricHero
+                title="MRR"
+                value={formatLargeCurrency(metrics.summary.mrr)}
+                change={percentageChange}
+                changeLabel={`in ${getPeriodLabel(period)}`}
+                info="Monthly Recurring Revenue is the sum of all active subscription revenue, normalized to a monthly amount."
+              />
+              
+              {/* Mini stats */}
+              <div className="mt-6 pt-6 border-t border-border">
+                <p className="text-xs text-muted-foreground uppercase tracking-wider">ARR</p>
+                <p className="text-xl font-bold">{formatLargeCurrency(metrics.summary.arr)}</p>
               </div>
-              <div className="text-right">
-                <p className="text-xs font-mono uppercase tracking-wider text-muted-foreground mb-2">
-                  Take-Home MRR
-                </p>
-                <p className="text-2xl font-bold text-muted-foreground">
-                  {formatCurrency(Math.round(metrics.summary.mrr * 0.97))}
-                </p>
-                <p className="text-xs text-muted-foreground mt-1">After ~3% fees</p>
-              </div>
+            </div>
+
+            {/* MRR Movement Summary */}
+            <div className="p-6 bg-card border border-border rounded-lg">
+              <h3 className="text-sm font-medium text-muted-foreground uppercase tracking-wider mb-4">
+                MRR Movements
+              </h3>
+              <MrrMovementSummary
+                newMrr={metrics.movement.newMrr}  
+                expansionMrr={metrics.movement.expansionMrr}
+                contractionMrr={metrics.movement.contractionMrr}
+                churnedMrr={metrics.movement.churnedMrr}
+                reactivationMrr={metrics.movement.reactivationMrr}
+              />
             </div>
           </div>
 
-          {/* MRR Movement Waterfall */}
-          <div className="border border-border bg-card p-6">
-            <h3 className="font-bold mb-6">MRR Movement (This Month)</h3>
-            
-            <div className="flex items-end justify-center gap-4 h-48 mb-6">
-              {/* New */}
-              <div className="flex flex-col items-center">
-                <div 
-                  className="w-16 bg-emerald-500 rounded-t"
-                  style={{ height: `${Math.min(100, (metrics.movement.newMrr / 5000) * 100)}%` }}
-                />
-                <p className="text-xs font-mono mt-2 text-emerald-500">
-                  +{formatCurrency(metrics.movement.newMrr)}
-                </p>
-                <p className="text-xs text-muted-foreground">New</p>
-              </div>
-
-              {/* Plus Sign */}
-              <div className="text-muted-foreground font-bold pb-8">+</div>
-
-              {/* Expansion */}
-              <div className="flex flex-col items-center">
-                <div 
-                  className="w-16 bg-blue-500 rounded-t"
-                  style={{ height: `${Math.min(100, (metrics.movement.expansionMrr / 5000) * 100)}%` }}
-                />
-                <p className="text-xs font-mono mt-2 text-blue-500">
-                  +{formatCurrency(metrics.movement.expansionMrr)}
-                </p>
-                <p className="text-xs text-muted-foreground">Expansion</p>
-              </div>
-
-              {/* Minus Sign */}
-              <div className="text-muted-foreground font-bold pb-8">-</div>
-
-              {/* Contraction */}
-              <div className="flex flex-col items-center">
-                <div 
-                  className="w-16 bg-amber-500 rounded-t"
-                  style={{ height: `${Math.min(100, (metrics.movement.contractionMrr / 5000) * 100)}%` }}
-                />
-                <p className="text-xs font-mono mt-2 text-amber-500">
-                  -{formatCurrency(metrics.movement.contractionMrr)}
-                </p>
-                <p className="text-xs text-muted-foreground">Contraction</p>
-              </div>
-
-              {/* Minus Sign */}
-              <div className="text-muted-foreground font-bold pb-8">-</div>
-
-              {/* Churn */}
-              <div className="flex flex-col items-center">
-                <div 
-                  className="w-16 bg-destructive rounded-t"
-                  style={{ height: `${Math.min(100, (metrics.movement.churnedMrr / 5000) * 100)}%` }}
-                />
-                <p className="text-xs font-mono mt-2 text-destructive">
-                  -{formatCurrency(metrics.movement.churnedMrr)}
-                </p>
-                <p className="text-xs text-muted-foreground">Churn</p>
-              </div>
-
-              {/* Equals Sign */}
-              <div className="text-muted-foreground font-bold pb-8">=</div>
-
-              {/* Net */}
-              <div className="flex flex-col items-center">
-                <div 
-                  className={`w-16 rounded-t ${metrics.movement.netMrr >= 0 ? 'bg-primary' : 'bg-destructive'}`}
-                  style={{ height: `${Math.min(100, (Math.abs(metrics.movement.netMrr) / 5000) * 100)}%` }}
-                />
-                <p className={`text-xs font-mono mt-2 ${metrics.movement.netMrr >= 0 ? 'text-primary' : 'text-destructive'}`}>
-                  {metrics.movement.netMrr >= 0 ? '+' : ''}{formatCurrency(metrics.movement.netMrr)}
-                </p>
-                <p className="text-xs text-muted-foreground">Net</p>
-              </div>
-            </div>
+          {/* MRR Chart */}
+          <div className="p-6 bg-card border border-border rounded-lg">
+            <h3 className="font-bold mb-2">MRR Trend</h3>
+            <MrrLineChart data={metrics.history} height={350} />
           </div>
 
-          {/* MRR History Table */}
-          <div className="border border-border bg-card overflow-hidden">
-            <div className="p-6 border-b border-border">
-              <h3 className="font-bold">MRR History</h3>
-            </div>
-            
-            <div className="overflow-x-auto">
-              <table className="w-full">
-                <thead>
-                  <tr className="bg-muted/50">
-                    <th className="px-6 py-3 text-left text-xs font-mono uppercase tracking-wider text-muted-foreground">
-                      Date
-                    </th>
-                    <th className="px-6 py-3 text-right text-xs font-mono uppercase tracking-wider text-muted-foreground">
-                      MRR
-                    </th>
-                    <th className="px-6 py-3 text-right text-xs font-mono uppercase tracking-wider text-muted-foreground">
-                      New
-                    </th>
-                    <th className="px-6 py-3 text-right text-xs font-mono uppercase tracking-wider text-muted-foreground">
-                      Churn
-                    </th>
-                    <th className="px-6 py-3 text-right text-xs font-mono uppercase tracking-wider text-muted-foreground">
-                      Net
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border">
-                  {metrics.history && metrics.history.length > 0 ? (
-                    metrics.history.slice(0, 10).map((day, i) => {
-                      const netChange = day.newMrr + day.expansionMrr + day.reactivationMrr - day.contractionMrr - day.churnedMrr
-                      return (
-                        <tr key={i} className="hover:bg-muted/30">
-                          <td className="px-6 py-4 text-sm font-mono">
-                            {new Date(day.date).toLocaleDateString('en-US', { 
-                              month: 'short', 
-                              day: 'numeric' 
-                            })}
-                          </td>
-                          <td className="px-6 py-4 text-sm font-mono text-right">
-                            {formatCurrency(day.mrr)}
-                          </td>
-                          <td className="px-6 py-4 text-sm font-mono text-right text-emerald-500">
-                            +{formatCurrency(day.newMrr)}
-                          </td>
-                          <td className="px-6 py-4 text-sm font-mono text-right text-destructive">
-                            -{formatCurrency(day.churnedMrr)}
-                          </td>
-                          <td className={`px-6 py-4 text-sm font-mono text-right font-bold ${netChange >= 0 ? 'text-emerald-500' : 'text-destructive'}`}>
-                            {netChange >= 0 ? '+' : ''}{formatCurrency(netChange)}
-                          </td>
-                        </tr>
-                      )
-                    })
-                  ) : (
-                    <tr>
-                      <td colSpan={5} className="px-6 py-8 text-center text-muted-foreground">
-                        No history data available
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
+          {/* MRR Formula Bar (ProfitWell style) - uses period data */}
+          <div>
+            <h3 className="font-bold mb-3">MRR Breakdown <span className="text-sm font-normal text-muted-foreground">({getPeriodLabel(period)})</span></h3>
+            <MrrFormulaBar
+              mrr={endingMrr}
+              newMrr={metrics.movement.newMrr}
+              reactivationMrr={metrics.movement.reactivationMrr}
+              expansionMrr={metrics.movement.expansionMrr}
+              existingMrr={startingMrr}
+              contractionMrr={metrics.movement.contractionMrr}
+              churnedMrr={metrics.movement.churnedMrr}
+            />
+          </div>
+
+          {/* MRR Movement Overview (ProfitWell style) - fetches its own data */}
+          <div className="p-6 bg-card border border-border rounded-lg">
+            <MrrMovementChart 
+              scope={scope}
+              projectId={selectedProjectId}
+              integrationId={selectedIntegrationId}
+              planId={selectedPlanId}
+              height={400} 
+            />
           </div>
         </>
       ) : (
-        <div className="text-center py-12 text-muted-foreground">
-          <p>No MRR data available. Connect an integration to see metrics.</p>
+        <div className="flex flex-col items-center justify-center py-16 text-center">
+          <div className="w-16 h-16 rounded-full bg-muted flex items-center justify-center mb-4">
+            <Info className="h-8 w-8 text-muted-foreground" />
+          </div>
+          <h3 className="text-lg font-semibold mb-2">No MRR Data Available</h3>
+          <p className="text-muted-foreground max-w-md">
+            {scope === 'portfolio' 
+              ? "Connect a payment provider to one of your projects to start tracking MRR."
+              : "This context doesn't have any MRR data yet. Make sure you have active subscriptions."}
+          </p>
         </div>
       )}
     </div>

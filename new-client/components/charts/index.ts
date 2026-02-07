@@ -1,3 +1,5 @@
 export { MrrLineChart } from './mrr-line-chart'
 export { MrrMovementChart } from './mrr-movement-chart'
 export { RevenueBarChart } from './revenue-bar-chart'
+export { CashflowLineChart } from './cashflow-line-chart'
+export { CashflowMovementChart } from './cashflow-movement-chart'

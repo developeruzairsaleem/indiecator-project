@@ -1,26 +1,36 @@
 'use client'
 
-import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useProjects } from '@/lib/hooks/use-projects'
-import { usePortfolioMetrics } from '@/lib/hooks/use-metrics'
+import { useMetricsContext } from '@/lib/context/metrics-context'
+import { useContextMetrics } from '@/lib/hooks/use-metrics'
 import { EmptyState } from '@/components/dashboard/empty-state'
 import { MetricsCard } from '@/components/dashboard/metrics-card'
 import { CreateProjectCard } from '@/components/onboarding/create-project-card'
+import { MrrMovementSummary } from '@/components/dashboard/mrr-formula-bar'
+import { MrrLineChart } from '@/components/charts/mrr-line-chart'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { 
   FolderPlus, 
   TrendingUp, 
-  ArrowUpRight, 
-  ArrowDownRight,
   ChevronRight,
-  Loader2
+  Loader2,
+  BarChart3
 } from 'lucide-react'
 
 export default function DashboardPage() {
   const { projects, isLoading: projectsLoading } = useProjects()
-  const { data: metrics, isLoading: metricsLoading, period, setPeriod } = usePortfolioMetrics()
+  const { scope, selectedProjectId, selectedIntegrationId, selectedPlanId, period, getContextLabel } = useMetricsContext()
+  
+  // Use the optimized hook that only fetches data for the current scope
+  const { data: metrics, isLoading: metricsLoading } = useContextMetrics({
+    scope,
+    projectId: selectedProjectId,
+    integrationId: selectedIntegrationId,
+    planId: selectedPlanId,
+    period,
+  })
   
   const hasProjects = projects.length > 0
   const hasIntegrations = projects.some(p => p.integrations?.length > 0)
@@ -61,29 +71,23 @@ export default function DashboardPage() {
   }
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-6">
       {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex items-start justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">Portfolio Overview</h1>
-          <p className="text-muted-foreground">
-            Combined metrics across all your projects
+          <div className="flex items-center gap-3">
+            <h1 className="text-2xl font-bold tracking-tight">Overview</h1>
+            <Badge variant="secondary" className="text-xs">
+              {getContextLabel()}
+            </Badge>
+          </div>
+          <p className="text-muted-foreground mt-1">
+            {scope === 'portfolio' 
+              ? 'Combined metrics across all your projects'
+              : scope === 'project'
+              ? 'Metrics for all integrations in this project'
+              : 'Metrics for this integration'}
           </p>
-        </div>
-        
-        {/* Period Selector */}
-        <div className="flex items-center gap-2 bg-muted/50 p-1 rounded-lg">
-          {['7d', '30d', '90d'].map((p) => (
-            <Button
-              key={p}
-              variant={period === p ? 'default' : 'ghost'}
-              size="sm"
-              className="h-7 text-xs"
-              onClick={() => setPeriod(p)}
-            >
-              {p === '7d' ? '7 Days' : p === '30d' ? '30 Days' : '90 Days'}
-            </Button>
-          ))}
         </div>
       </div>
 
@@ -121,109 +125,104 @@ export default function DashboardPage() {
             />
           </div>
 
-          {/* MRR Movement */}
-          <div className="grid gap-4 md:grid-cols-2">
-            <div className="border border-border bg-card p-6">
-              <div className="flex items-center justify-between mb-6">
-                <h3 className="font-bold">MRR Movement</h3>
+          {/* MRR Chart + Movement */}
+          <div className="grid gap-6 lg:grid-cols-3">
+            {/* MRR Chart */}
+            <div className="lg:col-span-2 p-6 bg-card border border-border rounded-lg">
+              <div className="flex items-center justify-between mb-4">
+                <h3 className="font-bold">MRR Trend</h3>
                 <Link href="/dashboard/mrr">
                   <Button variant="ghost" size="sm" className="text-xs">
                     View Details <ChevronRight className="h-3 w-3 ml-1" />
                   </Button>
                 </Link>
               </div>
-              
-              <div className="space-y-4">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <div className="w-3 h-3 rounded bg-emerald-500" />
-                    <span className="text-sm">New</span>
-                  </div>
-                  <span className="font-mono text-sm text-emerald-500">
-                    +{formatCurrency(metrics.movement.newMrr)}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <div className="w-3 h-3 rounded bg-blue-500" />
-                    <span className="text-sm">Expansion</span>
-                  </div>
-                  <span className="font-mono text-sm text-blue-500">
-                    +{formatCurrency(metrics.movement.expansionMrr)}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <div className="w-3 h-3 rounded bg-amber-500" />
-                    <span className="text-sm">Contraction</span>
-                  </div>
-                  <span className="font-mono text-sm text-amber-500">
-                    -{formatCurrency(metrics.movement.contractionMrr)}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <div className="w-3 h-3 rounded bg-destructive" />
-                    <span className="text-sm">Churn</span>
-                  </div>
-                  <span className="font-mono text-sm text-destructive">
-                    -{formatCurrency(metrics.movement.churnedMrr)}
-                  </span>
-                </div>
-                
-                <div className="border-t border-border pt-4 mt-4">
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold">Net Movement</span>
-                    <span className={`font-mono font-bold ${metrics.movement.netMrr >= 0 ? 'text-emerald-500' : 'text-destructive'}`}>
-                      {metrics.movement.netMrr >= 0 ? '+' : ''}{formatCurrency(metrics.movement.netMrr)}
-                    </span>
-                  </div>
-                </div>
-              </div>
+              <MrrLineChart data={metrics.history} height={250} />
             </div>
 
-            {/* Projects Breakdown */}
-            <div className="border border-border bg-card p-6">
-              <div className="flex items-center justify-between mb-6">
-                <h3 className="font-bold">Projects</h3>
-                <Link href="/dashboard/projects">
+            {/* MRR Movement */}
+            <div className="p-6 bg-card border border-border rounded-lg">
+              <div className="flex items-center justify-between mb-4">
+                <h3 className="font-bold">MRR Movement</h3>
+                <Link href="/dashboard/mrr">
                   <Button variant="ghost" size="sm" className="text-xs">
-                    View All <ChevronRight className="h-3 w-3 ml-1" />
+                    Details <ChevronRight className="h-3 w-3 ml-1" />
                   </Button>
                 </Link>
               </div>
-              
-              <div className="space-y-4">
-                {projects.map((project) => (
-                  <Link
-                    key={project.id}
-                    href={`/dashboard/projects/${project.id}`}
-                    className="flex items-center justify-between p-3 rounded-lg hover:bg-muted/50 transition-colors"
-                  >
-                    <div className="flex items-center gap-3">
-                      <div className="w-8 h-8 rounded bg-primary/10 flex items-center justify-center text-sm font-bold text-primary">
-                        {project.name.charAt(0)}
-                      </div>
-                      <div>
-                        <p className="font-medium text-sm">{project.name}</p>
-                        <p className="text-xs text-muted-foreground">
-                          {project.integrations?.length || 0} integration{project.integrations?.length !== 1 ? 's' : ''}
-                        </p>
-                      </div>
-                    </div>
-                    <ChevronRight className="h-4 w-4 text-muted-foreground" />
-                  </Link>
-                ))}
-                
-                <Link
-                  href="/dashboard/projects/new"
-                  className="flex items-center justify-center gap-2 p-3 border border-dashed border-border rounded-lg hover:border-primary/50 hover:bg-primary/5 transition-colors text-sm text-muted-foreground hover:text-primary"
-                >
-                  <FolderPlus className="h-4 w-4" />
-                  Add Project
-                </Link>
-              </div>
+              <MrrMovementSummary
+                newMrr={metrics.movement.newMrr}
+                expansionMrr={metrics.movement.expansionMrr}
+                contractionMrr={metrics.movement.contractionMrr}
+                churnedMrr={metrics.movement.churnedMrr}
+                reactivationMrr={metrics.movement.reactivationMrr}
+              />
             </div>
+          </div>
+
+          {/* Quick Links */}
+          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+            <Link 
+              href="/dashboard/mrr"
+              className="p-4 bg-card border border-border rounded-lg hover:border-primary/50 hover:bg-primary/5 transition-colors"
+            >
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-lg bg-primary/10 flex items-center justify-center">
+                  <TrendingUp className="h-5 w-5 text-primary" />
+                </div>
+                <div>
+                  <p className="font-medium">MRR Analytics</p>
+                  <p className="text-xs text-muted-foreground">Detailed breakdown</p>
+                </div>
+              </div>
+            </Link>
+            
+            <Link 
+              href="/dashboard/customers"
+              className="p-4 bg-card border border-border rounded-lg hover:border-primary/50 hover:bg-primary/5 transition-colors"
+            >
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-lg bg-blue-500/10 flex items-center justify-center">
+                  <BarChart3 className="h-5 w-5 text-blue-500" />
+                </div>
+                <div>
+                  <p className="font-medium">Customers</p>
+                  <p className="text-xs text-muted-foreground">View all customers</p>
+                </div>
+              </div>
+            </Link>
+            
+            <Link 
+              href="/dashboard/subscriptions"
+              className="p-4 bg-card border border-border rounded-lg hover:border-primary/50 hover:bg-primary/5 transition-colors"
+            >
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-lg bg-emerald-500/10 flex items-center justify-center">
+                  <TrendingUp className="h-5 w-5 text-emerald-500" />
+                </div>
+                <div>
+                  <p className="font-medium">Subscriptions</p>
+                  <p className="text-xs text-muted-foreground">Active subscriptions</p>
+                </div>
+              </div>
+            </Link>
+
+            {scope === 'portfolio' && (
+              <Link 
+                href="/dashboard/projects/new"
+                className="p-4 border border-dashed border-border rounded-lg hover:border-primary/50 hover:bg-primary/5 transition-colors"
+              >
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-lg bg-muted flex items-center justify-center">
+                    <FolderPlus className="h-5 w-5 text-muted-foreground" />
+                  </div>
+                  <div>
+                    <p className="font-medium">Add Project</p>
+                    <p className="text-xs text-muted-foreground">Connect new source</p>
+                  </div>
+                </div>
+              </Link>
+            )}
           </div>
         </>
       ) : hasProjects && !hasIntegrations ? (
