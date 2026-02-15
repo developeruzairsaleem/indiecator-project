@@ -117,7 +117,7 @@ function groupSnapshotsByDate(snapshots) {
         date: dateKey, mrr: 0, arr: 0, activeCustomers: 0, activeSubscriptions: 0,
         grossRevenue: 0, netRevenue: 0, fees: 0, refunds: 0,
         newMrr: 0, expansionMrr: 0, contractionMrr: 0, churnedMrr: 0, reactivationMrr: 0,
-        newSubscriptions: 0, newCustomers: 0, churnedSubscriptions: 0,
+        newSubscriptions: 0, newCustomers: 0, churnedSubscriptions: 0, expansionSubscriptions: 0, contractionSubscriptions: 0,
       };
     }
     const d = byDate[dateKey];
@@ -137,6 +137,8 @@ function groupSnapshotsByDate(snapshots) {
     d.newSubscriptions += s.newSubscriptions || 0;
     d.newCustomers += s.newCustomers || 0;
     d.churnedSubscriptions += s.churnedSubscriptions || 0;
+    d.expansionSubscriptions += s.expansionSubscriptions || 0;
+    d.contractionSubscriptions += s.contractionSubscriptions || 0;
   }
   return Object.values(byDate).sort((a, b) => a.date.localeCompare(b.date));
 }
@@ -569,6 +571,8 @@ router.get("/integration/:integrationId", authMiddleware, async (req, res) => {
       newSubscriptions: s.newSubscriptions || 0,
       newCustomers: s.newCustomers || 0,
       churnedSubscriptions: s.churnedSubscriptions || 0,
+      expansionSubscriptions: s.expansionSubscriptions || 0,
+      contractionSubscriptions: s.contractionSubscriptions || 0,
     }));
 
     res.json({ summary, movement, history });
@@ -709,6 +713,16 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
       churnedMrr: 0,
       reactivationMrr: 0,
       netMrr: 0,
+      // Plan-specific expansion direction tracking
+      expansionToMrr: 0,
+      expansionFromMrr: 0,
+      expansionToSubscriptions: 0,
+      expansionFromSubscriptions: 0,
+      // Plan-specific contraction direction tracking
+      contractionToMrr: 0,
+      contractionFromMrr: 0,
+      contractionToSubscriptions: 0,
+      contractionFromSubscriptions: 0,
     };
 
     for (const m of historicalMovements) {
@@ -719,8 +733,12 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
         // Same-plan change (e.g., quantity change)
         if (m.newMrr > m.previousMrr) {
           movement.expansionMrr += m.newMrr - m.previousMrr;
+          movement.expansionToMrr += m.newMrr - m.previousMrr;
+          movement.expansionToSubscriptions += 1;
         } else {
           movement.contractionMrr += m.previousMrr - m.newMrr;
+          movement.contractionFromMrr += m.previousMrr - m.newMrr;
+          movement.contractionFromSubscriptions += 1;
         }
       } else if (isTo) {
         switch (m.type) {
@@ -732,6 +750,14 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
             break;
           default: // EXPANSION or CONTRACTION landing here = gain for this plan
             movement.expansionMrr += m.newMrr;
+            if (m.type === 'EXPANSION') {
+              movement.expansionToMrr += m.newMrr;
+              movement.expansionToSubscriptions += 1;
+            }
+            if (m.type === 'CONTRACTION') {
+              movement.contractionToMrr += m.newMrr;
+              movement.contractionToSubscriptions += 1;
+            }
             break;
         }
       } else if (isFrom) {
@@ -741,6 +767,14 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
             break;
           default: // EXPANSION or CONTRACTION leaving here = loss for this plan
             movement.contractionMrr += m.previousMrr;
+            if (m.type === 'EXPANSION') {
+              movement.expansionFromMrr += m.previousMrr;
+              movement.expansionFromSubscriptions += 1;
+            }
+            if (m.type === 'CONTRACTION') {
+              movement.contractionFromMrr += m.previousMrr;
+              movement.contractionFromSubscriptions += 1;
+            }
             break;
         }
       }
@@ -841,6 +875,16 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
         newSubscriptions: 0,
         newCustomers: 0,
         churnedSubscriptions: 0,
+        expansionSubscriptions: 0,
+        expansionToMrr: 0,
+        expansionFromMrr: 0,
+        expansionToSubscriptions: 0,
+        expansionFromSubscriptions: 0,
+        contractionToMrr: 0,
+        contractionFromMrr: 0,
+        contractionToSubscriptions: 0,
+        contractionFromSubscriptions: 0,
+        contractionSubscriptions: 0,
       };
     }
 
@@ -857,8 +901,14 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
         // Same-plan change (e.g., quantity change)
         if (m.newMrr > m.previousMrr) {
           historyByDate[dateKey].expansionMrr += m.newMrr - m.previousMrr;
+          historyByDate[dateKey].expansionToMrr += m.newMrr - m.previousMrr;
+          historyByDate[dateKey].expansionToSubscriptions += 1;
+          historyByDate[dateKey].expansionSubscriptions += 1;
         } else {
           historyByDate[dateKey].contractionMrr += m.previousMrr - m.newMrr;
+          historyByDate[dateKey].contractionFromMrr += m.previousMrr - m.newMrr;
+          historyByDate[dateKey].contractionFromSubscriptions += 1;
+          historyByDate[dateKey].contractionSubscriptions += 1;
         }
       } else if (isTo) {
         // Movement TO this plan (gain)
@@ -871,6 +921,16 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
             break;
           default: // EXPANSION or CONTRACTION landing here
             historyByDate[dateKey].expansionMrr += m.newMrr;
+            if (m.type === 'EXPANSION') {
+              historyByDate[dateKey].expansionToMrr += m.newMrr;
+              historyByDate[dateKey].expansionToSubscriptions += 1;
+              historyByDate[dateKey].expansionSubscriptions += 1;
+            }
+            if (m.type === 'CONTRACTION') {
+              historyByDate[dateKey].contractionToMrr += m.newMrr;
+              historyByDate[dateKey].contractionToSubscriptions += 1;
+              historyByDate[dateKey].contractionSubscriptions += 1;
+            }
             break;
         }
       } else if (isFrom) {
@@ -881,6 +941,15 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
             break;
           default: // EXPANSION or CONTRACTION leaving here
             historyByDate[dateKey].contractionMrr += m.previousMrr;
+            if (m.type === 'EXPANSION') {
+              historyByDate[dateKey].expansionFromMrr += m.previousMrr;
+              historyByDate[dateKey].expansionFromSubscriptions += 1;
+            }
+            if (m.type === 'CONTRACTION') {
+              historyByDate[dateKey].contractionFromMrr += m.previousMrr;
+              historyByDate[dateKey].contractionFromSubscriptions += 1;
+              historyByDate[dateKey].contractionSubscriptions += 1;
+            }
             break;
         }
       }
@@ -1017,6 +1086,96 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
       history = history.map(h => ({
         ...h,
         churnedSubscriptions: churnCountsByDate.get(h.date) || 0,
+      }));
+
+      // Calculate expansion subscriptions TO this plan
+      const expansionToMovements = await prisma.mrrMovement.groupBy({
+        by: ['date'],
+        where: {
+          integrationId: price.integrationId,
+          date: { gte: minDate, lte: maxDate },
+          type: 'EXPANSION',
+          newPriceId: priceId,
+        },
+        _count: { id: true },
+      });
+
+      const expansionToCountsByDate = new Map();
+      for (const m of expansionToMovements) {
+        const dateKey = m.date.toISOString().split('T')[0];
+        const existingCount = expansionToCountsByDate.get(dateKey) || 0;
+        expansionToCountsByDate.set(dateKey, existingCount + m._count.id);
+      }
+
+      // Calculate expansion subscriptions FROM this plan
+      const expansionFromMovements = await prisma.mrrMovement.groupBy({
+        by: ['date'],
+        where: {
+          integrationId: price.integrationId,
+          date: { gte: minDate, lte: maxDate },
+          type: 'EXPANSION',
+          previousPriceId: priceId,
+        },
+        _count: { id: true },
+      });
+
+      const expansionFromCountsByDate = new Map();
+      for (const m of expansionFromMovements) {
+        const dateKey = m.date.toISOString().split('T')[0];
+        const existingCount = expansionFromCountsByDate.get(dateKey) || 0;
+        expansionFromCountsByDate.set(dateKey, existingCount + m._count.id);
+      }
+
+      history = history.map(h => ({
+        ...h,
+        expansionToSubscriptions: expansionToCountsByDate.get(h.date) || 0,
+        expansionFromSubscriptions: expansionFromCountsByDate.get(h.date) || 0,
+        expansionSubscriptions: (expansionToCountsByDate.get(h.date) || 0) + (expansionFromCountsByDate.get(h.date) || 0),
+      }));
+
+      // Calculate contraction subscriptions TO this plan (downgraded to)
+      const contractionToMovements = await prisma.mrrMovement.groupBy({
+        by: ['date'],
+        where: {
+          integrationId: price.integrationId,
+          date: { gte: minDate, lte: maxDate },
+          type: 'CONTRACTION',
+          newPriceId: priceId,
+        },
+        _count: { id: true },
+      });
+
+      const contractionToCountsByDate = new Map();
+      for (const m of contractionToMovements) {
+        const dateKey = m.date.toISOString().split('T')[0];
+        const existingCount = contractionToCountsByDate.get(dateKey) || 0;
+        contractionToCountsByDate.set(dateKey, existingCount + m._count.id);
+      }
+
+      // Calculate contraction subscriptions FROM this plan (downgraded from)
+      const contractionFromMovements = await prisma.mrrMovement.groupBy({
+        by: ['date'],
+        where: {
+          integrationId: price.integrationId,
+          date: { gte: minDate, lte: maxDate },
+          type: 'CONTRACTION',
+          previousPriceId: priceId,
+        },
+        _count: { id: true },
+      });
+
+      const contractionFromCountsByDate = new Map();
+      for (const m of contractionFromMovements) {
+        const dateKey = m.date.toISOString().split('T')[0];
+        const existingCount = contractionFromCountsByDate.get(dateKey) || 0;
+        contractionFromCountsByDate.set(dateKey, existingCount + m._count.id);
+      }
+
+      history = history.map(h => ({
+        ...h,
+        contractionToSubscriptions: contractionToCountsByDate.get(h.date) || 0,
+        contractionFromSubscriptions: contractionFromCountsByDate.get(h.date) || 0,
+        contractionSubscriptions: (contractionToCountsByDate.get(h.date) || 0) + (contractionFromCountsByDate.get(h.date) || 0),
       }));
     }
 

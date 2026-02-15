@@ -259,6 +259,24 @@ async function calculateDailySnapshot(integrationId, date) {
     },
   });
 
+  // Count EXPANSION MrrMovement records for this day
+  const expansionSubscriptionsCount = await prisma.mrrMovement.count({
+    where: {
+      integrationId,
+      date: { gte: dayStart, lte: dayEnd },
+      type: "EXPANSION",
+    },
+  });
+
+  // Count CONTRACTION MrrMovement records for this day
+  const contractionSubscriptionsCount = await prisma.mrrMovement.count({
+    where: {
+      integrationId,
+      date: { gte: dayStart, lte: dayEnd },
+      type: "CONTRACTION",
+    },
+  });
+
   // === 6. CALCULATE RATES ===
   const yesterdayActiveCustomers = yesterdaySnapshot?.activeCustomers || 0;
   const yesterdayMrr = yesterdaySnapshot?.mrr || 0;
@@ -305,6 +323,8 @@ async function calculateDailySnapshot(integrationId, date) {
       newSubscriptions: newSubscriptionsCount,
       churnedCustomers,
       churnedSubscriptions: churnedSubscriptionsCount,
+      expansionSubscriptions: expansionSubscriptionsCount,
+      contractionSubscriptions: contractionSubscriptionsCount,
       churnRate,
       mrrChurnRate,
       arpu,
@@ -336,6 +356,8 @@ async function calculateDailySnapshot(integrationId, date) {
       newSubscriptions: newSubscriptionsCount,
       churnedCustomers,
       churnedSubscriptions: churnedSubscriptionsCount,
+      expansionSubscriptions: expansionSubscriptionsCount,
+      contractionSubscriptions: contractionSubscriptionsCount,
       churnRate,
       mrrChurnRate,
       arpu,
@@ -406,6 +428,8 @@ async function getProjectMetrics(projectId, startDate, endDate) {
         newSubscriptions: 0,
         churnedCustomers: 0,
         churnedSubscriptions: 0,
+        expansionSubscriptions: 0,
+        contractionSubscriptions: 0,
       });
     }
 
@@ -427,6 +451,8 @@ async function getProjectMetrics(projectId, startDate, endDate) {
     agg.newSubscriptions += snapshot.newSubscriptions;
     agg.churnedCustomers += snapshot.churnedCustomers;
     agg.churnedSubscriptions += snapshot.churnedSubscriptions;
+    agg.expansionSubscriptions += snapshot.expansionSubscriptions;
+    agg.contractionSubscriptions += snapshot.contractionSubscriptions;
   }
 
   // Calculate derived metrics and convert to array

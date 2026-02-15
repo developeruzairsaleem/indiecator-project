@@ -203,6 +203,14 @@ export interface MrrMovementSummary {
   churnedMrr: number
   reactivationMrr: number
   netMrr: number
+  expansionToMrr?: number
+  expansionFromMrr?: number
+  expansionToSubscriptions?: number
+  expansionFromSubscriptions?: number
+  contractionToMrr?: number
+  contractionFromMrr?: number
+  contractionToSubscriptions?: number
+  contractionFromSubscriptions?: number
 }
 
 export interface DailySnapshot {
@@ -223,6 +231,16 @@ export interface DailySnapshot {
   newSubscriptions?: number
   newCustomers?: number
   churnedSubscriptions?: number
+  expansionSubscriptions?: number
+  expansionToMrr?: number
+  expansionFromMrr?: number
+  expansionToSubscriptions?: number
+  expansionFromSubscriptions?: number
+  contractionSubscriptions?: number
+  contractionToMrr?: number
+  contractionFromMrr?: number
+  contractionToSubscriptions?: number
+  contractionFromSubscriptions?: number
 }
 
 export async function getPortfolioMetrics(token: string, period?: string): Promise<{
