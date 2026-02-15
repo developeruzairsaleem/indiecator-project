@@ -117,7 +117,7 @@ function groupSnapshotsByDate(snapshots) {
         date: dateKey, mrr: 0, arr: 0, activeCustomers: 0, activeSubscriptions: 0,
         grossRevenue: 0, netRevenue: 0, fees: 0, refunds: 0,
         newMrr: 0, expansionMrr: 0, contractionMrr: 0, churnedMrr: 0, reactivationMrr: 0,
-        newSubscriptions: 0, newCustomers: 0,
+        newSubscriptions: 0, newCustomers: 0, churnedSubscriptions: 0,
       };
     }
     const d = byDate[dateKey];
@@ -136,6 +136,7 @@ function groupSnapshotsByDate(snapshots) {
     d.reactivationMrr += s.reactivationMrr || 0;
     d.newSubscriptions += s.newSubscriptions || 0;
     d.newCustomers += s.newCustomers || 0;
+    d.churnedSubscriptions += s.churnedSubscriptions || 0;
   }
   return Object.values(byDate).sort((a, b) => a.date.localeCompare(b.date));
 }
@@ -567,6 +568,7 @@ router.get("/integration/:integrationId", authMiddleware, async (req, res) => {
       reactivationMrr: s.reactivationMrr || 0,
       newSubscriptions: s.newSubscriptions || 0,
       newCustomers: s.newCustomers || 0,
+      churnedSubscriptions: s.churnedSubscriptions || 0,
     }));
 
     res.json({ summary, movement, history });
@@ -838,6 +840,7 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
         reactivationMrr: 0,
         newSubscriptions: 0,
         newCustomers: 0,
+        churnedSubscriptions: 0,
       };
     }
 
@@ -990,6 +993,30 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
       history = history.map(h => ({
         ...h,
         newCustomers: customersByDate.has(h.date) ? customersByDate.get(h.date).size : 0,
+      }));
+
+      // Calculate churnedSubscriptions for this plan
+      const churnMovements = await prisma.mrrMovement.groupBy({
+        by: ['date'],
+        where: {
+          integrationId: price.integrationId,
+          date: { gte: minDate, lte: maxDate },
+          type: 'CHURN',
+          previousPriceId: priceId,
+        },
+        _count: { id: true },
+      });
+
+      const churnCountsByDate = new Map();
+      for (const m of churnMovements) {
+        const dateKey = m.date.toISOString().split('T')[0];
+        const existingCount = churnCountsByDate.get(dateKey) || 0;
+        churnCountsByDate.set(dateKey, existingCount + m._count.id);
+      }
+
+      history = history.map(h => ({
+        ...h,
+        churnedSubscriptions: churnCountsByDate.get(h.date) || 0,
       }));
     }
 

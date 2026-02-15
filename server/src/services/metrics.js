@@ -240,16 +240,22 @@ async function calculateDailySnapshot(integrationId, date) {
     }
   }
 
-  // === 5. CALCULATE NEW SUBSCRIPTIONS ===
+  // === 5. CALCULATE NEW & CHURNED SUBSCRIPTIONS ===
   // Count NEW MrrMovement records for this day
   const newSubscriptionsCount = await prisma.mrrMovement.count({
     where: {
       integrationId,
-      date: {
-        gte: dayStart,
-        lte: dayEnd,
-      },
+      date: { gte: dayStart, lte: dayEnd },
       type: "NEW",
+    },
+  });
+
+  // Count CHURN MrrMovement records for this day
+  const churnedSubscriptionsCount = await prisma.mrrMovement.count({
+    where: {
+      integrationId,
+      date: { gte: dayStart, lte: dayEnd },
+      type: "CHURN",
     },
   });
 
@@ -298,6 +304,7 @@ async function calculateDailySnapshot(integrationId, date) {
       newCustomers,
       newSubscriptions: newSubscriptionsCount,
       churnedCustomers,
+      churnedSubscriptions: churnedSubscriptionsCount,
       churnRate,
       mrrChurnRate,
       arpu,
@@ -328,6 +335,7 @@ async function calculateDailySnapshot(integrationId, date) {
       newCustomers,
       newSubscriptions: newSubscriptionsCount,
       churnedCustomers,
+      churnedSubscriptions: churnedSubscriptionsCount,
       churnRate,
       mrrChurnRate,
       arpu,
@@ -397,6 +405,7 @@ async function getProjectMetrics(projectId, startDate, endDate) {
         newCustomers: 0,
         newSubscriptions: 0,
         churnedCustomers: 0,
+        churnedSubscriptions: 0,
       });
     }
 
@@ -417,6 +426,7 @@ async function getProjectMetrics(projectId, startDate, endDate) {
     agg.newCustomers += snapshot.newCustomers;
     agg.newSubscriptions += snapshot.newSubscriptions;
     agg.churnedCustomers += snapshot.churnedCustomers;
+    agg.churnedSubscriptions += snapshot.churnedSubscriptions;
   }
 
   // Calculate derived metrics and convert to array

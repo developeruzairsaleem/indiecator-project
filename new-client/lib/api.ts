@@ -222,6 +222,7 @@ export interface DailySnapshot {
   reactivationMrr: number
   newSubscriptions?: number
   newCustomers?: number
+  churnedSubscriptions?: number
 }
 
 export async function getPortfolioMetrics(token: string, period?: string): Promise<{
