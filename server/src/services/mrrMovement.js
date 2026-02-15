@@ -238,33 +238,50 @@ async function createMrrMovement(params) {
   const finalNewPriceId = type === "CHURN" ? null : newPriceId;
 
   // Create the movement record
-  const movement = await prisma.mrrMovement.create({
-    data: {
-      date,
-      type,
-      amount,
-      estimatedFeeRate,
-      estimatedFee,
-      netAmount,
-      previousMrr,
-      newMrr,
-      reason,
-      churnReason: type === "CHURN" ? churnReason || "voluntary" : null,
-      subscriptionId,
-      integrationId,
-      chargeId,
-      previousPriceId: finalPreviousPriceId,
-      newPriceId: finalNewPriceId,
-    },
-  });
+  // Wrapped in try-catch to handle unique constraint violations (race conditions)
+  try {
+    const movement = await prisma.mrrMovement.create({
+      data: {
+        date,
+        type,
+        amount,
+        estimatedFeeRate,
+        estimatedFee,
+        netAmount,
+        previousMrr,
+        newMrr,
+        reason,
+        churnReason: type === "CHURN" ? churnReason || "voluntary" : null,
+        subscriptionId,
+        integrationId,
+        chargeId,
+        previousPriceId: finalPreviousPriceId,
+        newPriceId: finalNewPriceId,
+      },
+    });
 
-  console.log(
-    `[MrrMovement] Created ${type} movement: $${(
-      Math.abs(amount) / 100
-    ).toFixed(2)} (net: $${(Math.abs(netAmount) / 100).toFixed(2)})`
-  );
+    console.log(
+      `[MrrMovement] Created ${type} movement: $${(
+        Math.abs(amount) / 100
+      ).toFixed(2)} (net: $${(Math.abs(netAmount) / 100).toFixed(2)})`
+    );
 
-  return movement;
+    return movement;
+  } catch (error) {
+    // If unique constraint violation (P2002), return existing movement
+    if (error.code === 'P2002' && type === 'NEW') {
+      console.log(
+        `[MrrMovement] Caught race condition: NEW movement already exists for subscription ${subscriptionId}`
+      );
+      // Query for the existing movement
+      const existingMovement = await prisma.mrrMovement.findFirst({
+        where: { subscriptionId, type: 'NEW' },
+      });
+      return existingMovement;
+    }
+    // Re-throw other errors
+    throw error;
+  }
 }
 
 /**

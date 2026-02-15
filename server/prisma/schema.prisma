@@ -493,6 +493,7 @@ model DailySnapshot {
   activeSubscriptions Int @default(0) // Count of subscriptions with status in ['active', 'trialing']
   activeCustomers     Int @default(0) // Unique customers with active subscriptions
   newCustomers        Int @default(0) // Customers who got their first active sub today
+  newSubscriptions    Int @default(0) // Count of NEW subscription movements today
   churnedCustomers    Int @default(0) // Customers who lost their last active sub today
 
   // === RATES (calculated) ===

@@ -279,7 +279,12 @@ function PlanSelector() {
   }
 
   if (plans.length === 0) {
-    return null
+    return (
+      <div className="flex items-center gap-2 px-3 py-2 text-sm text-muted-foreground border border-dashed border-border rounded-lg">
+        <Package className="h-4 w-4" />
+        <span>No plans found</span>
+      </div>
+    )
   }
 
   return (

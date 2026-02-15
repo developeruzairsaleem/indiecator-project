@@ -33,6 +33,20 @@ function getDateRange(period) {
   return { start, end };
 }
 
+/**
+ * Validates that a date is in UTC (no timezone offset)
+ * @param {Date} date - Date to validate
+ * @returns {boolean} True if date is in UTC
+ */
+function isUTC(date) {
+  if (!(date instanceof Date) || isNaN(date.getTime())) {
+    return false;
+  }
+  // Check if date has no timezone offset (UTC = 0 offset)
+  const offset = date.getTimezoneOffset();
+  return offset === 0 || date.toISOString() === date.toUTCString();
+}
+
 /** Return a zeroed-out metrics response (for empty integrations) */
 function emptyMetricsResponse() {
   return {
@@ -103,6 +117,7 @@ function groupSnapshotsByDate(snapshots) {
         date: dateKey, mrr: 0, arr: 0, activeCustomers: 0, activeSubscriptions: 0,
         grossRevenue: 0, netRevenue: 0, fees: 0, refunds: 0,
         newMrr: 0, expansionMrr: 0, contractionMrr: 0, churnedMrr: 0, reactivationMrr: 0,
+        newSubscriptions: 0, newCustomers: 0,
       };
     }
     const d = byDate[dateKey];
@@ -119,6 +134,8 @@ function groupSnapshotsByDate(snapshots) {
     d.contractionMrr += s.contractionMrr || 0;
     d.churnedMrr += s.churnedMrr || 0;
     d.reactivationMrr += s.reactivationMrr || 0;
+    d.newSubscriptions += s.newSubscriptions || 0;
+    d.newCustomers += s.newCustomers || 0;
   }
   return Object.values(byDate).sort((a, b) => a.date.localeCompare(b.date));
 }
@@ -539,7 +556,7 @@ router.get("/integration/:integrationId", authMiddleware, async (req, res) => {
     const movement = aggregateSnapshotMovements(historySnapshots);
 
     // Single-integration: no need to group by date, just format
-    const history = historySnapshots.map(s => ({
+    let history = historySnapshots.map(s => ({
       date: s.date.toISOString().split('T')[0],
       mrr: s.mrr || 0, arr: s.arr || 0,
       activeCustomers: s.activeCustomers || 0, activeSubscriptions: s.activeSubscriptions || 0,
@@ -548,6 +565,8 @@ router.get("/integration/:integrationId", authMiddleware, async (req, res) => {
       newMrr: s.newMrr || 0, expansionMrr: s.expansionMrr || 0,
       contractionMrr: s.contractionMrr || 0, churnedMrr: s.churnedMrr || 0,
       reactivationMrr: s.reactivationMrr || 0,
+      newSubscriptions: s.newSubscriptions || 0,
+      newCustomers: s.newCustomers || 0,
     }));
 
     res.json({ summary, movement, history });
@@ -773,6 +792,19 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
     // Group movements by date and calculate running MRR
     const historyByDate = {};
 
+    // CRITICAL: Sort movements chronologically for accurate reverse calculation
+    historicalMovements.sort((a, b) => a.date.getTime() - b.date.getTime());
+
+    // Validate sorting in development mode
+    if (process.env.NODE_ENV !== 'production') {
+      for (let i = 1; i < historicalMovements.length; i++) {
+        if (historicalMovements[i].date < historicalMovements[i - 1].date) {
+          console.error('[PLAN ROUTE] Movements not sorted chronologically. This will cause incorrect MRR calculations.');
+          throw new Error('Historical movements must be sorted by date');
+        }
+      }
+    }
+
     // Calculate what MRR was at the start by reversing all movements
     let runningMrr = currentMrr;
     for (let i = historicalMovements.length - 1; i >= 0; i--) {
@@ -804,6 +836,8 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
         contractionMrr: 0,
         churnedMrr: 0,
         reactivationMrr: 0,
+        newSubscriptions: 0,
+        newCustomers: 0,
       };
     }
 
@@ -879,7 +913,85 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
       historyByDate[dateKey].arr = historyByDate[dateKey].mrr * 12;
     }
 
-    const history = Object.values(historyByDate).sort((a, b) => a.date.localeCompare(b.date));
+    let history = Object.values(historyByDate).sort((a, b) => a.date.localeCompare(b.date));
+
+    // Calculate newSubscriptions for this plan
+    if (history.length > 0) {
+      const historyDates = history.map(h => new Date(h.date + 'T00:00:00.000Z'));
+      const minDate = new Date(Math.min(...historyDates.map(d => d.getTime())));
+      const maxDate = new Date(Math.max(...historyDates.map(d => d.getTime())));
+      maxDate.setUTCHours(23, 59, 59, 999);
+
+      // First, check ALL NEW movements for this integration
+      const allNewMovements = await prisma.mrrMovement.findMany({
+        where: {
+          integrationId: price.integrationId,
+          date: { gte: minDate, lte: maxDate },
+          type: 'NEW',
+        },
+        select: {
+          date: true,
+          newPriceId: true,
+          subscriptionId: true,
+        },
+      });
+
+      // Count NEW movements TO this plan (newPriceId = priceId)
+      const movements = await prisma.mrrMovement.groupBy({
+        by: ['date'],
+        where: {
+          integrationId: price.integrationId,
+          date: { gte: minDate, lte: maxDate },
+          type: 'NEW',
+          newPriceId: priceId,
+        },
+        _count: { id: true },
+      });
+
+      const countsByDate = new Map();
+      for (const m of movements) {
+        const dateKey = m.date.toISOString().split('T')[0];
+        const existingCount = countsByDate.get(dateKey) || 0;
+        countsByDate.set(dateKey, existingCount + m._count.id);  // ← SUM instead of overwrite
+      }
+
+      history = history.map(h => ({
+        ...h,
+        newSubscriptions: countsByDate.get(h.date) || 0,
+      }));
+
+      // Calculate newCustomers for this plan
+      const newMovementsWithCustomers = await prisma.mrrMovement.findMany({
+        where: {
+          integrationId: price.integrationId,
+          date: { gte: minDate, lte: maxDate },
+          type: 'NEW',
+          newPriceId: priceId,
+        },
+        include: {
+          subscription: {
+            select: { customerId: true }
+          }
+        },
+        orderBy: { date: 'asc' },
+      });
+
+      // Group by date and count unique customers
+      const customersByDate = new Map();
+      for (const m of newMovementsWithCustomers) {
+        const dateKey = m.date.toISOString().split('T')[0];
+        if (!customersByDate.has(dateKey)) {
+          customersByDate.set(dateKey, new Set());
+        }
+        customersByDate.get(dateKey).add(m.subscription.customerId);
+      }
+
+      // Enrich history with newCustomers counts
+      history = history.map(h => ({
+        ...h,
+        newCustomers: customersByDate.has(h.date) ? customersByDate.get(h.date).size : 0,
+      }));
+    }
 
     res.json({
       plan: {
@@ -963,6 +1075,17 @@ router.get("/plans/:integrationId", authMiddleware, async (req, res) => {
 
     // Filter to only show plans with active subscriptions or recent activity
     const activePlans = plansWithStats.filter(p => p.mrr > 0 || p.subscriptionCount > 0);
+
+    // Diagnostic: log if we have prices but no active plans (likely a data linking issue)
+    if (prices.length > 0 && activePlans.length === 0) {
+      const subsWithPrice = await prisma.subscription.count({
+        where: { integrationId, priceId: { not: null }, status: { in: ['active', 'trialing'] } },
+      });
+      const subsWithoutPrice = await prisma.subscription.count({
+        where: { integrationId, priceId: null, status: { in: ['active', 'trialing'] } },
+      });
+      console.warn(`[Plans] Integration ${integrationId}: ${prices.length} prices found, 0 active plans. Active subs with priceId: ${subsWithPrice}, without: ${subsWithoutPrice}`);
+    }
 
     res.json({ plans: activePlans });
   } catch (error) {

@@ -16,6 +16,7 @@ import {
 import { Loader2 } from 'lucide-react'
 import { useCashflowBreakdown, type MetricsScope } from '@/lib/hooks/use-metrics'
 import { cn } from '@/lib/utils'
+import { formatMonth, formatFullMonth } from '@/lib/chart-utils'
 
 // Hook to detect dark mode
 function useIsDarkMode() {
@@ -64,17 +65,6 @@ function formatFullCurrency(value: number): string {
     return `$${Math.round(Math.abs(value) / 100).toLocaleString()}`
 }
 
-function formatMonth(monthStr: string): string {
-    const [year, month] = monthStr.split('-')
-    const date = new Date(parseInt(year), parseInt(month) - 1)
-    return date.toLocaleDateString('en-US', { month: 'short', year: '2-digit' }).toUpperCase()
-}
-
-function formatFullMonth(monthStr: string): string {
-    const [year, month] = monthStr.split('-')
-    const date = new Date(parseInt(year), parseInt(month) - 1)
-    return date.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })
-}
 
 // Generate all months in a range (inclusive)
 function generateMonthRange(startMonth: string, endMonth: string): string[] {
@@ -140,13 +130,13 @@ function transformData(data: MonthlyCashflow[], range: MonthRange, isPlanLevel: 
         case '1y': monthsToShow = 12; break
     }
 
-    // Get the last N months from today
+    // Get the last N months from today (UTC)
     const now = new Date()
-    const endMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
+    const endMonth = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`
 
-    // Calculate start month
-    const startDate = new Date(now.getFullYear(), now.getMonth() - monthsToShow + 1, 1)
-    const startMonth = `${startDate.getFullYear()}-${String(startDate.getMonth() + 1).padStart(2, '0')}`
+    // Calculate start month (UTC)
+    const startDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - monthsToShow + 1, 1))
+    const startMonth = `${startDate.getUTCFullYear()}-${String(startDate.getUTCMonth() + 1).padStart(2, '0')}`
 
     // Generate all months in range
     const allMonths = generateMonthRange(startMonth, endMonth)
@@ -163,7 +153,7 @@ function transformData(data: MonthlyCashflow[], range: MonthRange, isPlanLevel: 
 
         if (item) {
             return {
-                month: formatMonth(monthKey),
+                month: formatMonth(`${monthKey}-01`),
                 monthKey: monthKey,
                 yearlyGross: item.yearlyGross || 0,
                 monthlyGross: item.monthlyGross || 0,
@@ -183,7 +173,7 @@ function transformData(data: MonthlyCashflow[], range: MonthRange, isPlanLevel: 
         } else {
             // Empty month
             return {
-                month: formatMonth(monthKey),
+                month: formatMonth(`${monthKey}-01`),
                 monthKey: monthKey,
                 yearlyGross: 0,
                 monthlyGross: 0,
@@ -252,7 +242,7 @@ function CustomTooltip({ active, payload }: CustomTooltipProps) {
     return (
         <div className="bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg shadow-xl p-4 min-w-[240px]">
             <p className="text-sm font-bold text-zinc-900 dark:text-zinc-100 mb-3 pb-2 border-b border-zinc-200 dark:border-zinc-700">
-                {formatFullMonth(data.monthKey)}
+                {formatFullMonth(`${data.monthKey}-01`)}
             </p>
 
             {/* Positive - Revenue Sources */}

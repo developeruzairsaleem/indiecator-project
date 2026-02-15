@@ -220,6 +220,8 @@ export interface DailySnapshot {
   contractionMrr: number
   churnedMrr: number
   reactivationMrr: number
+  newSubscriptions?: number
+  newCustomers?: number
 }
 
 export async function getPortfolioMetrics(token: string, period?: string): Promise<{

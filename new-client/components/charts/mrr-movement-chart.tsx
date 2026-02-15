@@ -17,6 +17,7 @@ import { Loader2 } from 'lucide-react'
 import { useContextMetrics, type MetricsScope } from '@/lib/hooks/use-metrics'
 import type { DailySnapshot } from '@/lib/api'
 import { cn } from '@/lib/utils'
+import { getMonthKey, formatMonth, formatFullMonth } from '@/lib/chart-utils'
 
 // Hook to detect dark mode
 function useIsDarkMode() {
@@ -70,16 +71,6 @@ function formatFullCurrency(value: number): string {
   return `$${Math.round(Math.abs(value) / 100).toLocaleString()}`
 }
 
-function formatMonth(dateStr: string): string {
-  const date = new Date(dateStr)
-  return date.toLocaleDateString('en-US', { month: 'short', year: '2-digit' }).toUpperCase()
-}
-
-function formatFullMonth(dateStr: string): string {
-  const date = new Date(dateStr)
-  return date.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })
-}
-
 interface MonthlyData {
   month: string
   date: string
@@ -113,12 +104,12 @@ function aggregateMonthly(data: DailySnapshot[]): MonthlyData[] {
   
   sorted.forEach(snapshot => {
     const date = new Date(snapshot.date)
-    const monthKey = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
-    
-    if (!monthMap.has(monthKey)) {
-      monthMap.set(monthKey, [])
+    const key = getMonthKey(date)
+
+    if (!monthMap.has(key)) {
+      monthMap.set(key, [])
     }
-    monthMap.get(monthKey)!.push(snapshot)
+    monthMap.get(key)!.push(snapshot)
   })
 
   // Calculate monthly aggregates

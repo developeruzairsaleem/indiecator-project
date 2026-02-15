@@ -240,7 +240,20 @@ async function calculateDailySnapshot(integrationId, date) {
     }
   }
 
-  // === 5. CALCULATE RATES ===
+  // === 5. CALCULATE NEW SUBSCRIPTIONS ===
+  // Count NEW MrrMovement records for this day
+  const newSubscriptionsCount = await prisma.mrrMovement.count({
+    where: {
+      integrationId,
+      date: {
+        gte: dayStart,
+        lte: dayEnd,
+      },
+      type: "NEW",
+    },
+  });
+
+  // === 6. CALCULATE RATES ===
   const yesterdayActiveCustomers = yesterdaySnapshot?.activeCustomers || 0;
   const yesterdayMrr = yesterdaySnapshot?.mrr || 0;
 
@@ -253,7 +266,7 @@ async function calculateDailySnapshot(integrationId, date) {
 
   const arpu = activeCustomers > 0 ? Math.round(mrr / activeCustomers) : 0;
 
-  // === 6. SAVE SNAPSHOT ===
+  // === 7. SAVE SNAPSHOT ===
   await prisma.dailySnapshot.upsert({
     where: {
       date_integrationId: {
@@ -283,6 +296,7 @@ async function calculateDailySnapshot(integrationId, date) {
       activeSubscriptions: activeSubscriptionCount,
       activeCustomers,
       newCustomers,
+      newSubscriptions: newSubscriptionsCount,
       churnedCustomers,
       churnRate,
       mrrChurnRate,
@@ -312,6 +326,7 @@ async function calculateDailySnapshot(integrationId, date) {
       activeSubscriptions: activeSubscriptionCount,
       activeCustomers,
       newCustomers,
+      newSubscriptions: newSubscriptionsCount,
       churnedCustomers,
       churnRate,
       mrrChurnRate,
@@ -380,6 +395,7 @@ async function getProjectMetrics(projectId, startDate, endDate) {
         activeSubscriptions: 0,
         activeCustomers: 0,
         newCustomers: 0,
+        newSubscriptions: 0,
         churnedCustomers: 0,
       });
     }
@@ -399,6 +415,7 @@ async function getProjectMetrics(projectId, startDate, endDate) {
     agg.activeSubscriptions += snapshot.activeSubscriptions;
     agg.activeCustomers += snapshot.activeCustomers;
     agg.newCustomers += snapshot.newCustomers;
+    agg.newSubscriptions += snapshot.newSubscriptions;
     agg.churnedCustomers += snapshot.churnedCustomers;
   }
 

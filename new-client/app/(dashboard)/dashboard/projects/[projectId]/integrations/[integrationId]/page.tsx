@@ -200,7 +200,13 @@ export default function IntegrationPage({
               </CardHeader>
               <CardContent>
                 {metrics.history && metrics.history.length > 0 ? (
-                  <MrrMovementChart data={metrics.history} height={280} />
+                  <MrrMovementChart
+                    scope="integration"
+                    projectId={projectId}
+                    integrationId={integrationId}
+                    planId={null}
+                    height={280}
+                  />
                 ) : (
                   <div className="h-[280px] flex items-center justify-center text-muted-foreground">
                     Not enough data to display movement

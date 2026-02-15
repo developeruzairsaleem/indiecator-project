@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState, useCallback, useRef } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { getProjects, getProject, createProject, type Project } from '@/lib/api'
 
@@ -16,16 +16,19 @@ export function useProjects(): UseProjectsReturn {
   const [projects, setProjects] = useState<Project[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
-
-  const supabase = createClient()
+  const fetchingRef = useRef(false)
 
   const fetchProjects = useCallback(async () => {
+    if (fetchingRef.current) return
+    fetchingRef.current = true
+
     try {
       setIsLoading(true)
       setError(null)
 
+      const supabase = createClient()
       const { data: { session } } = await supabase.auth.getSession()
-      
+
       if (!session?.access_token) {
         setProjects([])
         return
@@ -37,12 +40,14 @@ export function useProjects(): UseProjectsReturn {
       setError(err instanceof Error ? err : new Error('Failed to fetch projects'))
     } finally {
       setIsLoading(false)
+      fetchingRef.current = false
     }
-  }, [supabase.auth])
+  }, [])
 
   const create = useCallback(async (name: string): Promise<Project> => {
+    const supabase = createClient()
     const { data: { session } } = await supabase.auth.getSession()
-    
+
     if (!session?.access_token) {
       throw new Error('Not authenticated')
     }
@@ -50,7 +55,7 @@ export function useProjects(): UseProjectsReturn {
     const project = await createProject(session.access_token, { name })
     setProjects(prev => [...prev, project])
     return project
-  }, [supabase.auth])
+  }, [])
 
   useEffect(() => {
     fetchProjects()
@@ -76,16 +81,19 @@ export function useProject(projectId: string): UseProjectReturn {
   const [project, setProject] = useState<Project | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
-
-  const supabase = createClient()
+  const fetchingRef = useRef(false)
 
   const fetchProject = useCallback(async () => {
+    if (fetchingRef.current) return
+    fetchingRef.current = true
+
     try {
       setIsLoading(true)
       setError(null)
 
+      const supabase = createClient()
       const { data: { session } } = await supabase.auth.getSession()
-      
+
       if (!session?.access_token) {
         setProject(null)
         return
@@ -97,8 +105,9 @@ export function useProject(projectId: string): UseProjectReturn {
       setError(err instanceof Error ? err : new Error('Failed to fetch project'))
     } finally {
       setIsLoading(false)
+      fetchingRef.current = false
     }
-  }, [supabase.auth, projectId])
+  }, [projectId])
 
   useEffect(() => {
     fetchProject()

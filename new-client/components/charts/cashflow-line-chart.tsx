@@ -28,7 +28,7 @@ function formatCurrency(value: number): string {
 
 function formatDate(dateStr: string): string {
     const date = new Date(dateStr)
-    return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+    return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })
 }
 
 function formatFullDate(dateStr: string): string {
@@ -36,7 +36,8 @@ function formatFullDate(dateStr: string): string {
     return date.toLocaleDateString('en-US', {
         month: 'long',
         day: 'numeric',
-        year: 'numeric'
+        year: 'numeric',
+        timeZone: 'UTC',
     })
 }
 

@@ -14,8 +14,7 @@ import {
 import { X } from 'lucide-react'
 import type { DailySnapshot } from '@/lib/api'
 import { cn } from '@/lib/utils'
-
-type TimeGranularity = 'days' | 'weeks' | 'months'
+import { type TimeGranularity, getWeekStart, getMonthStart, formatDate, formatFullDate } from '@/lib/chart-utils'
 type MetricType = 'mrr' | 'arr'
 
 interface MrrLineChartProps {
@@ -39,55 +38,6 @@ function formatCurrency(value: number): string {
 
 function formatFullCurrency(value: number): string {
   return `$${Math.round(value / 100).toLocaleString()}`
-}
-
-function formatDate(dateStr: string, granularity: TimeGranularity): string {
-  const date = new Date(dateStr)
-  switch (granularity) {
-    case 'months':
-      return date.toLocaleDateString('en-US', { month: 'short', year: '2-digit' })
-    case 'weeks':
-      // Show the week start date like "Jan 15"
-      return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-    default:
-      return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-  }
-}
-
-function formatFullDate(dateStr: string, granularity: TimeGranularity): string {
-  const date = new Date(dateStr)
-  switch (granularity) {
-    case 'months':
-      return date.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })
-    case 'weeks':
-      const weekStart = new Date(date)
-      const weekEnd = new Date(date)
-      weekEnd.setDate(weekEnd.getDate() + 6)
-      return `${weekStart.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} - ${weekEnd.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`
-    default:
-      return date.toLocaleDateString('en-US', { 
-        month: 'long', 
-        day: 'numeric', 
-        year: 'numeric' 
-      })
-  }
-}
-
-function getWeekNumber(date: Date): number {
-  const firstDayOfYear = new Date(date.getFullYear(), 0, 1)
-  const pastDaysOfYear = (date.getTime() - firstDayOfYear.getTime()) / 86400000
-  return Math.ceil((pastDaysOfYear + firstDayOfYear.getDay() + 1) / 7)
-}
-
-function getWeekStart(date: Date): Date {
-  const d = new Date(date)
-  const day = d.getDay()
-  const diff = d.getDate() - day + (day === 0 ? -6 : 1) // Monday start
-  return new Date(d.setDate(diff))
-}
-
-function getMonthStart(date: Date): Date {
-  return new Date(date.getFullYear(), date.getMonth(), 1)
 }
 
 interface AggregatedData {
@@ -144,11 +94,9 @@ function aggregateData(data: DailySnapshot[], granularity: TimeGranularity): Agg
     let key: string
     
     if (granularity === 'weeks') {
-      const weekStart = getWeekStart(date)
-      key = weekStart.toISOString().split('T')[0]
+      key = getWeekStart(date)
     } else {
-      const monthStart = getMonthStart(date)
-      key = monthStart.toISOString().split('T')[0]
+      key = getMonthStart(date)
     }
     
     if (!groups[key]) {

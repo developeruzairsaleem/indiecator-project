@@ -34,18 +34,17 @@ export function usePortfolioMetrics(period: string = '30d'): UseMetricsReturn {
   const [data, setData] = useState<MetricsData | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
-  const currentPeriodRef = useRef(period)
-
-  const supabase = createClient()
-
-  // Update ref when period changes
-  currentPeriodRef.current = period
+  const fetchingRef = useRef(false)
 
   const fetchMetrics = useCallback(async () => {
+    if (fetchingRef.current) return
+    fetchingRef.current = true
+
     try {
       setIsLoading(true)
       setError(null)
 
+      const supabase = createClient()
       const { data: { session } } = await supabase.auth.getSession()
 
       if (!session?.access_token) {
@@ -53,26 +52,26 @@ export function usePortfolioMetrics(period: string = '30d'): UseMetricsReturn {
         return
       }
 
-      const metricsData = await getPortfolioMetrics(session.access_token, currentPeriodRef.current)
+      const metricsData = await getPortfolioMetrics(session.access_token, period)
       setData(metricsData)
     } catch (err) {
       setError(err instanceof Error ? err : new Error('Failed to fetch metrics'))
     } finally {
       setIsLoading(false)
+      fetchingRef.current = false
     }
-  }, [supabase.auth])
+  }, [period])
 
-  // Refetch when period changes
   useEffect(() => {
     fetchMetrics()
-  }, [fetchMetrics, period])
+  }, [fetchMetrics])
 
   return {
     data,
     isLoading,
     error,
     refresh: fetchMetrics,
-    setPeriod: () => { }, // No-op since period comes from context
+    setPeriod: () => { },
     period,
   }
 }
@@ -81,11 +80,7 @@ export function useProjectMetrics(projectId: string, period: string = '30d'): Us
   const [data, setData] = useState<MetricsData | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
-  const currentPeriodRef = useRef(period)
-
-  const supabase = createClient()
-
-  currentPeriodRef.current = period
+  const fetchingRef = useRef(false)
 
   const fetchMetrics = useCallback(async () => {
     if (!projectId) {
@@ -93,11 +88,14 @@ export function useProjectMetrics(projectId: string, period: string = '30d'): Us
       setIsLoading(false)
       return
     }
+    if (fetchingRef.current) return
+    fetchingRef.current = true
 
     try {
       setIsLoading(true)
       setError(null)
 
+      const supabase = createClient()
       const { data: { session } } = await supabase.auth.getSession()
 
       if (!session?.access_token) {
@@ -105,18 +103,19 @@ export function useProjectMetrics(projectId: string, period: string = '30d'): Us
         return
       }
 
-      const metricsData = await getProjectMetrics(session.access_token, projectId, currentPeriodRef.current)
+      const metricsData = await getProjectMetrics(session.access_token, projectId, period)
       setData(metricsData)
     } catch (err) {
       setError(err instanceof Error ? err : new Error('Failed to fetch metrics'))
     } finally {
       setIsLoading(false)
+      fetchingRef.current = false
     }
-  }, [supabase.auth, projectId])
+  }, [projectId, period])
 
   useEffect(() => {
     fetchMetrics()
-  }, [fetchMetrics, period])
+  }, [fetchMetrics])
 
   return {
     data,
@@ -132,11 +131,7 @@ export function useIntegrationMetrics(integrationId: string, period: string = '3
   const [data, setData] = useState<MetricsData | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
-  const currentPeriodRef = useRef(period)
-
-  const supabase = createClient()
-
-  currentPeriodRef.current = period
+  const fetchingRef = useRef(false)
 
   const fetchMetrics = useCallback(async () => {
     if (!integrationId) {
@@ -144,11 +139,14 @@ export function useIntegrationMetrics(integrationId: string, period: string = '3
       setIsLoading(false)
       return
     }
+    if (fetchingRef.current) return
+    fetchingRef.current = true
 
     try {
       setIsLoading(true)
       setError(null)
 
+      const supabase = createClient()
       const { data: { session } } = await supabase.auth.getSession()
 
       if (!session?.access_token) {
@@ -156,18 +154,19 @@ export function useIntegrationMetrics(integrationId: string, period: string = '3
         return
       }
 
-      const metricsData = await getIntegrationMetrics(session.access_token, integrationId, currentPeriodRef.current)
+      const metricsData = await getIntegrationMetrics(session.access_token, integrationId, period)
       setData(metricsData)
     } catch (err) {
       setError(err instanceof Error ? err : new Error('Failed to fetch metrics'))
     } finally {
       setIsLoading(false)
+      fetchingRef.current = false
     }
-  }, [supabase.auth, integrationId])
+  }, [integrationId, period])
 
   useEffect(() => {
     fetchMetrics()
-  }, [fetchMetrics, period])
+  }, [fetchMetrics])
 
   return {
     data,
@@ -203,11 +202,7 @@ export function usePlanMetrics(priceId: string, period: string = '30d'): UsePlan
   const [data, setData] = useState<PlanMetricsData | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
-  const currentPeriodRef = useRef(period)
-
-  const supabase = createClient()
-
-  currentPeriodRef.current = period
+  const fetchingRef = useRef(false)
 
   const fetchMetrics = useCallback(async () => {
     if (!priceId) {
@@ -215,11 +210,14 @@ export function usePlanMetrics(priceId: string, period: string = '30d'): UsePlan
       setIsLoading(false)
       return
     }
+    if (fetchingRef.current) return
+    fetchingRef.current = true
 
     try {
       setIsLoading(true)
       setError(null)
 
+      const supabase = createClient()
       const { data: { session } } = await supabase.auth.getSession()
 
       if (!session?.access_token) {
@@ -227,18 +225,19 @@ export function usePlanMetrics(priceId: string, period: string = '30d'): UsePlan
         return
       }
 
-      const metricsData = await getPlanMetrics(session.access_token, priceId, currentPeriodRef.current)
+      const metricsData = await getPlanMetrics(session.access_token, priceId, period)
       setData(metricsData)
     } catch (err) {
       setError(err instanceof Error ? err : new Error('Failed to fetch plan metrics'))
     } finally {
       setIsLoading(false)
+      fetchingRef.current = false
     }
-  }, [supabase.auth, priceId])
+  }, [priceId, period])
 
   useEffect(() => {
     fetchMetrics()
-  }, [fetchMetrics, period])
+  }, [fetchMetrics])
 
   return {
     data,
@@ -265,8 +264,7 @@ export function useIntegrationPlans(integrationId: string): UseIntegrationPlansR
   const [plans, setPlans] = useState<Plan[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
-
-  const supabase = createClient()
+  const fetchingRef = useRef(false)
 
   const fetchPlans = useCallback(async () => {
     if (!integrationId) {
@@ -274,11 +272,14 @@ export function useIntegrationPlans(integrationId: string): UseIntegrationPlansR
       setIsLoading(false)
       return
     }
+    if (fetchingRef.current) return
+    fetchingRef.current = true
 
     try {
       setIsLoading(true)
       setError(null)
 
+      const supabase = createClient()
       const { data: { session } } = await supabase.auth.getSession()
 
       if (!session?.access_token) {
@@ -292,8 +293,9 @@ export function useIntegrationPlans(integrationId: string): UseIntegrationPlansR
       setError(err instanceof Error ? err : new Error('Failed to fetch plans'))
     } finally {
       setIsLoading(false)
+      fetchingRef.current = false
     }
-  }, [supabase.auth, integrationId])
+  }, [integrationId])
 
   useEffect(() => {
     fetchPlans()
@@ -342,25 +344,28 @@ export function useContextMetrics({
   const [data, setData] = useState<MetricsData | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
-
-  const supabase = createClient()
+  const fetchingRef = useRef(false)
 
   const fetchMetrics = useCallback(async () => {
+    if (fetchingRef.current) return
+    fetchingRef.current = true
+
     try {
       setIsLoading(true)
       setError(null)
 
+      const supabase = createClient()
       const { data: { session } } = await supabase.auth.getSession()
 
       if (!session?.access_token) {
         setData(null)
         setIsLoading(false)
+        fetchingRef.current = false
         return
       }
 
       let metricsData: MetricsData | null = null
 
-      // Fetch only the data needed based on scope
       switch (scope) {
         case 'plan':
           if (planId) {
@@ -393,8 +398,9 @@ export function useContextMetrics({
       setError(err instanceof Error ? err : new Error('Failed to fetch metrics'))
     } finally {
       setIsLoading(false)
+      fetchingRef.current = false
     }
-  }, [supabase.auth, scope, projectId, integrationId, planId, period])
+  }, [scope, projectId, integrationId, planId, period])
 
   useEffect(() => {
     fetchMetrics()
@@ -447,14 +453,17 @@ export function useCashflowBreakdown({
   const [data, setData] = useState<CashflowBreakdownData | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
-
-  const supabase = createClient()
+  const fetchingRef = useRef(false)
 
   const fetchData = useCallback(async () => {
+    if (fetchingRef.current) return
+    fetchingRef.current = true
+
     try {
       setIsLoading(true)
       setError(null)
 
+      const supabase = createClient()
       const { data: { session } } = await supabase.auth.getSession()
 
       if (!session?.access_token) {
@@ -462,7 +471,6 @@ export function useCashflowBreakdown({
         return
       }
 
-      // Dynamically import API functions to avoid circular deps
       const {
         getPortfolioCashflowBreakdown,
         getProjectCashflowBreakdown,
@@ -499,8 +507,9 @@ export function useCashflowBreakdown({
       setError(err instanceof Error ? err : new Error('Failed to fetch cashflow breakdown'))
     } finally {
       setIsLoading(false)
+      fetchingRef.current = false
     }
-  }, [supabase.auth, scope, projectId, integrationId, planId])
+  }, [scope, projectId, integrationId, planId])
 
   useEffect(() => {
     fetchData()

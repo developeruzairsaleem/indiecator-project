@@ -914,7 +914,9 @@ async function syncInvoices(integrationId, accessToken) {
           calculatedMrr,
           priceId: primaryPriceId, // Primary plan from line items
           status: invoice.status,
-          invoiceDate: new Date(invoice.created * 1000),
+          invoiceDate: invoice.period_start
+            ? new Date(invoice.period_start * 1000)
+            : new Date(invoice.created * 1000),
           paidAt: invoice.status_transitions?.paid_at
             ? new Date(invoice.status_transitions.paid_at * 1000)
             : null,

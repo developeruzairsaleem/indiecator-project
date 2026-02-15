@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState, useCallback, useRef } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { syncUser, type User } from '@/lib/api'
 import type { User as SupabaseUser } from '@supabase/supabase-js'
@@ -21,14 +21,17 @@ export function useUser(): UseUserReturn {
   const [supabaseUser, setSupabaseUser] = useState<SupabaseUser | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
-
-  const supabase = createClient()
+  const fetchingRef = useRef(false)
 
   const fetchUser = useCallback(async () => {
+    if (fetchingRef.current) return
+    fetchingRef.current = true
+
     try {
       setIsLoading(true)
       setError(null)
 
+      const supabase = createClient()
       const { data: { user: sbUser }, error: sbError } = await supabase.auth.getUser()
 
       if (sbError || !sbUser) {
@@ -39,11 +42,9 @@ export function useUser(): UseUserReturn {
 
       setSupabaseUser(sbUser)
 
-      // Get session for access token
       const { data: { session } } = await supabase.auth.getSession()
 
       if (session) {
-        // Sync user with our backend
         const syncedUser = await syncUser(session.access_token, {
           supabaseId: sbUser.id,
           email: sbUser.email!,
@@ -57,27 +58,30 @@ export function useUser(): UseUserReturn {
       setError(err instanceof Error ? err : new Error('Failed to fetch user'))
     } finally {
       setIsLoading(false)
+      fetchingRef.current = false
     }
-  }, [supabase])
+  }, [])
 
   useEffect(() => {
     fetchUser()
 
+    const supabase = createClient()
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      async (event, session) => {
+      async (event) => {
         if (event === 'SIGNED_OUT') {
           setUser(null)
           setSupabaseUser(null)
-        } else if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') {
+        } else if (event === 'SIGNED_IN') {
           fetchUser()
         }
+        // Don't refetch on TOKEN_REFRESHED — it causes cascading syncs
       }
     )
 
     return () => {
       subscription.unsubscribe()
     }
-  }, [fetchUser, supabase])
+  }, [fetchUser])
 
   // Calculate trial status
   const isTrialExpired = (() => {
@@ -87,7 +91,7 @@ export function useUser(): UseUserReturn {
     return new Date(user.trialEndsAt) < new Date()
   })()
 
-  const isSubscriptionActive = user?.subscriptionStatus === 'active' || 
+  const isSubscriptionActive = user?.subscriptionStatus === 'active' ||
     (user?.subscriptionStatus === 'trialing' && !isTrialExpired)
 
   const trialDaysRemaining = (() => {
