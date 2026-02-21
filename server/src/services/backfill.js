@@ -166,16 +166,19 @@ async function startBackfill(integrationId) {
     // PHASE 3: Movement Creation (single source of truth)
     // ============================================================
 
-    // 6. Create MRR movements from invoices
+    // 6. Create CHURN movements for subscriptions that ended
+    // Must run BEFORE createMovementsFromInvoices so that reactivations
+    // (customer churned then got a new subscription) are detected correctly
+    console.log("[Backfill] Step 6/9: Creating CHURN movements...");
+    stats.churnMovements = await createChurnMovements(integrationId);
+
+    // 7. Create MRR movements from invoices
     // This is the PRIMARY source of movements: NEW, EXPANSION, CONTRACTION
     // Uses line items for accurate previousPriceId/newPriceId tracking
-    console.log("[Backfill] Step 6/8: Creating MRR movements from invoices...");
+    // With CHURN already created, determineMovementType correctly returns
+    // REACTIVATION instead of NEW for returning customers
+    console.log("[Backfill] Step 7/9: Creating MRR movements from invoices...");
     stats.invoiceMovements = await createMovementsFromInvoices(integrationId);
-
-    // 7. Create CHURN movements for subscriptions that ended
-    // Must run AFTER createMovementsFromInvoices to avoid duplicates
-    console.log("[Backfill] Step 7/9: Creating CHURN movements...");
-    stats.churnMovements = await createChurnMovements(integrationId);
 
     // 8. Create NEW movements for active subs that have MRR but no movements
     // This catches subscriptions that never had a paid invoice (e.g., past_due)

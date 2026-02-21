@@ -211,6 +211,7 @@ export interface MrrMovementSummary {
   contractionFromMrr?: number
   contractionToSubscriptions?: number
   contractionFromSubscriptions?: number
+  reactivationSubscriptions?: number
 }
 
 export interface DailySnapshot {
@@ -241,6 +242,7 @@ export interface DailySnapshot {
   contractionFromMrr?: number
   contractionToSubscriptions?: number
   contractionFromSubscriptions?: number
+  reactivationSubscriptions?: number
 }
 
 export async function getPortfolioMetrics(token: string, period?: string): Promise<{

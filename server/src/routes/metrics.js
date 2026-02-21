@@ -117,7 +117,7 @@ function groupSnapshotsByDate(snapshots) {
         date: dateKey, mrr: 0, arr: 0, activeCustomers: 0, activeSubscriptions: 0,
         grossRevenue: 0, netRevenue: 0, fees: 0, refunds: 0,
         newMrr: 0, expansionMrr: 0, contractionMrr: 0, churnedMrr: 0, reactivationMrr: 0,
-        newSubscriptions: 0, newCustomers: 0, churnedSubscriptions: 0, expansionSubscriptions: 0, contractionSubscriptions: 0,
+        newSubscriptions: 0, newCustomers: 0, churnedSubscriptions: 0, expansionSubscriptions: 0, contractionSubscriptions: 0, reactivationSubscriptions: 0,
       };
     }
     const d = byDate[dateKey];
@@ -139,6 +139,7 @@ function groupSnapshotsByDate(snapshots) {
     d.churnedSubscriptions += s.churnedSubscriptions || 0;
     d.expansionSubscriptions += s.expansionSubscriptions || 0;
     d.contractionSubscriptions += s.contractionSubscriptions || 0;
+    d.reactivationSubscriptions += s.reactivationSubscriptions || 0;
   }
   return Object.values(byDate).sort((a, b) => a.date.localeCompare(b.date));
 }
@@ -573,6 +574,7 @@ router.get("/integration/:integrationId", authMiddleware, async (req, res) => {
       churnedSubscriptions: s.churnedSubscriptions || 0,
       expansionSubscriptions: s.expansionSubscriptions || 0,
       contractionSubscriptions: s.contractionSubscriptions || 0,
+      reactivationSubscriptions: s.reactivationSubscriptions || 0,
     }));
 
     res.json({ summary, movement, history });
@@ -885,6 +887,7 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
         contractionToSubscriptions: 0,
         contractionFromSubscriptions: 0,
         contractionSubscriptions: 0,
+        reactivationSubscriptions: 0,
       };
     }
 
@@ -918,6 +921,7 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
             break;
           case 'REACTIVATION':
             historyByDate[dateKey].reactivationMrr += m.newMrr;
+            historyByDate[dateKey].reactivationSubscriptions += 1;
             break;
           default: // EXPANSION or CONTRACTION landing here
             historyByDate[dateKey].expansionMrr += m.newMrr;

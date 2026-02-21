@@ -498,6 +498,7 @@ model DailySnapshot {
   churnedSubscriptions   Int @default(0) // Count of CHURN subscription movements today
   expansionSubscriptions   Int @default(0) // Count of EXPANSION subscription movements today
   contractionSubscriptions Int @default(0) // Count of CONTRACTION subscription movements today
+  reactivationSubscriptions Int @default(0) // Count of REACTIVATION subscription movements today
 
   // === RATES (calculated) ===
   // Why: Percentages are easier to compare than absolute numbers

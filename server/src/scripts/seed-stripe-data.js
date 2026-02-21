@@ -1,24 +1,40 @@
 /**
- * Seed Stripe Sandbox with Realistic SaaS Data
+ * Seed Stripe Sandbox + Database with Realistic SaaS Data
  *
- * This script:
- * 1. Deletes all existing customers/products from the connected Stripe account
- * 2. Creates 4 SaaS product tiers with monthly & annual prices
- * 3. Uses multiple Stripe Test Clocks (max 3 customers each) to simulate 12 months
- * 4. Cleans the local DB and triggers a full backfill
+ * HYBRID APPROACH (Option B):
+ * - Creates REAL Stripe objects (customers, products, prices, subscriptions)
+ *   visible to normal list APIs and persistent
+ * - Seeds database directly with 12 months of historical data
+ *   (invoices, charges, movements, snapshots with proper past dates)
+ *
+ * WHY HYBRID:
+ * Stripe doesn't support creating objects with past dates. Test Clocks can,
+ * but test clock customers are invisible to stripe.customers.list() and
+ * auto-delete after 30 days. So we create real Stripe objects for going-forward
+ * webhooks, and seed the DB directly for historical dashboard data.
+ *
+ * AFTER RUNNING:
+ * - Dashboard shows 12 months of realistic metrics immediately
+ * - Running backfill from UI later is safe (idempotent, won't corrupt data)
  *
  * Usage: cd server && node src/scripts/seed-stripe-data.js
  */
 
+require('dotenv').config();
 const Stripe = require('stripe');
-const { PrismaClient } = require('@prisma/client');
-
-const prisma = new PrismaClient();
+const prisma = require('../lib/prisma');
+const {
+  calculateMrr,
+  createMovementsFromInvoices,
+  createChurnMovements,
+  createMissingNewMovements,
+} = require('../services/backfill');
+const { createMrrMovement } = require('../services/mrrMovement');
+const { recalculateHistory } = require('../services/metrics');
 
 // ─── CONFIG ────────────────────────────────────────────────────────────────────
-const INTEGRATION_ID = '8df2475a-fd8f-4099-b5bd-0a3122197f06';
-const ACCESS_TOKEN = 'sk_test_REDACTED';
-const MAX_CUSTOMERS_PER_CLOCK = 3;
+const ACCESS_TOKEN =
+  'sk_test_REDACTED';
 
 const stripe = new Stripe(ACCESS_TOKEN, { apiVersion: '2023-10-16' });
 
@@ -29,63 +45,31 @@ function log(phase, msg) {
   console.log(`[${phase}] ${msg}`);
 }
 
-// ─── MULTI-CLOCK MANAGEMENT ───────────────────────────────────────────────────
-// Each clock can hold up to 3 customers. We create clocks lazily.
-const allClocks = []; // { id, customerCount, currentTime (unix seconds) }
-
-async function getOrCreateClock(currentFrozenTime) {
-  let clock = allClocks.find(c => c.customerCount < MAX_CUSTOMERS_PER_CLOCK);
-  if (!clock) {
-    const stripeClock = await stripe.testHelpers.testClocks.create({
-      frozen_time: currentFrozenTime,
-      name: `SaaS Sim Clock ${allClocks.length + 1}`,
-    });
-    clock = { id: stripeClock.id, customerCount: 0, currentTime: currentFrozenTime };
-    allClocks.push(clock);
-    log('CLOCK', `Created clock ${stripeClock.id} (#${allClocks.length}, frozen at ${new Date(currentFrozenTime * 1000).toISOString().split('T')[0]})`);
-  }
-  clock.customerCount++;
-  return clock.id;
-}
-
-async function advanceAllClocks(toTimestamp, label) {
-  // Only advance clocks that are behind the target
-  const clocksToAdvance = allClocks.filter(c => c.currentTime < toTimestamp);
-  if (clocksToAdvance.length === 0) return;
-
-  log('CLOCK', `Advancing ${clocksToAdvance.length} clock(s) to ${label} (${new Date(toTimestamp * 1000).toISOString().split('T')[0]})...`);
-
-  // Start all advances in parallel
-  await Promise.all(
-    clocksToAdvance.map(c =>
-      stripe.testHelpers.testClocks.advance(c.id, { frozen_time: toTimestamp })
-    )
+/**
+ * Get the 1st of month for a given month offset.
+ * monthIndex 0 = 12 months ago, monthIndex 11 = 1 month ago
+ */
+function getMonthDate(monthIndex) {
+  const now = new Date();
+  return new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 12 + monthIndex, 1)
   );
-
-  // Poll until ALL are ready
-  let attempts = 0;
-  while (true) {
-    await sleep(3000);
-    const statuses = await Promise.all(
-      clocksToAdvance.map(c => stripe.testHelpers.testClocks.retrieve(c.id))
-    );
-    const readyCount = statuses.filter(s => s.status === 'ready').length;
-    if (readyCount === clocksToAdvance.length) {
-      log('CLOCK', `  All ${clocksToAdvance.length} clock(s) ready.`);
-      break;
-    }
-    attempts++;
-    if (attempts > 60) throw new Error('Test clock advance timed out after 3 minutes');
-    if (attempts % 3 === 0) {
-      log('CLOCK', `  Still advancing... (${attempts * 3}s, ${readyCount}/${clocksToAdvance.length} ready)`);
-    }
-  }
-
-  // Update tracking
-  clocksToAdvance.forEach(c => { c.currentTime = toTimestamp; });
 }
 
-// ─── CUSTOMER NAMES ────────────────────────────────────────────────────────────
+/** Mid-month date for churn events (15th) */
+function getChurnDate(monthIndex) {
+  const d = getMonthDate(monthIndex);
+  d.setUTCDate(15);
+  return d;
+}
+
+// ─── PRODUCT / PRICE CONFIG ───────────────────────────────────────────────────
+const TIER_NAMES = ['Starter', 'Professional', 'Business', 'Enterprise'];
+const TIER_MONTHLY_CENTS = [2900, 7900, 19900, 49900];
+// Annual = monthly × 12 × 0.8 (20% discount)
+const TIER_ANNUAL_CENTS = [27840, 75840, 190080, 479040];
+
+// ─── CUSTOMER POOL (~100 customers) ──────────────────────────────────────────
 const CUSTOMER_POOL = [
   { name: 'Sarah Chen', email: 'sarah.chen@techstartup.io' },
   { name: 'Marcus Johnson', email: 'marcus@devflow.com' },
@@ -96,7 +80,7 @@ const CUSTOMER_POOL = [
   { name: 'Maria Santos', email: 'maria@codebridge.co' },
   { name: 'David Kim', email: 'david.kim@launchpad.dev' },
   { name: 'Emma Davis', email: 'emma@growthstack.io' },
-  { name: 'Ryan O\'Brien', email: 'ryan@metricshub.com' },
+  { name: "Ryan O'Brien", email: 'ryan@metricshub.com' },
   { name: 'Lisa Wang', email: 'lisa@apiforge.dev' },
   { name: 'Tom Anderson', email: 'tom@saasly.io' },
   { name: 'Yuki Tanaka', email: 'yuki@neonlabs.co' },
@@ -138,158 +122,199 @@ const CUSTOMER_POOL = [
   { name: 'Nora Kelly', email: 'nora@datacraft.dev' },
   { name: 'Finn Price', email: 'finn@deploykit.io' },
   { name: 'Ivy Richardson', email: 'ivy@appflow.co' },
+  // New customers (51–100)
+  { name: 'Theo Grant', email: 'theo@launchbase.io' },
+  { name: 'Mila Hernandez', email: 'mila@pixelship.co' },
+  { name: 'Oscar Lane', email: 'oscar@devcraft.dev' },
+  { name: 'Ella Fisher', email: 'ella@buildai.io' },
+  { name: 'Max Bennett', email: 'max@stackship.co' },
+  { name: 'Clara Wells', email: 'clara@formio.dev' },
+  { name: 'Hugo Palmer', email: 'hugo@applaunch.io' },
+  { name: 'Isla Mitchell', email: 'isla@synccraft.co' },
+  { name: 'Felix Howard', email: 'felix@dataship.dev' },
+  { name: 'Violet Ross', email: 'violet@cloudai.io' },
+  { name: 'Arthur Gray', email: 'arthur@pushbase.co' },
+  { name: 'Hazel Cook', email: 'hazel@devmetrics.dev' },
+  { name: 'Miles Perry', email: 'miles@growthship.io' },
+  { name: 'Luna Stewart', email: 'luna@pixelbase.co' },
+  { name: 'Jasper Wood', email: 'jasper@launchcraft.dev' },
+  { name: 'Willow Barnes', email: 'willow@appcraft.io' },
+  { name: 'Rowan Hayes', email: 'rowan@buildship.co' },
+  { name: 'Sage Butler', email: 'sage@codelaunch.dev' },
+  { name: 'River Graham', email: 'river@formbase.io' },
+  { name: 'Aurora Ellis', email: 'aurora@syncship.co' },
+  { name: 'Silas Fox', email: 'silas@datacraft.io' },
+  { name: 'Piper Warren', email: 'piper@cloudship.dev' },
+  { name: 'Jude Freeman', email: 'jude@devbase.io' },
+  { name: 'Wren Chapman', email: 'wren@stackcraft.co' },
+  { name: 'Quinn Hart', email: 'quinn@pushcraft.dev' },
+  { name: 'Blair Duncan', email: 'blair@apicraft.io' },
+  { name: 'Tate Gibson', email: 'tate@shipbase.co' },
+  { name: 'Reese Porter', email: 'reese@launchpad.dev' },
+  { name: 'Darcy Webb', email: 'darcy@growthcraft.io' },
+  { name: 'Fern Crawford', email: 'fern@buildcraft.co' },
+  { name: 'Lane Bishop', email: 'lane@codeflow.dev' },
+  { name: 'Skye Armstrong', email: 'skye@syncai.io' },
+  { name: 'Kit Dawson', email: 'kit@datalaunch.co' },
+  { name: 'Drew Spencer', email: 'drew@formcraft.dev' },
+  { name: 'Bryn Fletcher', email: 'bryn@appship.io' },
+  { name: 'Jules Pearson', email: 'jules@pushflow.co' },
+  { name: 'Avery Stone', email: 'avery@devship.dev' },
+  { name: 'Morgan Drake', email: 'morgan@cloudcraft.io' },
+  { name: 'Casey Blake', email: 'casey@stackai.co' },
+  { name: 'Jordan Riley', email: 'jordan@shipcraft.dev' },
+  { name: 'Robin Nash', email: 'robin@apibase.io' },
+  { name: 'Harper Dean', email: 'harper@launchflow.co' },
+  { name: 'Taylor West', email: 'taylor@codecraft.dev' },
+  { name: 'Jamie Cross', email: 'jamie@formship.io' },
+  { name: 'Alex Frost', email: 'alexf@buildbase.co' },
+  { name: 'Pat Monroe', email: 'pat@syncbase.dev' },
+  { name: 'Charlie Hale', email: 'charlie@datapush.io' },
+  { name: 'Sam Reeves', email: 'samr@growthbase.co' },
+  { name: 'Noel Watts', email: 'noel@pixelflow.dev' },
 ];
 let customerIndex = 0;
 
 // ─── MONTHLY ACTIVITY SCHEDULE ─────────────────────────────────────────────────
-// Each month defines: new customers (tier indices), upgrades, downgrades, churn, reactivations
+// new[] = tier indices for new monthly customers
+// annualNew[] = tier indices for new annual customers
 const MONTHLY_SCHEDULE = [
-  // M-12: 5 new
-  { new: [0, 0, 1, 0, 2], upgrades: 0, downgrades: 0, churn: 0, reactivations: 0 },
-  // M-11: 4 new, 1 upgrade
-  { new: [0, 1, 0, 2], upgrades: 1, downgrades: 0, churn: 0, reactivations: 0 },
-  // M-10: 5 new, 1 upgrade, 1 churn
-  { new: [0, 0, 1, 0, 2], upgrades: 1, downgrades: 0, churn: 1, reactivations: 0 },
-  // M-9: 4 new, 1 upgrade, 1 downgrade, 1 churn
-  { new: [1, 0, 0, 2], upgrades: 1, downgrades: 1, churn: 1, reactivations: 0 },
-  // M-8: 6 new, 2 upgrades, 1 churn
-  { new: [0, 0, 1, 0, 2, 2], upgrades: 2, downgrades: 0, churn: 1, reactivations: 0 },
-  // M-7: 5 new, 1 upgrade, 1 downgrade, 2 churn
-  { new: [0, 1, 0, 2, 2], upgrades: 1, downgrades: 1, churn: 2, reactivations: 0 },
-  // M-6: 4 new, 2 upgrades, 1 downgrade, 1 churn, 1 reactivation
-  { new: [0, 1, 0, 2], upgrades: 2, downgrades: 1, churn: 1, reactivations: 1 },
-  // M-5: 3 new, 1 upgrade, 2 churn
-  { new: [0, 0, 2], upgrades: 1, downgrades: 0, churn: 2, reactivations: 0 },
-  // M-4: 4 new, 2 upgrades, 1 downgrade, 1 churn
-  { new: [0, 1, 0, 2], upgrades: 2, downgrades: 1, churn: 1, reactivations: 0 },
-  // M-3: 5 new, 2 upgrades, 1 downgrade, 2 churn, 1 reactivation
-  { new: [0, 0, 1, 2, 2], upgrades: 2, downgrades: 1, churn: 2, reactivations: 1 },
-  // M-2: 3 new, 1 upgrade, 1 downgrade, 1 churn
-  { new: [0, 1, 2], upgrades: 1, downgrades: 1, churn: 1, reactivations: 0 },
-  // M-1: 3 new, 1 upgrade, 1 churn
-  { new: [0, 0, 2], upgrades: 1, downgrades: 0, churn: 1, reactivations: 0 },
+  { new: [0, 0, 1, 0, 2, 0, 1],    annualNew: [1, 2],       upgrades: 0, downgrades: 0, churn: 0, reactivations: 0 },
+  { new: [0, 1, 0, 2, 0, 0],        annualNew: [0, 1],       upgrades: 1, downgrades: 0, churn: 0, reactivations: 0 },
+  { new: [0, 0, 1, 0, 2, 1, 0],     annualNew: [2],          upgrades: 2, downgrades: 0, churn: 1, reactivations: 0 },
+  { new: [1, 0, 0, 2, 0],           annualNew: [0, 1],       upgrades: 2, downgrades: 1, churn: 2, reactivations: 0 },
+  { new: [0, 0, 1, 0, 2, 2, 0, 1],  annualNew: [1, 2],       upgrades: 3, downgrades: 1, churn: 2, reactivations: 0 },
+  { new: [0, 1, 0, 2, 2, 0],        annualNew: [0],          upgrades: 2, downgrades: 1, churn: 3, reactivations: 1 },
+  { new: [0, 1, 0, 2, 0],           annualNew: [1, 2],       upgrades: 3, downgrades: 2, churn: 2, reactivations: 1 },
+  { new: [0, 0, 2, 1, 0],           annualNew: [0, 1],       upgrades: 2, downgrades: 1, churn: 3, reactivations: 1 },
+  { new: [0, 1, 0, 2, 0, 1],        annualNew: [2],          upgrades: 3, downgrades: 1, churn: 2, reactivations: 1 },
+  { new: [0, 0, 1, 2, 2, 0],        annualNew: [1, 0],       upgrades: 2, downgrades: 2, churn: 3, reactivations: 2 },
+  { new: [0, 1, 2, 0],              annualNew: [1],          upgrades: 2, downgrades: 1, churn: 2, reactivations: 1 },
+  { new: [0, 0, 2, 1],              annualNew: [0, 2],       upgrades: 2, downgrades: 1, churn: 1, reactivations: 0 },
 ];
+
+// ─── TRACKING STRUCTURES ──────────────────────────────────────────────────────
+// Track full history of every customer for DB seeding
+const allCustomers = [];
+/*  Each entry: {
+      name, email, stripeCustomerId,
+      subs: [{
+        stripeSubId,
+        startMonth,            // 0-11
+        endMonth,              // null if still active, else month index
+        interval,              // 'month' or 'year'
+        tiers: [{month, tierIdx}]  // tier at start + any changes
+      }]
+    }
+*/
+const activePool = []; // { custIdx, subIdx, tierIndex, interval }
+const churnedPool = []; // { custIdx, subIdx, tierIndex, interval }
+
+// Stripe objects created in Phase 2
+const stripeProducts = {};      // tierIdx -> stripe product
+const stripePrices = {};        // tierIdx -> stripe monthly price
+const stripeAnnualPrices = {};  // tierIdx -> stripe annual price
 
 // ─── MAIN ──────────────────────────────────────────────────────────────────────
 async function main() {
   console.log('\n══════════════════════════════════════════════════');
-  console.log('  STRIPE SANDBOX SEED — Realistic SaaS Data');
-  console.log('  (Multi-clock: max 3 customers per clock)');
+  console.log('  STRIPE + DB SEED (Hybrid Option B)');
   console.log('══════════════════════════════════════════════════\n');
 
-  // ── PHASE 1: CLEANUP ──────────────────────────────────────────────────────
-  log('CLEANUP', 'Deleting all existing customers from Stripe...');
-  let deletedCount = 0;
+  // ════════════════════════════════════════════════════════════════════════════
+  // PHASE 1: CLEAN STRIPE
+  // ════════════════════════════════════════════════════════════════════════════
+  log('CLEAN', 'Deleting all test clocks...');
   let hasMore = true;
   while (hasMore) {
-    const customers = await stripe.customers.list({ limit: 100 });
-    if (customers.data.length === 0) break;
-    for (const cust of customers.data) {
-      await stripe.customers.del(cust.id);
-      deletedCount++;
+    const page = await stripe.testHelpers.testClocks.list({ limit: 100 });
+    if (page.data.length === 0) break;
+    for (const clock of page.data) {
+      try {
+        await stripe.testHelpers.testClocks.del(clock.id);
+      } catch (e) {
+        log('CLEAN', `  Could not delete clock ${clock.id}: ${e.message}`);
+      }
     }
-    hasMore = customers.has_more;
+    hasMore = page.has_more;
   }
-  log('CLEANUP', `Deleted ${deletedCount} customers (+ their subs/invoices/charges)`);
 
-  log('CLEANUP', 'Archiving all existing products...');
-  let archivedCount = 0;
+  log('CLEAN', 'Deleting all customers...');
+  let deletedCust = 0;
   hasMore = true;
   while (hasMore) {
-    const products = await stripe.products.list({ limit: 100, active: true });
-    if (products.data.length === 0) break;
-    for (const prod of products.data) {
-      await stripe.products.update(prod.id, { active: false });
-      archivedCount++;
+    const page = await stripe.customers.list({ limit: 100 });
+    if (page.data.length === 0) break;
+    for (const c of page.data) {
+      await stripe.customers.del(c.id);
+      deletedCust++;
     }
-    hasMore = products.has_more;
+    hasMore = page.has_more;
   }
-  log('CLEANUP', `Archived ${archivedCount} products`);
+  log('CLEAN', `  Deleted ${deletedCust} customers`);
 
-  // Delete any existing test clocks
-  let clockPage = await stripe.testHelpers.testClocks.list({ limit: 100 });
-  for (const clock of clockPage.data) {
-    try {
-      await stripe.testHelpers.testClocks.del(clock.id);
-      log('CLEANUP', `Deleted test clock ${clock.id}`);
-    } catch (e) {
-      log('CLEANUP', `Could not delete clock ${clock.id}: ${e.message}`);
+  log('CLEAN', 'Archiving all products...');
+  let archivedProd = 0;
+  hasMore = true;
+  while (hasMore) {
+    const page = await stripe.products.list({ limit: 100, active: true });
+    if (page.data.length === 0) break;
+    for (const p of page.data) {
+      await stripe.products.update(p.id, { active: false });
+      archivedProd++;
     }
+    hasMore = page.has_more;
+  }
+  log('CLEAN', `  Archived ${archivedProd} products`);
+
+  // ════════════════════════════════════════════════════════════════════════════
+  // PHASE 2: CREATE PRODUCTS + PRICES IN STRIPE (monthly + annual)
+  // ════════════════════════════════════════════════════════════════════════════
+  log('PRODUCTS', 'Creating 4 products with monthly + annual prices...');
+  for (let t = 0; t < 4; t++) {
+    const product = await stripe.products.create({
+      name: TIER_NAMES[t],
+      description: `${TIER_NAMES[t]} plan for SaaS businesses`,
+    });
+
+    const monthlyPrice = await stripe.prices.create({
+      product: product.id,
+      unit_amount: TIER_MONTHLY_CENTS[t],
+      currency: 'usd',
+      recurring: { interval: 'month' },
+      nickname: `${TIER_NAMES[t]} Monthly`,
+    });
+
+    const annualPrice = await stripe.prices.create({
+      product: product.id,
+      unit_amount: TIER_ANNUAL_CENTS[t],
+      currency: 'usd',
+      recurring: { interval: 'year' },
+      nickname: `${TIER_NAMES[t]} Annual`,
+    });
+
+    stripeProducts[t] = product;
+    stripePrices[t] = monthlyPrice;
+    stripeAnnualPrices[t] = annualPrice;
+    log('PRODUCTS', `  ${TIER_NAMES[t]}: $${TIER_MONTHLY_CENTS[t] / 100}/mo (${monthlyPrice.id}), $${TIER_ANNUAL_CENTS[t] / 100}/yr (${annualPrice.id})`);
   }
 
-  // ── PHASE 2: CREATE PRODUCTS & PRICES ─────────────────────────────────────
-  log('PRODUCTS', 'Creating SaaS products and prices...');
-
-  const starterProduct = await stripe.products.create({ name: 'Starter', description: 'For individuals and small projects' });
-  const proProduct = await stripe.products.create({ name: 'Professional', description: 'For growing teams' });
-  const businessProduct = await stripe.products.create({ name: 'Business', description: 'For scaling companies' });
-  const enterpriseProduct = await stripe.products.create({ name: 'Enterprise', description: 'For large organizations' });
-
-  const prices = {
-    starterMonthly: await stripe.prices.create({ product: starterProduct.id, unit_amount: 2900, currency: 'usd', recurring: { interval: 'month' }, nickname: 'Starter Monthly' }),
-    starterAnnual: await stripe.prices.create({ product: starterProduct.id, unit_amount: 29000, currency: 'usd', recurring: { interval: 'year' }, nickname: 'Starter Annual' }),
-    proMonthly: await stripe.prices.create({ product: proProduct.id, unit_amount: 7900, currency: 'usd', recurring: { interval: 'month' }, nickname: 'Professional Monthly' }),
-    proAnnual: await stripe.prices.create({ product: proProduct.id, unit_amount: 79000, currency: 'usd', recurring: { interval: 'year' }, nickname: 'Professional Annual' }),
-    businessMonthly: await stripe.prices.create({ product: businessProduct.id, unit_amount: 19900, currency: 'usd', recurring: { interval: 'month' }, nickname: 'Business Monthly' }),
-    businessAnnual: await stripe.prices.create({ product: businessProduct.id, unit_amount: 199000, currency: 'usd', recurring: { interval: 'year' }, nickname: 'Business Annual' }),
-    enterpriseMonthly: await stripe.prices.create({ product: enterpriseProduct.id, unit_amount: 49900, currency: 'usd', recurring: { interval: 'month' }, nickname: 'Enterprise Monthly' }),
-    enterpriseAnnual: await stripe.prices.create({ product: enterpriseProduct.id, unit_amount: 499000, currency: 'usd', recurring: { interval: 'year' }, nickname: 'Enterprise Annual' }),
-  };
-
-  // Tier order for upgrades/downgrades (monthly prices only)
-  const tiers = [
-    prices.starterMonthly,
-    prices.proMonthly,
-    prices.businessMonthly,
-    prices.enterpriseMonthly,
-  ];
-
-  // Plan distribution for new customers: index into tiers
-  const planForTier = (tierIdx) => {
-    if (tierIdx === 3) return prices.enterpriseMonthly;
-    // 20% chance of annual for non-enterprise
-    if (Math.random() < 0.2) {
-      return [prices.starterAnnual, prices.proAnnual, prices.businessAnnual][tierIdx];
-    }
-    return tiers[tierIdx];
-  };
-
-  log('PRODUCTS', `Created 4 products with 8 prices`);
-
-  // ── PHASE 3: START DATE CALCULATION ──────────────────────────────────────
-  const startDate = new Date();
-  startDate.setUTCMonth(startDate.getUTCMonth() - 12);
-  startDate.setUTCDate(1);
-  startDate.setUTCHours(10, 0, 0, 0);
-  const startTimestamp = Math.floor(startDate.getTime() / 1000);
-
-  log('SIM', `Simulation starts at ${startDate.toISOString().split('T')[0]}`);
-
-  // ── PHASE 4: MONTH-BY-MONTH SIMULATION ────────────────────────────────────
-  const activeSubscriptions = [];
-  const canceledCustomers = [];
+  // ════════════════════════════════════════════════════════════════════════════
+  // PHASE 3: SIMULATE 12 MONTHS IN STRIPE (with full tracking)
+  // ════════════════════════════════════════════════════════════════════════════
+  log('SIM', 'Starting 12-month customer simulation...\n');
 
   for (let month = 0; month < MONTHLY_SCHEDULE.length; month++) {
     const schedule = MONTHLY_SCHEDULE[month];
-    const monthDate = new Date(startDate);
-    monthDate.setUTCMonth(monthDate.getUTCMonth() + month);
-    const monthTimestamp = Math.floor(monthDate.getTime() / 1000);
-    const monthLabel = monthDate.toISOString().split('T')[0].slice(0, 7);
+    console.log(`── Month ${month + 1}/12 (${getMonthDate(month).toISOString().slice(0, 7)}) ──`);
 
-    console.log(`\n── Month ${monthLabel} ──────────────────────────────────`);
-
-    // 1. Create new customers and their subscriptions
-    for (const tierIdx of schedule.new) {
+    // Helper to create a new customer with a subscription
+    async function createNewCustomer(tierIdx, interval) {
       if (customerIndex >= CUSTOMER_POOL.length) {
         log('WARN', 'Ran out of customer names');
-        break;
+        return;
       }
       const info = CUSTOMER_POOL[customerIndex++];
-
-      // Get a clock with capacity (creates new one if needed, frozen at current month)
-      const clockId = await getOrCreateClock(monthTimestamp);
-
-      // Create test payment method + customer
       const pm = await stripe.paymentMethods.create({
         type: 'card',
         card: { token: 'tok_visa' },
@@ -297,140 +322,641 @@ async function main() {
       const customer = await stripe.customers.create({
         name: info.name,
         email: info.email,
-        test_clock: clockId,
         payment_method: pm.id,
         invoice_settings: { default_payment_method: pm.id },
       });
 
-      const price = planForTier(tierIdx);
+      const priceObj = interval === 'year' ? stripeAnnualPrices[tierIdx] : stripePrices[tierIdx];
       const sub = await stripe.subscriptions.create({
         customer: customer.id,
-        items: [{ price: price.id }],
+        items: [{ price: priceObj.id }],
       });
 
-      activeSubscriptions.push({
-        customerId: customer.id,
-        customerName: info.name,
-        subscriptionId: sub.id,
-        tierIndex: tierIdx,
-        priceId: price.id,
+      const custIdx = allCustomers.length;
+      allCustomers.push({
+        name: info.name,
+        email: info.email,
+        stripeCustomerId: customer.id,
+        subs: [{
+          stripeSubId: sub.id,
+          startMonth: month,
+          endMonth: null,
+          interval,
+          tiers: [{ month, tierIdx }],
+        }],
       });
-      log('NEW', `${info.name} → ${['Starter', 'Pro', 'Business', 'Enterprise'][tierIdx]} (${price.nickname})`);
+      activePool.push({ custIdx, subIdx: 0, tierIndex: tierIdx, interval });
+
+      const amount = interval === 'year' ? TIER_ANNUAL_CENTS[tierIdx] : TIER_MONTHLY_CENTS[tierIdx];
+      const label = interval === 'year' ? '/yr' : '/mo';
+      log('NEW', `${info.name} → ${TIER_NAMES[tierIdx]} ${interval === 'year' ? 'Annual' : 'Monthly'} ($${amount / 100}${label})`);
+      await sleep(50);
     }
 
-    // 2. Upgrades
-    const upgradeable = activeSubscriptions.filter(s => s.tierIndex < 3);
+    // 1. New monthly customers
+    for (const tierIdx of schedule.new) {
+      await createNewCustomer(tierIdx, 'month');
+    }
+
+    // 1b. New annual customers
+    for (const tierIdx of (schedule.annualNew || [])) {
+      await createNewCustomer(tierIdx, 'year');
+    }
+
+    // 2. Upgrades (keep same interval)
+    const upgradeable = activePool.filter((e) => e.tierIndex < 3);
     for (let i = 0; i < schedule.upgrades && upgradeable.length > 0; i++) {
       const idx = Math.floor(Math.random() * upgradeable.length);
       const entry = upgradeable.splice(idx, 1)[0];
-      const newTierIdx = Math.min(entry.tierIndex + 1, 3);
-      const newPrice = tiers[newTierIdx];
+      const newTier = Math.min(entry.tierIndex + 1, 3);
+      const cust = allCustomers[entry.custIdx];
+      const subData = cust.subs[entry.subIdx];
 
-      const sub = await stripe.subscriptions.retrieve(entry.subscriptionId);
-      await stripe.subscriptions.update(entry.subscriptionId, {
-        items: [{ id: sub.items.data[0].id, price: newPrice.id }],
-        proration_behavior: 'create_prorations',
+      const priceObj = entry.interval === 'year' ? stripeAnnualPrices[newTier] : stripePrices[newTier];
+      const sub = await stripe.subscriptions.retrieve(subData.stripeSubId);
+      await stripe.subscriptions.update(subData.stripeSubId, {
+        items: [{ id: sub.items.data[0].id, price: priceObj.id }],
+        proration_behavior: 'none',
       });
 
-      log('UPGRADE', `${entry.customerName}: ${['Starter', 'Pro', 'Business', 'Enterprise'][entry.tierIndex]} → ${['Starter', 'Pro', 'Business', 'Enterprise'][newTierIdx]}`);
-      entry.tierIndex = newTierIdx;
-      entry.priceId = newPrice.id;
+      subData.tiers.push({ month, tierIdx: newTier });
+      const oldTierName = TIER_NAMES[entry.tierIndex];
+      entry.tierIndex = newTier;
+      log('UPGRADE', `${cust.name}: ${oldTierName} → ${TIER_NAMES[newTier]} (${entry.interval})`);
     }
 
-    // 3. Downgrades
-    const downgradeable = activeSubscriptions.filter(s => s.tierIndex > 0);
+    // 3. Downgrades (keep same interval)
+    const downgradeable = activePool.filter((e) => e.tierIndex > 0);
     for (let i = 0; i < schedule.downgrades && downgradeable.length > 0; i++) {
       const idx = Math.floor(Math.random() * downgradeable.length);
       const entry = downgradeable.splice(idx, 1)[0];
-      const newTierIdx = Math.max(entry.tierIndex - 1, 0);
-      const newPrice = tiers[newTierIdx];
+      const newTier = Math.max(entry.tierIndex - 1, 0);
+      const cust = allCustomers[entry.custIdx];
+      const subData = cust.subs[entry.subIdx];
 
-      const sub = await stripe.subscriptions.retrieve(entry.subscriptionId);
-      await stripe.subscriptions.update(entry.subscriptionId, {
-        items: [{ id: sub.items.data[0].id, price: newPrice.id }],
-        proration_behavior: 'create_prorations',
+      const priceObj = entry.interval === 'year' ? stripeAnnualPrices[newTier] : stripePrices[newTier];
+      const sub = await stripe.subscriptions.retrieve(subData.stripeSubId);
+      await stripe.subscriptions.update(subData.stripeSubId, {
+        items: [{ id: sub.items.data[0].id, price: priceObj.id }],
+        proration_behavior: 'none',
       });
 
-      log('DOWNGRADE', `${entry.customerName}: ${['Starter', 'Pro', 'Business', 'Enterprise'][entry.tierIndex]} → ${['Starter', 'Pro', 'Business', 'Enterprise'][newTierIdx]}`);
-      entry.tierIndex = newTierIdx;
-      entry.priceId = newPrice.id;
+      subData.tiers.push({ month, tierIdx: newTier });
+      const oldTierName = TIER_NAMES[entry.tierIndex];
+      entry.tierIndex = newTier;
+      log('DOWNGRADE', `${cust.name}: ${oldTierName} → ${TIER_NAMES[newTier]} (${entry.interval})`);
     }
 
     // 4. Churn
-    for (let i = 0; i < schedule.churn && activeSubscriptions.length > 0; i++) {
-      const idx = Math.floor(Math.random() * activeSubscriptions.length);
-      const entry = activeSubscriptions.splice(idx, 1)[0];
-      await stripe.subscriptions.cancel(entry.subscriptionId);
-      canceledCustomers.push(entry);
-      log('CHURN', `${entry.customerName} canceled (was ${['Starter', 'Pro', 'Business', 'Enterprise'][entry.tierIndex]})`);
+    for (let i = 0; i < schedule.churn && activePool.length > 0; i++) {
+      const idx = Math.floor(Math.random() * activePool.length);
+      const entry = activePool.splice(idx, 1)[0];
+      const cust = allCustomers[entry.custIdx];
+      const subData = cust.subs[entry.subIdx];
+
+      await stripe.subscriptions.cancel(subData.stripeSubId);
+      subData.endMonth = month;
+      churnedPool.push(entry);
+      log('CHURN', `${cust.name} canceled (was ${TIER_NAMES[entry.tierIndex]} ${entry.interval})`);
     }
 
-    // 5. Reactivations
-    for (let i = 0; i < schedule.reactivations && canceledCustomers.length > 0; i++) {
-      const idx = Math.floor(Math.random() * canceledCustomers.length);
-      const entry = canceledCustomers.splice(idx, 1)[0];
-      const reactiveTierIdx = Math.max(0, entry.tierIndex - (Math.random() < 0.5 ? 1 : 0));
-      const price = tiers[reactiveTierIdx];
+    // 5. Reactivations (70% monthly, 30% annual)
+    for (let i = 0; i < schedule.reactivations && churnedPool.length > 0; i++) {
+      const idx = Math.floor(Math.random() * churnedPool.length);
+      const entry = churnedPool.splice(idx, 1)[0];
+      const cust = allCustomers[entry.custIdx];
+      const reactiveTier = Math.max(0, entry.tierIndex - (Math.random() < 0.5 ? 1 : 0));
+      const reactivateInterval = Math.random() < 0.7 ? 'month' : 'year';
 
+      const priceObj = reactivateInterval === 'year' ? stripeAnnualPrices[reactiveTier] : stripePrices[reactiveTier];
       const sub = await stripe.subscriptions.create({
-        customer: entry.customerId,
-        items: [{ price: price.id }],
+        customer: cust.stripeCustomerId,
+        items: [{ price: priceObj.id }],
       });
 
-      activeSubscriptions.push({
-        ...entry,
-        subscriptionId: sub.id,
-        tierIndex: reactiveTierIdx,
-        priceId: price.id,
+      const newSubIdx = cust.subs.length;
+      cust.subs.push({
+        stripeSubId: sub.id,
+        startMonth: month,
+        endMonth: null,
+        interval: reactivateInterval,
+        tiers: [{ month, tierIdx: reactiveTier }],
       });
-      log('REACTIVATION', `${entry.customerName} reactivated → ${['Starter', 'Pro', 'Business', 'Enterprise'][reactiveTierIdx]}`);
+      activePool.push({ custIdx: entry.custIdx, subIdx: newSubIdx, tierIndex: reactiveTier, interval: reactivateInterval });
+      log('REACTIVATION', `${cust.name} reactivated → ${TIER_NAMES[reactiveTier]} ${reactivateInterval === 'year' ? 'Annual' : 'Monthly'}`);
     }
 
-    // 6. Advance ALL clocks to next month
-    const nextMonth = new Date(startDate);
-    nextMonth.setUTCMonth(nextMonth.getUTCMonth() + month + 1);
-    const nextTimestamp = Math.floor(nextMonth.getTime() / 1000);
-    const nextLabel = nextMonth.toISOString().split('T')[0].slice(0, 7);
-    await advanceAllClocks(nextTimestamp, nextLabel);
-
-    log('STATS', `Active: ${activeSubscriptions.length}, Canceled: ${canceledCustomers.length}, Clocks: ${allClocks.length}`);
+    log('STATS', `Active: ${activePool.length}, Churned: ${churnedPool.length}`);
   }
 
-  // ── PHASE 5: ADVANCE TO PRESENT ──────────────────────────────────────────
-  const now = new Date();
-  now.setUTCHours(10, 0, 0, 0);
-  await advanceAllClocks(Math.floor(now.getTime() / 1000), 'present');
-  log('CLOCK', 'All clocks advanced to present time');
+  // ════════════════════════════════════════════════════════════════════════════
+  // PHASE 4: VERIFY STRIPE
+  // ════════════════════════════════════════════════════════════════════════════
+  const checkCust = await stripe.customers.list({ limit: 1 });
+  const checkSubs = await stripe.subscriptions.list({ limit: 1, status: 'all' });
+  log('VERIFY', `customers.list(): ${checkCust.data.length > 0 ? 'OK' : 'EMPTY!'}`);
+  log('VERIFY', `subscriptions.list(): ${checkSubs.data.length > 0 ? 'OK' : 'EMPTY!'}`);
 
-  // ── PHASE 6: CLEAN DB & RE-BACKFILL ──────────────────────────────────────
-  log('DB', 'Clearing existing DB records for this integration...');
+  // ════════════════════════════════════════════════════════════════════════════
+  // PHASE 5: FIND INTEGRATION
+  // ════════════════════════════════════════════════════════════════════════════
+  log('DB', 'Looking up Stripe integration...');
+  const integration = await prisma.integration.findFirst({
+    where: { provider: 'stripe', isActive: true },
+  });
+  if (!integration) {
+    throw new Error(
+      'No active Stripe integration found. Connect Stripe from the UI first.'
+    );
+  }
+  const integrationId = integration.id;
+  log('DB', `  Found integration ${integrationId} (${integration.platformId})`);
 
-  await prisma.mrrMovement.deleteMany({ where: { integrationId: INTEGRATION_ID } });
-  await prisma.dailySnapshot.deleteMany({ where: { integrationId: INTEGRATION_ID } });
-  await prisma.invoiceLineItem.deleteMany({ where: { invoice: { integrationId: INTEGRATION_ID } } });
-  await prisma.charge.deleteMany({ where: { integrationId: INTEGRATION_ID } });
-  await prisma.invoice.deleteMany({ where: { integrationId: INTEGRATION_ID } });
-  await prisma.subscription.deleteMany({ where: { integrationId: INTEGRATION_ID } });
-  await prisma.customer.deleteMany({ where: { integrationId: INTEGRATION_ID } });
-  await prisma.price.deleteMany({ where: { integrationId: INTEGRATION_ID } });
-  await prisma.product.deleteMany({ where: { integrationId: INTEGRATION_ID } });
+  // ════════════════════════════════════════════════════════════════════════════
+  // PHASE 6: CLEAN DB
+  // ════════════════════════════════════════════════════════════════════════════
+  log('DB_CLEAN', 'Deleting existing data for this integration...');
+  await prisma.mrrMovement.deleteMany({ where: { integrationId } });
+  await prisma.dailySnapshot.deleteMany({ where: { integrationId } });
+  await prisma.syncJob.deleteMany({ where: { integrationId } });
+  await prisma.invoice.deleteMany({ where: { integrationId } });
+  await prisma.charge.deleteMany({ where: { integrationId } });
+  await prisma.subscription.deleteMany({ where: { integrationId } });
+  await prisma.customer.deleteMany({ where: { integrationId } });
+  await prisma.price.deleteMany({ where: { integrationId } });
+  await prisma.product.deleteMany({ where: { integrationId } });
+  log('DB_CLEAN', '  Done');
 
-  log('DB', 'DB cleared. Starting backfill...');
+  // ════════════════════════════════════════════════════════════════════════════
+  // PHASE 7: SEED PRODUCTS + PRICES TO DB (monthly + annual)
+  // ════════════════════════════════════════════════════════════════════════════
+  log('DB_SEED', 'Seeding products and prices (monthly + annual)...');
+  // dbPriceMap[tierIdx] = { month: { dbPriceId, stripePriceId }, year: { dbPriceId, stripePriceId } }
+  const dbPriceMap = {};
 
-  const { startBackfill } = require('../services/backfill');
-  await startBackfill(INTEGRATION_ID, ACCESS_TOKEN);
+  for (let t = 0; t < 4; t++) {
+    const prod = stripeProducts[t];
 
-  log('DONE', 'Backfill complete!');
+    const dbProduct = await prisma.product.create({
+      data: {
+        platformId: prod.id,
+        integrationId,
+        name: prod.name,
+        description: prod.description,
+        isActive: true,
+      },
+    });
 
-  // ── SUMMARY ───────────────────────────────────────────────────────────────
+    // Monthly price
+    const monthlyPrice = stripePrices[t];
+    const dbMonthlyPrice = await prisma.price.create({
+      data: {
+        platformId: monthlyPrice.id,
+        integrationId,
+        productId: dbProduct.id,
+        nickname: monthlyPrice.nickname,
+        amount: TIER_MONTHLY_CENTS[t],
+        currency: 'usd',
+        interval: 'month',
+        intervalCount: 1,
+        isActive: true,
+      },
+    });
+
+    // Annual price
+    const annualPrice = stripeAnnualPrices[t];
+    const dbAnnualPrice = await prisma.price.create({
+      data: {
+        platformId: annualPrice.id,
+        integrationId,
+        productId: dbProduct.id,
+        nickname: annualPrice.nickname,
+        amount: TIER_ANNUAL_CENTS[t],
+        currency: 'usd',
+        interval: 'year',
+        intervalCount: 1,
+        isActive: true,
+      },
+    });
+
+    dbPriceMap[t] = {
+      month: { dbPriceId: dbMonthlyPrice.id, stripePriceId: monthlyPrice.id },
+      year: { dbPriceId: dbAnnualPrice.id, stripePriceId: annualPrice.id },
+    };
+    log('DB_SEED', `  ${TIER_NAMES[t]}: monthly ${dbMonthlyPrice.id}, annual ${dbAnnualPrice.id}`);
+  }
+
+  // ════════════════════════════════════════════════════════════════════════════
+  // PHASE 8: SEED CUSTOMERS TO DB
+  // ════════════════════════════════════════════════════════════════════════════
+  log('DB_SEED', `Seeding ${allCustomers.length} customers...`);
+  const dbCustomerMap = {}; // stripeCustomerId -> dbCustomerId
+
+  for (const cust of allCustomers) {
+    const earliestMonth = cust.subs[0].startMonth;
+    const dbCustomer = await prisma.customer.create({
+      data: {
+        platformId: cust.stripeCustomerId,
+        integrationId,
+        email: cust.email,
+        name: cust.name,
+        platformCreatedAt: getMonthDate(earliestMonth),
+      },
+    });
+    dbCustomerMap[cust.stripeCustomerId] = dbCustomer.id;
+  }
+
+  // ════════════════════════════════════════════════════════════════════════════
+  // PHASE 9: SEED SUBSCRIPTIONS TO DB
+  // ════════════════════════════════════════════════════════════════════════════
+  log('DB_SEED', 'Seeding subscriptions...');
+  const dbSubMap = {}; // stripeSubId -> dbSubId
+  let totalSubs = 0;
+
+  for (const cust of allCustomers) {
+    for (const sub of cust.subs) {
+      const finalTier = sub.tiers[sub.tiers.length - 1].tierIdx;
+      const isCanceled = sub.endMonth !== null;
+      const interval = sub.interval;
+      const amountCents = interval === 'year' ? TIER_ANNUAL_CENTS[finalTier] : TIER_MONTHLY_CENTS[finalTier];
+      const mrr = calculateMrr(amountCents, interval, 1, 1);
+
+      const dbSub = await prisma.subscription.create({
+        data: {
+          platformId: sub.stripeSubId,
+          integrationId,
+          customerId: dbCustomerMap[cust.stripeCustomerId],
+          priceId: dbPriceMap[finalTier][interval].dbPriceId,
+          status: isCanceled ? 'canceled' : 'active',
+          amount: amountCents,
+          currency: 'usd',
+          interval,
+          intervalCount: 1,
+          quantity: 1,
+          mrr: isCanceled ? 0 : mrr,
+          startedAt: getMonthDate(sub.startMonth),
+          canceledAt: isCanceled ? getChurnDate(sub.endMonth) : null,
+          endedAt: isCanceled ? getChurnDate(sub.endMonth) : null,
+        },
+      });
+
+      dbSubMap[sub.stripeSubId] = dbSub.id;
+      totalSubs++;
+    }
+  }
+  log('DB_SEED', `  Seeded ${totalSubs} subscriptions`);
+
+  // ════════════════════════════════════════════════════════════════════════════
+  // PHASE 10: SEED HISTORICAL INVOICES + LINE ITEMS
+  // ════════════════════════════════════════════════════════════════════════════
+  log('DB_SEED', 'Seeding historical invoices and line items...');
+  let totalInvoices = 0;
+  let totalLineItems = 0;
+
+  for (const cust of allCustomers) {
+    for (const sub of cust.subs) {
+      const interval = sub.interval;
+      const lastMonth = sub.endMonth !== null ? sub.endMonth : 11;
+
+      if (interval === 'year') {
+        // Annual subs: 1 invoice at start (and every 12 months if long enough)
+        for (let month = sub.startMonth; month <= lastMonth; month += 12) {
+          let tierIdx = sub.tiers[0].tierIdx;
+          for (const change of sub.tiers) {
+            if (change.month <= month) tierIdx = change.tierIdx;
+          }
+
+          const amount = TIER_ANNUAL_CENTS[tierIdx];
+          const mrr = calculateMrr(amount, 'year', 1, 1);
+          const invoiceDate = getMonthDate(month);
+          const billingReason = month === sub.startMonth ? 'subscription_create' : 'subscription_cycle';
+
+          const dbInvoice = await prisma.invoice.create({
+            data: {
+              platformId: `seed_inv_${cust.stripeCustomerId}_${sub.stripeSubId}_m${month}`,
+              integrationId,
+              customerId: dbCustomerMap[cust.stripeCustomerId],
+              billingReason,
+              subscriptionPlatformId: sub.stripeSubId,
+              amountDue: amount,
+              amountPaid: amount,
+              subtotal: amount,
+              total: amount,
+              currency: 'usd',
+              calculatedMrr: mrr,
+              priceId: dbPriceMap[tierIdx].year.dbPriceId,
+              status: 'paid',
+              invoiceDate,
+              paidAt: invoiceDate,
+              periodStart: invoiceDate,
+              periodEnd: new Date(
+                Date.UTC(
+                  invoiceDate.getUTCFullYear(),
+                  invoiceDate.getUTCMonth() + 12,
+                  1
+                )
+              ),
+            },
+          });
+
+          await prisma.invoiceLineItem.create({
+            data: {
+              platformId: `seed_li_${cust.stripeCustomerId}_${sub.stripeSubId}_m${month}`,
+              invoiceId: dbInvoice.id,
+              priceId: dbPriceMap[tierIdx].year.dbPriceId,
+              pricePlatformId: dbPriceMap[tierIdx].year.stripePriceId,
+              unitAmount: amount,
+              quantity: 1,
+              interval: 'year',
+              intervalCount: 1,
+              isProration: false,
+              isSubscription: true,
+              calculatedMrr: mrr,
+              amount,
+              description: `${TIER_NAMES[tierIdx]} Annual`,
+            },
+          });
+
+          totalInvoices++;
+          totalLineItems++;
+        }
+      } else {
+        // Monthly subs: 1 invoice per month
+        for (let month = sub.startMonth; month <= lastMonth; month++) {
+          let tierIdx = sub.tiers[0].tierIdx;
+          for (const change of sub.tiers) {
+            if (change.month <= month) tierIdx = change.tierIdx;
+          }
+
+          const amount = TIER_MONTHLY_CENTS[tierIdx];
+          const mrr = calculateMrr(amount, 'month', 1, 1);
+          const invoiceDate = getMonthDate(month);
+          const billingReason = month === sub.startMonth ? 'subscription_create' : 'subscription_cycle';
+
+          const dbInvoice = await prisma.invoice.create({
+            data: {
+              platformId: `seed_inv_${cust.stripeCustomerId}_${sub.stripeSubId}_m${month}`,
+              integrationId,
+              customerId: dbCustomerMap[cust.stripeCustomerId],
+              billingReason,
+              subscriptionPlatformId: sub.stripeSubId,
+              amountDue: amount,
+              amountPaid: amount,
+              subtotal: amount,
+              total: amount,
+              currency: 'usd',
+              calculatedMrr: mrr,
+              priceId: dbPriceMap[tierIdx].month.dbPriceId,
+              status: 'paid',
+              invoiceDate,
+              paidAt: invoiceDate,
+              periodStart: invoiceDate,
+              periodEnd: new Date(
+                Date.UTC(
+                  invoiceDate.getUTCFullYear(),
+                  invoiceDate.getUTCMonth() + 1,
+                  1
+                )
+              ),
+            },
+          });
+
+          await prisma.invoiceLineItem.create({
+            data: {
+              platformId: `seed_li_${cust.stripeCustomerId}_${sub.stripeSubId}_m${month}`,
+              invoiceId: dbInvoice.id,
+              priceId: dbPriceMap[tierIdx].month.dbPriceId,
+              pricePlatformId: dbPriceMap[tierIdx].month.stripePriceId,
+              unitAmount: amount,
+              quantity: 1,
+              interval: 'month',
+              intervalCount: 1,
+              isProration: false,
+              isSubscription: true,
+              calculatedMrr: mrr,
+              amount,
+              description: `${TIER_NAMES[tierIdx]} Monthly`,
+            },
+          });
+
+          totalInvoices++;
+          totalLineItems++;
+        }
+      }
+    }
+  }
+  log('DB_SEED', `  Seeded ${totalInvoices} invoices, ${totalLineItems} line items`);
+
+  // ════════════════════════════════════════════════════════════════════════════
+  // PHASE 11: SEED HISTORICAL CHARGES
+  // ════════════════════════════════════════════════════════════════════════════
+  log('DB_SEED', 'Seeding historical charges...');
+  let totalCharges = 0;
+
+  for (const cust of allCustomers) {
+    let firstChargeAt = null;
+    let lastChargeAt = null;
+
+    for (const sub of cust.subs) {
+      const interval = sub.interval;
+      const lastMonth = sub.endMonth !== null ? sub.endMonth : 11;
+
+      if (interval === 'year') {
+        // Annual subs: 1 charge at start (and every 12 months)
+        for (let month = sub.startMonth; month <= lastMonth; month += 12) {
+          let tierIdx = sub.tiers[0].tierIdx;
+          for (const change of sub.tiers) {
+            if (change.month <= month) tierIdx = change.tierIdx;
+          }
+
+          const amount = TIER_ANNUAL_CENTS[tierIdx];
+          const fee = Math.round(amount * 0.029) + 30;
+          const chargeDate = getMonthDate(month);
+
+          if (!firstChargeAt || chargeDate < firstChargeAt) firstChargeAt = chargeDate;
+          if (!lastChargeAt || chargeDate > lastChargeAt) lastChargeAt = chargeDate;
+
+          await prisma.charge.create({
+            data: {
+              platformId: `seed_ch_${cust.stripeCustomerId}_${sub.stripeSubId}_m${month}`,
+              integrationId,
+              customerId: dbCustomerMap[cust.stripeCustomerId],
+              priceId: dbPriceMap[tierIdx].year.dbPriceId,
+              status: 'succeeded',
+              grossAmount: amount,
+              fee,
+              netAmount: amount - fee,
+              tax: 0,
+              currency: 'usd',
+              chargeDate,
+              periodStart: chargeDate,
+              periodEnd: new Date(
+                Date.UTC(
+                  chargeDate.getUTCFullYear(),
+                  chargeDate.getUTCMonth() + 12,
+                  1
+                )
+              ),
+              isRefund: false,
+              refundedAmount: 0,
+              subscriptionPlatformId: sub.stripeSubId,
+              description: `${TIER_NAMES[tierIdx]} Annual subscription`,
+            },
+          });
+          totalCharges++;
+        }
+      } else {
+        // Monthly subs: 1 charge per month
+        for (let month = sub.startMonth; month <= lastMonth; month++) {
+          let tierIdx = sub.tiers[0].tierIdx;
+          for (const change of sub.tiers) {
+            if (change.month <= month) tierIdx = change.tierIdx;
+          }
+
+          const amount = TIER_MONTHLY_CENTS[tierIdx];
+          const fee = Math.round(amount * 0.029) + 30;
+          const chargeDate = getMonthDate(month);
+
+          if (!firstChargeAt || chargeDate < firstChargeAt) firstChargeAt = chargeDate;
+          if (!lastChargeAt || chargeDate > lastChargeAt) lastChargeAt = chargeDate;
+
+          await prisma.charge.create({
+            data: {
+              platformId: `seed_ch_${cust.stripeCustomerId}_${sub.stripeSubId}_m${month}`,
+              integrationId,
+              customerId: dbCustomerMap[cust.stripeCustomerId],
+              priceId: dbPriceMap[tierIdx].month.dbPriceId,
+              status: 'succeeded',
+              grossAmount: amount,
+              fee,
+              netAmount: amount - fee,
+              tax: 0,
+              currency: 'usd',
+              chargeDate,
+              periodStart: chargeDate,
+              periodEnd: new Date(
+                Date.UTC(
+                  chargeDate.getUTCFullYear(),
+                  chargeDate.getUTCMonth() + 1,
+                  1
+                )
+              ),
+              isRefund: false,
+              refundedAmount: 0,
+              subscriptionPlatformId: sub.stripeSubId,
+              description: `${TIER_NAMES[tierIdx]} Monthly subscription`,
+            },
+          });
+          totalCharges++;
+        }
+      }
+    }
+
+    // Update customer lifecycle dates
+    await prisma.customer.update({
+      where: { id: dbCustomerMap[cust.stripeCustomerId] },
+      data: { firstChargeAt, lastChargeAt },
+    });
+  }
+  log('DB_SEED', `  Seeded ${totalCharges} charges`);
+
+  // ════════════════════════════════════════════════════════════════════════════
+  // PHASE 12: PRE-CREATE CHURN FOR REACTIVATED CUSTOMERS
+  // ════════════════════════════════════════════════════════════════════════════
+  // Without this, determineMovementType() can't detect REACTIVATION because
+  // createMovementsFromInvoices runs before createChurnMovements — so CHURN
+  // doesn't exist yet when the reactivated sub's NEW is processed.
+  // Fix: pre-create CHURN for churned subs whose customer later reactivated.
+  log('MOVEMENTS', 'Pre-creating CHURN for reactivated customers...');
+  let preChurns = 0;
+  for (const cust of allCustomers) {
+    if (cust.subs.length <= 1) continue;
+    for (let i = 0; i < cust.subs.length - 1; i++) {
+      const sub = cust.subs[i];
+      if (sub.endMonth === null) continue;
+
+      let lastTierIdx = sub.tiers[0].tierIdx;
+      for (const change of sub.tiers) {
+        if (change.month <= sub.endMonth) lastTierIdx = change.tierIdx;
+      }
+
+      const interval = sub.interval;
+      const amountCents = interval === 'year' ? TIER_ANNUAL_CENTS[lastTierIdx] : TIER_MONTHLY_CENTS[lastTierIdx];
+      const lastMrr = calculateMrr(amountCents, interval, 1, 1);
+
+      await createMrrMovement({
+        subscriptionId: dbSubMap[sub.stripeSubId],
+        integrationId,
+        previousMrr: lastMrr,
+        newMrr: 0,
+        customerId: dbCustomerMap[cust.stripeCustomerId],
+        previousPriceId: dbPriceMap[lastTierIdx][interval].dbPriceId,
+        newPriceId: null,
+        churnReason: 'voluntary',
+        date: getChurnDate(sub.endMonth),
+      });
+      preChurns++;
+    }
+  }
+  log('MOVEMENTS', `  Pre-created ${preChurns} CHURN movements`);
+
+  // ════════════════════════════════════════════════════════════════════════════
+  // PHASE 13: CREATE MRR MOVEMENTS
+  // ════════════════════════════════════════════════════════════════════════════
+  log('MOVEMENTS', 'Creating MRR movements from invoices...');
+  const invoiceMovements = await createMovementsFromInvoices(integrationId);
+  log('MOVEMENTS', `  Created ${invoiceMovements} invoice-based movements`);
+
+  log('MOVEMENTS', 'Creating CHURN movements...');
+  const churnMovements = await createChurnMovements(integrationId);
+  log('MOVEMENTS', `  Created ${churnMovements} churn movements`);
+
+  log('MOVEMENTS', 'Creating missing NEW movements...');
+  const missingNew = await createMissingNewMovements(integrationId);
+  log('MOVEMENTS', `  Created ${missingNew} missing NEW movements`);
+
+  // ════════════════════════════════════════════════════════════════════════════
+  // PHASE 14: CALCULATE DAILY SNAPSHOTS
+  // ════════════════════════════════════════════════════════════════════════════
+  log('SNAPSHOTS', 'Calculating daily snapshots (this takes a minute)...');
+  await recalculateHistory(integrationId, 400);
+  log('SNAPSHOTS', '  Done');
+
+  // ════════════════════════════════════════════════════════════════════════════
+  // SUMMARY
+  // ════════════════════════════════════════════════════════════════════════════
+  const finalMovements = await prisma.mrrMovement.groupBy({
+    by: ['type'],
+    where: { integrationId },
+    _count: { id: true },
+  });
+  const finalSnapshots = await prisma.dailySnapshot.count({
+    where: { integrationId },
+  });
+  const monthlyPriceCount = await prisma.price.count({
+    where: { integrationId, interval: 'month' },
+  });
+  const annualPriceCount = await prisma.price.count({
+    where: { integrationId, interval: 'year' },
+  });
+
   console.log('\n══════════════════════════════════════════════════');
   console.log('  SEEDING COMPLETE');
   console.log('══════════════════════════════════════════════════');
-  console.log(`  Customers created: ${customerIndex}`);
-  console.log(`  Active subscriptions: ${activeSubscriptions.length}`);
-  console.log(`  Canceled: ${canceledCustomers.length}`);
-  console.log(`  Test clocks used: ${allClocks.length}`);
-  console.log(`  Clock IDs: ${allClocks.map(c => c.id).join(', ')}`);
+  console.log(`  Stripe customers: ${allCustomers.length}`);
+  console.log(`  Active subs: ${activePool.length}`);
+  console.log(`  Churned subs: ${churnedPool.length}`);
+  console.log(`  DB prices: ${monthlyPriceCount} monthly + ${annualPriceCount} annual`);
+  console.log(`  DB invoices: ${totalInvoices}`);
+  console.log(`  DB charges: ${totalCharges}`);
+  console.log(`  DB snapshots: ${finalSnapshots}`);
+  console.log('  Movements:');
+  for (const m of finalMovements) {
+    console.log(`    ${m.type}: ${m._count.id}`);
+  }
+  console.log('');
+  console.log('  Dashboard should now show 12 months of data.');
+  console.log('  Running backfill from UI later is safe (idempotent).');
   console.log('══════════════════════════════════════════════════\n');
 
   await prisma.$disconnect();

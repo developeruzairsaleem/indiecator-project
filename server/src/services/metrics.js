@@ -277,6 +277,15 @@ async function calculateDailySnapshot(integrationId, date) {
     },
   });
 
+  // Count REACTIVATION MrrMovement records for this day
+  const reactivationSubscriptionsCount = await prisma.mrrMovement.count({
+    where: {
+      integrationId,
+      date: { gte: dayStart, lte: dayEnd },
+      type: "REACTIVATION",
+    },
+  });
+
   // === 6. CALCULATE RATES ===
   const yesterdayActiveCustomers = yesterdaySnapshot?.activeCustomers || 0;
   const yesterdayMrr = yesterdaySnapshot?.mrr || 0;
@@ -325,6 +334,7 @@ async function calculateDailySnapshot(integrationId, date) {
       churnedSubscriptions: churnedSubscriptionsCount,
       expansionSubscriptions: expansionSubscriptionsCount,
       contractionSubscriptions: contractionSubscriptionsCount,
+      reactivationSubscriptions: reactivationSubscriptionsCount,
       churnRate,
       mrrChurnRate,
       arpu,
@@ -358,6 +368,7 @@ async function calculateDailySnapshot(integrationId, date) {
       churnedSubscriptions: churnedSubscriptionsCount,
       expansionSubscriptions: expansionSubscriptionsCount,
       contractionSubscriptions: contractionSubscriptionsCount,
+      reactivationSubscriptions: reactivationSubscriptionsCount,
       churnRate,
       mrrChurnRate,
       arpu,
@@ -430,6 +441,7 @@ async function getProjectMetrics(projectId, startDate, endDate) {
         churnedSubscriptions: 0,
         expansionSubscriptions: 0,
         contractionSubscriptions: 0,
+        reactivationSubscriptions: 0,
       });
     }
 
@@ -453,6 +465,7 @@ async function getProjectMetrics(projectId, startDate, endDate) {
     agg.churnedSubscriptions += snapshot.churnedSubscriptions;
     agg.expansionSubscriptions += snapshot.expansionSubscriptions;
     agg.contractionSubscriptions += snapshot.contractionSubscriptions;
+    agg.reactivationSubscriptions += snapshot.reactivationSubscriptions;
   }
 
   // Calculate derived metrics and convert to array
