@@ -71,38 +71,6 @@ export default function NewMrrPage() {
     )
   }, [metrics])
 
-  // Get starting and ending New MRR from history for percentage change
-  const { startingNewMrr, endingNewMrr, percentageChange, changeLabel } = useMemo(() => {
-    if (!metrics?.history || metrics.history.length === 0) {
-      return {
-        startingNewMrr: 0,
-        endingNewMrr: 0,
-        percentageChange: 0,
-        changeLabel: ''
-      }
-    }
-
-    const sorted = [...metrics.history].sort(
-      (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()
-    )
-
-    const startingNewMrr = sorted[0].newMrr || 0
-    const endingNewMrr = sorted[sorted.length - 1].newMrr || 0
-
-    const change = startingNewMrr === 0
-      ? (endingNewMrr > 0 ? 100 : 0)
-      : ((endingNewMrr - startingNewMrr) / startingNewMrr) * 100
-
-    const label = change > 0 ? 'increase' : change < 0 ? 'decrease' : 'no change'
-
-    return {
-      startingNewMrr,
-      endingNewMrr,
-      percentageChange: change,
-      changeLabel: label
-    }
-  }, [metrics?.history])
-
   if (isLoading) {
     return (
       <div className="flex items-center justify-center py-24">
@@ -138,8 +106,6 @@ export default function NewMrrPage() {
               <MetricHero
                 title="New MRR"
                 value={formatLargeCurrency(periodTotals.newMrr)}
-                change={percentageChange}
-                changeLabel={changeLabel}
                 subtitle={`Total ${getPeriodLabel(period)}`}
                 info="New MRR is revenue from customers who signed up for the first time."
               />

@@ -71,12 +71,6 @@ export default function ArrPage() {
     return sorted[sorted.length - 1].arr
   }, [metrics?.history, metrics?.summary?.arr])
 
-  // Calculate percentage change based on starting vs ending ARR
-  const percentageChange = useMemo(() => {
-    if (startingArr === 0) return endingArr > 0 ? 100 : 0
-    return ((endingArr - startingArr) / startingArr) * 100
-  }, [startingArr, endingArr])
-
   if (isLoading) {
     return (
       <div className="flex items-center justify-center py-24">
@@ -113,8 +107,7 @@ export default function ArrPage() {
               <MetricHero
                 title="ARR"
                 value={formatLargeCurrency(metrics.summary.arr)}
-                change={percentageChange}
-                changeLabel={`in ${getPeriodLabel(period)}`}
+                subtitle={`Total ${getPeriodLabel(period)}`}
                 info="Annual Recurring Revenue is your MRR multiplied by 12, projecting your subscription revenue over a year."
               />
               

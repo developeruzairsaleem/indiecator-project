@@ -69,27 +69,6 @@ export default function ReactivationPage() {
     )
   }, [metrics])
 
-  const { percentageChange, changeLabel } = useMemo(() => {
-    if (!metrics?.history || metrics.history.length === 0) {
-      return { percentageChange: 0, changeLabel: '' }
-    }
-
-    const sorted = [...metrics.history].sort(
-      (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()
-    )
-
-    const startVal = sorted[0].reactivationMrr || 0
-    const endVal = sorted[sorted.length - 1].reactivationMrr || 0
-
-    const change = startVal === 0
-      ? (endVal > 0 ? 100 : 0)
-      : ((endVal - startVal) / startVal) * 100
-
-    const label = change > 0 ? 'increase' : change < 0 ? 'decrease' : 'no change'
-
-    return { percentageChange: change, changeLabel: label }
-  }, [metrics?.history])
-
   if (isLoading) {
     return (
       <div className="flex items-center justify-center py-24">
@@ -125,8 +104,6 @@ export default function ReactivationPage() {
               <MetricHero
                 title="Reactivation MRR"
                 value={formatLargeCurrency(periodTotals.reactivationMrr)}
-                change={percentageChange}
-                changeLabel={changeLabel}
                 subtitle={`Total ${getPeriodLabel(period)}`}
                 info="Revenue from customers who previously churned but resubscribed."
               />

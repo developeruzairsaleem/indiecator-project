@@ -69,27 +69,6 @@ export default function ChurnPage() {
     )
   }, [metrics])
 
-  const { percentageChange, changeLabel } = useMemo(() => {
-    if (!metrics?.history || metrics.history.length === 0) {
-      return { percentageChange: 0, changeLabel: '' }
-    }
-
-    const sorted = [...metrics.history].sort(
-      (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()
-    )
-
-    const startingChurnedMrr = sorted[0].churnedMrr || 0
-    const endingChurnedMrr = sorted[sorted.length - 1].churnedMrr || 0
-
-    const change = startingChurnedMrr === 0
-      ? (endingChurnedMrr > 0 ? 100 : 0)
-      : ((endingChurnedMrr - startingChurnedMrr) / startingChurnedMrr) * 100
-
-    const label = change > 0 ? 'increase' : change < 0 ? 'decrease' : 'no change'
-
-    return { percentageChange: change, changeLabel: label }
-  }, [metrics?.history])
-
   const mrrChurnRate = metrics?.summary?.mrrChurnRate ?? 0
 
   if (isLoading) {
@@ -127,8 +106,6 @@ export default function ChurnPage() {
               <MetricHero
                 title="Churned MRR"
                 value={formatLargeCurrency(periodTotals.churnedMrr)}
-                change={percentageChange}
-                changeLabel={changeLabel}
                 subtitle={`Total ${getPeriodLabel(period)}`}
                 info="Churned MRR is revenue lost when customers cancel their subscriptions entirely."
               />

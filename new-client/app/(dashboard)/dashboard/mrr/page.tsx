@@ -71,12 +71,6 @@ export default function MrrPage() {
     return sorted[sorted.length - 1].mrr
   }, [metrics?.history, metrics?.summary?.mrr])
 
-  // Calculate percentage change based on starting vs ending MRR
-  const percentageChange = useMemo(() => {
-    if (startingMrr === 0) return endingMrr > 0 ? 100 : 0
-    return ((endingMrr - startingMrr) / startingMrr) * 100
-  }, [startingMrr, endingMrr])
-
   if (isLoading) {
     return (
       <div className="flex items-center justify-center py-24">
@@ -113,8 +107,7 @@ export default function MrrPage() {
               <MetricHero
                 title="MRR"
                 value={formatLargeCurrency(metrics.summary.mrr)}
-                change={percentageChange}
-                changeLabel={`in ${getPeriodLabel(period)}`}
+                subtitle={`Total ${getPeriodLabel(period)}`}
                 info="Monthly Recurring Revenue is the sum of all active subscription revenue, normalized to a monthly amount."
               />
               

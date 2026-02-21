@@ -86,28 +86,6 @@ export default function ExpansionPage() {
     )
   }, [metrics])
 
-  const { percentageChange, changeLabel } = useMemo(() => {
-    if (!metrics?.history || metrics.history.length === 0) {
-      return { percentageChange: 0, changeLabel: '' }
-    }
-
-    const sorted = [...metrics.history].sort(
-      (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()
-    )
-
-    const field = isPlanScope ? 'expansionToMrr' : 'expansionMrr'
-    const startVal = sorted[0][field] || 0
-    const endVal = sorted[sorted.length - 1][field] || 0
-
-    const change = startVal === 0
-      ? (endVal > 0 ? 100 : 0)
-      : ((endVal - startVal) / startVal) * 100
-
-    const label = change > 0 ? 'increase' : change < 0 ? 'decrease' : 'no change'
-
-    return { percentageChange: change, changeLabel: label }
-  }, [metrics?.history, isPlanScope])
-
   if (isLoading) {
     return (
       <div className="flex items-center justify-center py-24">
@@ -145,8 +123,6 @@ export default function ExpansionPage() {
               <MetricHero
                 title={isPlanScope ? "MRR Gained from Upgrades" : "Expansion MRR"}
                 value={formatLargeCurrency(isPlanScope ? periodTotals.expansionToMrr : periodTotals.expansionMrr)}
-                change={percentageChange}
-                changeLabel={changeLabel}
                 subtitle={`Total ${getPeriodLabel(period)}`}
                 info={isPlanScope
                   ? "Revenue gained when customers upgrade to this plan from a cheaper plan."

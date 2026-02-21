@@ -86,28 +86,6 @@ export default function ContractionPage() {
     )
   }, [metrics])
 
-  const { percentageChange, changeLabel } = useMemo(() => {
-    if (!metrics?.history || metrics.history.length === 0) {
-      return { percentageChange: 0, changeLabel: '' }
-    }
-
-    const sorted = [...metrics.history].sort(
-      (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()
-    )
-
-    const field = isPlanScope ? 'contractionFromMrr' : 'contractionMrr'
-    const startVal = sorted[0][field] || 0
-    const endVal = sorted[sorted.length - 1][field] || 0
-
-    const change = startVal === 0
-      ? (endVal > 0 ? 100 : 0)
-      : ((endVal - startVal) / startVal) * 100
-
-    const label = change > 0 ? 'increase' : change < 0 ? 'decrease' : 'no change'
-
-    return { percentageChange: change, changeLabel: label }
-  }, [metrics?.history, isPlanScope])
-
   if (isLoading) {
     return (
       <div className="flex items-center justify-center py-24">
@@ -145,8 +123,6 @@ export default function ContractionPage() {
               <MetricHero
                 title={isPlanScope ? "MRR Lost from Downgrades" : "Contraction MRR"}
                 value={formatLargeCurrency(isPlanScope ? periodTotals.contractionFromMrr : periodTotals.contractionMrr)}
-                change={percentageChange}
-                changeLabel={changeLabel}
                 subtitle={`Total ${getPeriodLabel(period)}`}
                 info={isPlanScope
                   ? "Revenue lost when customers downgrade from this plan to a cheaper plan."
