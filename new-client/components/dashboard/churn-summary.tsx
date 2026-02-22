@@ -5,7 +5,6 @@ import { cn } from '@/lib/utils'
 interface ChurnSummaryProps {
   churnedSubscriptions: number
   churnedMrr: number
-  mrrChurnRate: number
   className?: string
 }
 
@@ -28,7 +27,6 @@ function formatCurrency(amount: number): string {
 export function ChurnSummary({
   churnedSubscriptions,
   churnedMrr,
-  mrrChurnRate,
   className,
 }: ChurnSummaryProps) {
   const items = [
@@ -37,12 +35,6 @@ export function ChurnSummary({
       value: churnedSubscriptions.toString(),
       color: 'bg-amber-500',
       textColor: 'text-amber-600 dark:text-amber-400',
-    },
-    {
-      label: 'MRR Churn Rate',
-      value: `${mrrChurnRate.toFixed(1)}%`,
-      color: 'bg-violet-500',
-      textColor: 'text-violet-600 dark:text-violet-400',
     },
   ]
 

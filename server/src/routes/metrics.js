@@ -141,7 +141,14 @@ function groupSnapshotsByDate(snapshots) {
     d.contractionSubscriptions += s.contractionSubscriptions || 0;
     d.reactivationSubscriptions += s.reactivationSubscriptions || 0;
   }
-  return Object.values(byDate).sort((a, b) => a.date.localeCompare(b.date));
+
+  // Derive mrrChurnRate per day from aggregated values (can't sum rates across integrations)
+  const result = Object.values(byDate);
+  for (const d of result) {
+    const previousMrr = d.mrr - d.newMrr - d.expansionMrr - d.reactivationMrr + d.contractionMrr + d.churnedMrr;
+    d.mrrChurnRate = previousMrr > 0 ? (d.churnedMrr / previousMrr) * 100 : 0;
+  }
+  return result.sort((a, b) => a.date.localeCompare(b.date));
 }
 
 /** Calculate weighted churn rates from latest snapshots (for multi-integration routes) */
@@ -575,6 +582,7 @@ router.get("/integration/:integrationId", authMiddleware, async (req, res) => {
       expansionSubscriptions: s.expansionSubscriptions || 0,
       contractionSubscriptions: s.contractionSubscriptions || 0,
       reactivationSubscriptions: s.reactivationSubscriptions || 0,
+      mrrChurnRate: s.mrrChurnRate || 0,
     }));
 
     res.json({ summary, movement, history });
@@ -888,6 +896,7 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
         contractionFromSubscriptions: 0,
         contractionSubscriptions: 0,
         reactivationSubscriptions: 0,
+        mrrChurnRate: 0,
       };
     }
 
@@ -987,6 +996,11 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
       }
       historyByDate[dateKey].mrr = Math.max(0, runningMrr);
       historyByDate[dateKey].arr = historyByDate[dateKey].mrr * 12;
+
+      // Derive mrrChurnRate from this day's values
+      const d = historyByDate[dateKey];
+      const previousMrr = d.mrr - d.newMrr - d.expansionMrr - d.reactivationMrr + d.contractionMrr + d.churnedMrr;
+      d.mrrChurnRate = previousMrr > 0 ? (d.churnedMrr / previousMrr) * 100 : 0;
     }
 
     let history = Object.values(historyByDate).sort((a, b) => a.date.localeCompare(b.date));

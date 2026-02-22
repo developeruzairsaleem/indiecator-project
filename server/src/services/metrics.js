@@ -469,16 +469,19 @@ async function getProjectMetrics(projectId, startDate, endDate) {
   }
 
   // Calculate derived metrics and convert to array
-  return Array.from(byDate.values()).map((agg) => ({
-    ...agg,
-    churnRate:
-      agg.activeCustomers > 0
-        ? (agg.churnedCustomers / agg.activeCustomers) * 100
+  return Array.from(byDate.values()).map((agg) => {
+    // Derive previous day's values by reversing today's movements
+    const previousMrr = agg.mrr - agg.newMrr - agg.expansionMrr - agg.reactivationMrr + agg.contractionMrr + agg.churnedMrr;
+    const previousCustomers = agg.activeCustomers + agg.churnedCustomers - agg.newCustomers;
+    return {
+      ...agg,
+      churnRate: previousCustomers > 0
+        ? (agg.churnedCustomers / previousCustomers) * 100
         : 0,
-    mrrChurnRate: agg.mrr > 0 ? (agg.churnedMrr / agg.mrr) * 100 : 0,
-    arpu:
-      agg.activeCustomers > 0 ? Math.round(agg.mrr / agg.activeCustomers) : 0,
-  }));
+      mrrChurnRate: previousMrr > 0 ? (agg.churnedMrr / previousMrr) * 100 : 0,
+      arpu: agg.activeCustomers > 0 ? Math.round(agg.mrr / agg.activeCustomers) : 0,
+    };
+  });
 }
 
 module.exports = {

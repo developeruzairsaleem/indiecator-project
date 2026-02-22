@@ -243,6 +243,7 @@ export interface DailySnapshot {
   contractionToSubscriptions?: number
   contractionFromSubscriptions?: number
   reactivationSubscriptions?: number
+  mrrChurnRate?: number
 }
 
 export async function getPortfolioMetrics(token: string, period?: string): Promise<{

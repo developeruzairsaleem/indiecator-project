@@ -7,6 +7,7 @@ import { useContextMetrics } from '@/lib/hooks/use-metrics'
 import { MetricHero } from '@/components/dashboard/metric-hero'
 import { ChurnMrrLineChart } from '@/components/charts/churn-mrr-line-chart'
 import { ChurnedSubscriptionsChart } from '@/components/charts/churned-subscriptions-chart'
+import { ChurnRateLineChart } from '@/components/charts/churn-rate-line-chart'
 import { ChurnSummary } from '@/components/dashboard/churn-summary'
 import { ChurnBreakdownChart } from '@/components/charts/churn-breakdown-chart'
 import { Badge } from '@/components/ui/badge'
@@ -69,8 +70,6 @@ export default function ChurnPage() {
     )
   }, [metrics])
 
-  const mrrChurnRate = metrics?.summary?.mrrChurnRate ?? 0
-
   if (isLoading) {
     return (
       <div className="flex items-center justify-center py-24">
@@ -126,7 +125,6 @@ export default function ChurnPage() {
               <ChurnSummary
                 churnedSubscriptions={periodTotals.churnedSubscriptions}
                 churnedMrr={periodTotals.churnedMrr}
-                mrrChurnRate={mrrChurnRate}
               />
             </div>
           </div>
@@ -148,6 +146,15 @@ export default function ChurnPage() {
               </p>
               <ChurnedSubscriptionsChart data={metrics.history} height={350} />
             </div>
+          </div>
+
+          {/* MRR Churn Rate Trend */}
+          <div className="p-6 bg-card border border-border rounded-lg">
+            <h3 className="font-bold mb-2">MRR Churn Rate Trend</h3>
+            <p className="text-sm text-muted-foreground mb-4">
+              Percentage of MRR lost to churn each day
+            </p>
+            <ChurnRateLineChart data={metrics.history} height={350} />
           </div>
 
           {/* Monthly Breakdown */}
