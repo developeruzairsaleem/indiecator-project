@@ -23,7 +23,6 @@ import {
   UserPlus,
   UserMinus,
   RefreshCw,
-  Percent,
   Activity,
   Target,
 } from 'lucide-react'
@@ -55,11 +54,6 @@ const customerLinks = [
   { name: 'ARPU', href: '/dashboard/arpu', icon: Target },
   { name: 'LTV', href: '/dashboard/ltv', icon: Activity },
   { name: 'Subscriptions', href: '/dashboard/subscriptions', icon: CreditCard },
-]
-
-const churnLinks = [
-  { name: 'User Churn Rate', href: '/dashboard/user-churn', icon: Percent },
-  { name: 'Revenue Churn', href: '/dashboard/revenue-churn', icon: Percent },
 ]
 
 function DashboardLayoutContent({
@@ -234,29 +228,6 @@ function DashboardLayoutContent({
               </div>
             </div>
 
-            {/* Churn Section */}
-            <div className="mb-4">
-              <p className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
-                Churn
-              </p>
-              <div className="mt-1 space-y-0.5">
-                {churnLinks.map((link) => (
-                  <Link
-                    key={link.href}
-                    href={link.href}
-                    className={cn(
-                      "flex items-center gap-3 px-3 py-1.5 text-sm rounded-md transition-colors",
-                      isActive(link.href) 
-                        ? "bg-primary/10 text-primary font-medium" 
-                        : "text-muted-foreground hover:text-foreground hover:bg-muted/50"
-                    )}
-                  >
-                    <link.icon className="h-4 w-4" />
-                    {link.name}
-                  </Link>
-                ))}
-              </div>
-            </div>
           </nav>
 
           {/* Bottom Section */}
