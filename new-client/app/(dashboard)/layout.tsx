@@ -26,7 +26,6 @@ import {
   Percent,
   Activity,
   Target,
-  Calculator
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
@@ -41,7 +40,6 @@ const revenueLinks = [
   { name: 'MRR', href: '/dashboard/mrr', icon: TrendingUp },
   { name: 'ARR', href: '/dashboard/arr', icon: BarChart3 },
   { name: 'Cashflow', href: '/dashboard/cashflow', icon: DollarSign },
-  { name: 'Fees', href: '/dashboard/fees', icon: Calculator },
 ]
 
 const movementLinks = [
