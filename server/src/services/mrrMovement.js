@@ -23,15 +23,77 @@ const prisma = require("../lib/prisma");
 const DEFAULT_FEE_RATE = 0.029;
 
 /**
+ * Classify a 0->positive transition with customer-level semantics:
+ * REACTIVATION only if customer had prior churn and no active MRR afterward.
+ */
+async function classifyZeroToPositiveAtCustomerLevel({
+  integrationId = null,
+  customerId,
+  effectiveDate = new Date(),
+  dbClient = prisma,
+}) {
+  if (!customerId) {
+    return "NEW";
+  }
+
+  const scopedWhere = integrationId ? { integrationId } : {};
+
+  const priorChurn = await dbClient.mrrMovement.findFirst({
+    where: {
+      ...scopedWhere,
+      subscription: { customerId },
+      type: "CHURN",
+      date: { lte: effectiveDate },
+    },
+    orderBy: [{ date: "desc" }, { createdAt: "desc" }],
+  });
+
+  if (!priorChurn) {
+    return "NEW";
+  }
+
+  const positiveAfterChurn = await dbClient.mrrMovement.findFirst({
+    where: {
+      ...scopedWhere,
+      subscription: { customerId },
+      date: {
+        gt: priorChurn.date,
+        lt: effectiveDate,
+      },
+      newMrr: { gt: 0 },
+    },
+    orderBy: [{ date: "asc" }, { createdAt: "asc" }],
+    select: { id: true },
+  });
+
+  return positiveAfterChurn ? "NEW" : "REACTIVATION";
+}
+
+/**
  * Determine the type of MRR movement based on before/after values
  * and customer history (for reactivation detection)
  *
  * @param {number} previousMrr - MRR before the change
  * @param {number} newMrr - MRR after the change
  * @param {string} customerId - Customer ID (for reactivation check)
+ * @param {Object} [options]
+ * @param {string|null} [options.subscriptionId]
+ * @param {Date} [options.effectiveDate]
  * @returns {Promise<string|null>} Movement type or null if no change
  */
-async function determineMovementType(previousMrr, newMrr, customerId) {
+async function determineMovementType(
+  previousMrr,
+  newMrr,
+  customerId,
+  options = {}
+) {
+  const {
+    subscriptionId = null,
+    integrationId = null,
+    effectiveDate = new Date(),
+    dbClient = prisma,
+  } = options;
+
   // No change in MRR
   if (previousMrr === newMrr) {
     return null;
@@ -39,17 +101,22 @@ async function determineMovementType(previousMrr, newMrr, customerId) {
 
   // Going from 0 to positive MRR
   if (previousMrr === 0 && newMrr > 0) {
-    // Check if this customer previously had a subscription that churned
-    const previousChurn = await prisma.mrrMovement.findFirst({
-      where: {
-        subscription: { customerId },
-        type: "CHURN",
-      },
-      orderBy: { date: "desc" },
-    });
+    let resolvedCustomerId = customerId;
 
-    // If customer previously churned, this is a reactivation
-    return previousChurn ? "REACTIVATION" : "NEW";
+    if (!resolvedCustomerId && subscriptionId) {
+      const subscription = await dbClient.subscription.findUnique({
+        where: { id: subscriptionId },
+        select: { customerId: true },
+      });
+      resolvedCustomerId = subscription?.customerId || null;
+    }
+
+    return classifyZeroToPositiveAtCustomerLevel({
+      integrationId,
+      customerId: resolvedCustomerId,
+      effectiveDate,
+      dbClient,
+    });
   }
 
   // Going from positive MRR to 0 = CHURN
@@ -87,10 +154,10 @@ function calculateEstimatedFee(amount, feeRate = DEFAULT_FEE_RATE) {
  * @param {string} chargeId - Charge ID
  * @returns {Promise<{fee: number, feeRate: number}|null>} Actual fee data or null
  */
-async function getActualFeeFromCharge(chargeId) {
+async function getActualFeeFromCharge(chargeId, dbClient = prisma) {
   if (!chargeId) return null;
 
-  const charge = await prisma.charge.findUnique({
+  const charge = await dbClient.charge.findUnique({
     where: { id: chargeId },
     select: { fee: true, grossAmount: true },
   });
@@ -147,6 +214,11 @@ function getReasonText(type, churnReason = null) {
  * @param {string} [params.chargeId] - Charge ID (optional, for real fee)
  * @param {string} [params.churnReason] - For churn: "voluntary" or "payment_failed"
  * @param {Date} [params.date] - When movement occurred (defaults to now)
+ * @param {string|null} [params.type] - Optional explicit movement type
+ * @param {string} [params.source] - invoice | event_churn
+ * @param {string|null} [params.sourcePlatformId] - invoice/event platform id
+ * @param {string|null} [params.dedupeKey] - deterministic idempotency key
+ * @param {Date} [params.detectedAt] - processing timestamp
  * @returns {Promise<Object|null>} Created MrrMovement or null if no change
  */
 async function createMrrMovement(params) {
@@ -161,10 +233,33 @@ async function createMrrMovement(params) {
     chargeId = null,
     churnReason = null,
     date = new Date(),
+    type: providedType = null,
+    source = "invoice",
+    sourcePlatformId = null,
+    dedupeKey = null,
+    detectedAt = new Date(),
+    dbClient = prisma,
   } = params;
 
-  // Determine movement type
-  const type = await determineMovementType(previousMrr, newMrr, customerId);
+  // Deterministic idempotency: if we have a dedupe key, use it first.
+  if (dedupeKey) {
+    const existingByDedupe = await dbClient.mrrMovement.findUnique({
+      where: { dedupeKey },
+    });
+    if (existingByDedupe) {
+      return existingByDedupe;
+    }
+  }
+
+  // Determine movement type unless explicitly provided by caller.
+  const type =
+    providedType ||
+    (await determineMovementType(previousMrr, newMrr, customerId, {
+      subscriptionId,
+      integrationId,
+      effectiveDate: date,
+      dbClient,
+    }));
 
   // If no change, don't create a record
   if (!type) {
@@ -175,27 +270,29 @@ async function createMrrMovement(params) {
   // For NEW movements: a subscription should only ever have ONE NEW movement
   // For other types: check within a 1-minute window to allow legitimate multiple changes
   let existingMovement;
-  
-  if (type === "NEW") {
-    // Strict check: only one NEW movement per subscription ever
-    existingMovement = await prisma.mrrMovement.findFirst({
-      where: {
-        subscriptionId,
-        type: "NEW",
-      },
-    });
-  } else {
-    // Time-window check for other movement types
-    existingMovement = await prisma.mrrMovement.findFirst({
-      where: {
-        subscriptionId,
-        type,
-        date: {
-          gte: new Date(date.getTime() - 60000), // Within 1 minute before
-          lte: new Date(date.getTime() + 60000), // Within 1 minute after
+
+  if (!dedupeKey) {
+    if (type === "NEW") {
+      // Strict check: only one NEW movement per subscription ever
+      existingMovement = await dbClient.mrrMovement.findFirst({
+        where: {
+          subscriptionId,
+          type: "NEW",
         },
-      },
-    });
+      });
+    } else {
+      // Time-window check for legacy callers without deterministic dedupe keys.
+      existingMovement = await dbClient.mrrMovement.findFirst({
+        where: {
+          subscriptionId,
+          type,
+          date: {
+            gte: new Date(date.getTime() - 60000), // Within 1 minute before
+            lte: new Date(date.getTime() + 60000), // Within 1 minute after
+          },
+        },
+      });
+    }
   }
 
   if (existingMovement) {
@@ -213,7 +310,7 @@ async function createMrrMovement(params) {
   let estimatedFee = calculateEstimatedFee(amount, estimatedFeeRate);
 
   // Try to get actual fee from linked charge
-  const actualFeeData = await getActualFeeFromCharge(chargeId);
+  const actualFeeData = await getActualFeeFromCharge(chargeId, dbClient);
   if (actualFeeData) {
     // Pro-rate the fee based on MRR vs charge amount
     estimatedFeeRate = actualFeeData.feeRate;
@@ -240,7 +337,7 @@ async function createMrrMovement(params) {
   // Create the movement record
   // Wrapped in try-catch to handle unique constraint violations (race conditions)
   try {
-    const movement = await prisma.mrrMovement.create({
+    const movement = await dbClient.mrrMovement.create({
       data: {
         date,
         type,
@@ -257,6 +354,10 @@ async function createMrrMovement(params) {
         chargeId,
         previousPriceId: finalPreviousPriceId,
         newPriceId: finalNewPriceId,
+        source,
+        sourcePlatformId,
+        dedupeKey,
+        detectedAt,
       },
     });
 
@@ -269,15 +370,23 @@ async function createMrrMovement(params) {
     return movement;
   } catch (error) {
     // If unique constraint violation (P2002), return existing movement
-    if (error.code === 'P2002' && type === 'NEW') {
-      console.log(
-        `[MrrMovement] Caught race condition: NEW movement already exists for subscription ${subscriptionId}`
-      );
-      // Query for the existing movement
-      const existingMovement = await prisma.mrrMovement.findFirst({
-        where: { subscriptionId, type: 'NEW' },
-      });
-      return existingMovement;
+    if (error.code === "P2002") {
+      if (dedupeKey) {
+        const existingByDedupe = await dbClient.mrrMovement.findUnique({
+          where: { dedupeKey },
+        });
+        if (existingByDedupe) return existingByDedupe;
+      }
+
+      if (type === "NEW") {
+        console.log(
+          `[MrrMovement] Caught race condition: NEW movement already exists for subscription ${subscriptionId}`
+        );
+        const existingNew = await dbClient.mrrMovement.findFirst({
+          where: { subscriptionId, type: "NEW" },
+        });
+        if (existingNew) return existingNew;
+      }
     }
     // Re-throw other errors
     throw error;
@@ -667,6 +776,7 @@ async function getSubscriptionCountsByPrice(integrationId, asOfDate) {
 module.exports = {
   createMrrMovement,
   determineMovementType,
+  classifyZeroToPositiveAtCustomerLevel,
   calculateEstimatedFee,
   linkMovementToCharge,
   aggregateMovements,

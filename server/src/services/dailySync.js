@@ -1,37 +1,40 @@
 /**
  * Daily Sync Service
  *
- * Handles ongoing data capture for live/real-time data.
- *
- * WHY THIS EXISTS:
- * While webhooks handle real-time updates, we need daily sync for:
- * 1. Catching any missed webhooks
- * 2. Ensuring data consistency
- * 3. Calculating daily snapshots at a consistent time
- * 4. Handling any data that doesn't have webhooks
- *
- * HOW TO RUN:
- * - Call runDailySync() from a cron job (e.g., every day at 00:05 UTC)
- * - Or call it manually for testing
- *
- * FLOW:
- * 1. Get all active integrations
- * 2. For each integration:
- *    a. Sync recent charges (last 24-48 hours)
- *    b. Sync subscription status changes
- *    c. Calculate yesterday's final metrics
- *    d. Calculate today's current metrics
+ * Reliable recovery path for missed webhooks using cursor + overlap windows.
  */
 
 const stripe = require("../lib/stripe");
 const prisma = require("../lib/prisma");
 const metrics = require("./metrics");
 const { calculateMrr, isActiveMrrStatus } = require("./backfill");
-const { createMrrMovement } = require("./mrrMovement");
+const {
+  processAndSyncInvoice,
+  createMovementFromInvoice,
+  detectAndCreateChurnMovement,
+  resolveSubscriptionPlatformId,
+} = require("./invoiceMovements");
+const { ensureSubscription } = require("./stripeEntityResolver");
+const {
+  recordSubscriptionStatusTransition,
+} = require("./subscriptionStatusHistory");
+
+const DEFAULT_OVERLAP_HOURS = Number(process.env.SYNC_OVERLAP_HOURS || 72);
+
+function minDate(current, candidate) {
+  if (!candidate) return current;
+  if (!current) return candidate;
+  return candidate < current ? candidate : current;
+}
+
+function startOfUtcDay(date) {
+  const d = new Date(date);
+  d.setUTCHours(0, 0, 0, 0);
+  return d;
+}
 
 /**
- * Run daily sync for all active integrations
- * This should be called by a cron job daily
+ * Run daily sync for all active integrations.
  */
 async function runDailySync() {
   console.log("[DailySync] Starting daily sync...");
@@ -78,7 +81,7 @@ async function runDailySync() {
 }
 
 /**
- * Sync a single integration
+ * Sync one integration using durable cursors + overlap.
  */
 async function syncIntegration(integration) {
   console.log(
@@ -94,43 +97,100 @@ async function syncIntegration(integration) {
   });
 
   try {
-    const { accessToken } = integration;
-    let stats = { charges: 0, subscriptions: 0 };
+    const overlapMs = DEFAULT_OVERLAP_HOURS * 60 * 60 * 1000;
+    const now = new Date();
 
-    // 1. Sync recent charges (last 48 hours to catch any missed)
-    // Using 48 hours gives us overlap for timezone edge cases
-    const twoDaysAgo = Math.floor(Date.now() / 1000) - 48 * 60 * 60;
-    stats.charges = await syncRecentCharges(
-      integration.id,
-      accessToken,
-      twoDaysAgo
+    const cursor = await prisma.syncCursor.upsert({
+      where: { integrationId: integration.id },
+      update: {},
+      create: { integrationId: integration.id },
+    });
+
+    const invoiceWindowStart = new Date(
+      (cursor.lastInvoiceCreatedAt || now).getTime() - overlapMs
+    );
+    const chargeWindowStart = new Date(
+      (cursor.lastChargeCreatedAt || now).getTime() - overlapMs
     );
 
-    // 2. Sync subscription statuses (in case webhooks were missed)
-    stats.subscriptions = await syncSubscriptionStatuses(
+    const stats = {
+      charges: 0,
+      invoices: 0,
+      subscriptions: 0,
+      recoveredSubscriptions: 0,
+      churns: 0,
+    };
+
+    let earliestImpactedAt = null;
+
+    // 1) Invoices first: canonical committed movement source
+    const invoiceResult = await syncRecentInvoices(
       integration.id,
-      accessToken
+      integration.accessToken,
+      invoiceWindowStart
+    );
+    stats.invoices = invoiceResult.processed;
+    stats.recoveredSubscriptions = invoiceResult.recoveredSubscriptions;
+    earliestImpactedAt = minDate(
+      earliestImpactedAt,
+      invoiceResult.earliestImpactedAt
     );
 
-    // 3. Calculate yesterday's final metrics (complete day)
-    const yesterday = new Date();
-    yesterday.setUTCDate(yesterday.getUTCDate() - 1);
-    yesterday.setUTCHours(0, 0, 0, 0);
-    await metrics.calculateDailySnapshot(integration.id, yesterday);
+    // 2) Charges for actual revenue
+    const chargeResult = await syncRecentCharges(
+      integration.id,
+      integration.accessToken,
+      chargeWindowStart
+    );
+    stats.charges = chargeResult.processed;
+    earliestImpactedAt = minDate(
+      earliestImpactedAt,
+      chargeResult.earliestImpactedAt
+    );
 
-    // 4. Calculate today's current metrics
-    await metrics.calculateTodayMetrics(integration.id);
+    // 3) Refresh subscription state only (no committed movement writes)
+    stats.subscriptions = await syncSubscriptionData(
+      integration.id,
+      integration.accessToken
+    );
 
-    // Update integration
+    // 4) Churn completion fallback for ended subscriptions
+    const churnResult = await detectChurnedSubscriptions(integration.id);
+    stats.churns = churnResult.count;
+    earliestImpactedAt = minDate(
+      earliestImpactedAt,
+      churnResult.earliestImpactedAt
+    );
+
+    // 5) Rebuild affected snapshots (or just today if no changes)
+    if (earliestImpactedAt) {
+      await metrics.recalculateHistory(integration.id, {
+        startDate: startOfUtcDay(earliestImpactedAt),
+      });
+    } else {
+      await metrics.calculateTodayMetrics(integration.id);
+    }
+
+    // 6) Advance cursor only after full successful integration run
+    await prisma.syncCursor.update({
+      where: { integrationId: integration.id },
+      data: {
+        lastInvoiceCreatedAt:
+          invoiceResult.maxCreatedAt || cursor.lastInvoiceCreatedAt || null,
+        lastChargeCreatedAt:
+          chargeResult.maxCreatedAt || cursor.lastChargeCreatedAt || null,
+        lastRunAt: now,
+      },
+    });
+
     await prisma.integration.update({
       where: { id: integration.id },
       data: {
-        lastSyncAt: new Date(),
+        lastSyncAt: now,
         lastSyncStatus: "success",
       },
     });
 
-    // Update sync job
     await prisma.syncJob.update({
       where: { id: syncJob.id },
       data: {
@@ -142,7 +202,10 @@ async function syncIntegration(integration) {
     });
 
     console.log(
-      `[DailySync] Integration ${integration.id} synced. ${stats.charges} charges, ${stats.subscriptions} subscriptions`
+      `[DailySync] Integration ${integration.id} synced. ` +
+        `${stats.charges} charges, ${stats.invoices} invoices, ` +
+        `${stats.subscriptions} subs, ${stats.recoveredSubscriptions} recovered subs, ` +
+        `${stats.churns} churns`
     );
   } catch (error) {
     await prisma.syncJob.update({
@@ -153,20 +216,31 @@ async function syncIntegration(integration) {
         error: error.message,
       },
     });
+
+    await prisma.integration.update({
+      where: { id: integration.id },
+      data: {
+        lastSyncStatus: "failed",
+      },
+    });
+
     throw error;
   }
 }
 
 /**
- * Sync recent charges (catches any missed webhooks)
+ * Sync charges in an overlap window.
  */
-async function syncRecentCharges(integrationId, accessToken, createdAfter) {
+async function syncRecentCharges(integrationId, accessToken, windowStart) {
   let hasMore = true;
   let startingAfter = undefined;
-  let totalSynced = 0;
+  let processed = 0;
+  let maxCreatedAt = null;
+  let earliestImpactedAt = null;
+
+  const createdAfter = Math.floor(windowStart.getTime() / 1000);
 
   while (hasMore) {
-    // Expand balance_transaction for fees and invoice for subscription/period data
     const charges = await stripe.charges.list(
       {
         limit: 100,
@@ -178,7 +252,6 @@ async function syncRecentCharges(integrationId, accessToken, createdAfter) {
     );
 
     for (const charge of charges.data) {
-      // Find customer
       let customerId = null;
       if (charge.customer) {
         const customer = await prisma.customer.findUnique({
@@ -188,16 +261,16 @@ async function syncRecentCharges(integrationId, accessToken, createdAfter) {
               integrationId,
             },
           },
+          select: { id: true },
         });
-        if (customer) customerId = customer.id;
+        customerId = customer?.id || null;
       }
 
       const fee = charge.balance_transaction?.fee || 0;
       const netAmount = charge.balance_transaction?.net || charge.amount - fee;
 
-      // Extract subscription ID and billing period from invoice
-      const invoice =
-        typeof charge.invoice === "object" ? charge.invoice : null;
+      const invoice = typeof charge.invoice === "object" ? charge.invoice : null;
+      const tax = invoice?.tax || 0;
       const subscriptionPlatformId = invoice?.subscription || null;
       const periodStart = invoice?.period_start
         ? new Date(invoice.period_start * 1000)
@@ -206,22 +279,21 @@ async function syncRecentCharges(integrationId, accessToken, createdAfter) {
         ? new Date(invoice.period_end * 1000)
         : null;
 
-      // Find priceId via subscription for plan-based analytics
       let priceId = null;
-      if (subscriptionPlatformId) {
-        const subscription = await prisma.subscription.findUnique({
+      if (invoice?.id) {
+        const syncedInvoice = await prisma.invoice.findUnique({
           where: {
             platformId_integrationId: {
-              platformId: subscriptionPlatformId,
+              platformId: invoice.id,
               integrationId,
             },
           },
           select: { priceId: true },
         });
-        priceId = subscription?.priceId || null;
+        priceId = syncedInvoice?.priceId || null;
       }
 
-      // Upsert charge (won't duplicate if webhook already created it)
+      const chargeDate = new Date(charge.created * 1000);
       await prisma.charge.upsert({
         where: {
           platformId_integrationId: {
@@ -234,8 +306,9 @@ async function syncRecentCharges(integrationId, accessToken, createdAfter) {
           grossAmount: charge.amount,
           fee,
           netAmount,
+          tax,
           refundedAmount: charge.amount_refunded || 0,
-          // Also update subscription/period/price in case they were missing
+          description: charge.description,
           subscriptionPlatformId,
           periodStart,
           periodEnd,
@@ -250,8 +323,9 @@ async function syncRecentCharges(integrationId, accessToken, createdAfter) {
           grossAmount: charge.amount,
           fee,
           netAmount,
+          tax,
           currency: charge.currency,
-          chargeDate: new Date(charge.created * 1000),
+          chargeDate,
           refundedAmount: charge.amount_refunded || 0,
           isRefund: false,
           subscriptionPlatformId,
@@ -260,11 +334,14 @@ async function syncRecentCharges(integrationId, accessToken, createdAfter) {
           description: charge.description,
         },
       });
-      totalSynced++;
 
-      // Handle refunds
+      processed++;
+      earliestImpactedAt = minDate(earliestImpactedAt, chargeDate);
+      maxCreatedAt = !maxCreatedAt || chargeDate > maxCreatedAt ? chargeDate : maxCreatedAt;
+
       if (charge.refunds?.data) {
         for (const refund of charge.refunds.data) {
+          const refundDate = new Date(refund.created * 1000);
           await prisma.charge.upsert({
             where: {
               platformId_integrationId: {
@@ -276,22 +353,26 @@ async function syncRecentCharges(integrationId, accessToken, createdAfter) {
               status: refund.status,
               grossAmount: refund.amount,
               netAmount: refund.amount,
+              priceId,
             },
             create: {
               platformId: refund.id,
               integrationId,
               customerId,
-              priceId, // Same price as original charge
+              priceId,
               status: refund.status,
               grossAmount: refund.amount,
               fee: 0,
               netAmount: refund.amount,
               currency: refund.currency,
-              chargeDate: new Date(refund.created * 1000),
+              chargeDate: refundDate,
               isRefund: true,
               description: `Refund for ${charge.id}`,
             },
           });
+
+          processed++;
+          earliestImpactedAt = minDate(earliestImpactedAt, refundDate);
         }
       }
     }
@@ -299,17 +380,143 @@ async function syncRecentCharges(integrationId, accessToken, createdAfter) {
     hasMore = charges.has_more;
     if (hasMore && charges.data.length > 0) {
       startingAfter = charges.data[charges.data.length - 1].id;
+    } else if (hasMore) {
+      console.warn(
+        "[DailySync] Charges pagination returned has_more with empty page, stopping to avoid loop"
+      );
+      break;
     }
   }
 
-  return totalSynced;
+  return {
+    processed,
+    maxCreatedAt,
+    earliestImpactedAt,
+  };
 }
 
 /**
- * Sync subscription statuses (catches status changes from webhooks that might have failed)
+ * Sync invoices in overlap window and run canonical invoice-ledger movement creation.
  */
-async function syncSubscriptionStatuses(integrationId, accessToken) {
-  // Get all our subscriptions that aren't ended
+async function syncRecentInvoices(integrationId, accessToken, windowStart) {
+  let hasMore = true;
+  let startingAfter = undefined;
+  let processed = 0;
+  let maxCreatedAt = null;
+  let earliestImpactedAt = null;
+  const invoicesToProcess = [];
+  const referencedSubscriptionIds = new Set();
+
+  const createdAfter = Math.floor(windowStart.getTime() / 1000);
+
+  while (hasMore) {
+    const invoices = await stripe.invoices.list(
+      {
+        limit: 100,
+        created: { gte: createdAfter },
+        status: "paid",
+        starting_after: startingAfter,
+        expand: ["data.lines.data.price", "data.subscription"],
+      },
+      { apiKey: accessToken }
+    );
+
+    for (const invoice of invoices.data) {
+      invoicesToProcess.push(invoice);
+      const subscriptionPlatformId = resolveSubscriptionPlatformId(invoice);
+      if (subscriptionPlatformId) {
+        referencedSubscriptionIds.add(subscriptionPlatformId);
+      }
+
+      const invoiceCreatedAt = invoice.created
+        ? new Date(invoice.created * 1000)
+        : null;
+      maxCreatedAt =
+        invoiceCreatedAt && (!maxCreatedAt || invoiceCreatedAt > maxCreatedAt)
+          ? invoiceCreatedAt
+          : maxCreatedAt;
+    }
+
+    hasMore = invoices.has_more;
+    if (hasMore && invoices.data.length > 0) {
+      startingAfter = invoices.data[invoices.data.length - 1].id;
+    } else if (hasMore) {
+      console.warn(
+        "[DailySync] Invoices pagination returned has_more with empty page, stopping to avoid loop"
+      );
+      break;
+    }
+  }
+
+  invoicesToProcess.sort((a, b) => {
+    const aCreated = Number(a.created || 0);
+    const bCreated = Number(b.created || 0);
+    if (aCreated !== bCreated) return aCreated - bCreated;
+    return String(a.id || "").localeCompare(String(b.id || ""));
+  });
+
+  for (const invoice of invoicesToProcess) {
+    const dbInvoice = await processAndSyncInvoice(invoice, integrationId, {
+      accessToken,
+      stripeSubscriptionHint:
+        typeof invoice.subscription === "object" ? invoice.subscription : null,
+    });
+    if (!dbInvoice) continue;
+
+    const movementResult = await createMovementFromInvoice(dbInvoice, integrationId, {
+      returnResult: true,
+    });
+
+    processed++;
+    earliestImpactedAt = minDate(
+      earliestImpactedAt,
+      movementResult?.earliestImpactedDate || null
+    );
+  }
+
+  let recoveredSubscriptions = 0;
+  if (referencedSubscriptionIds.size > 0) {
+    const referenced = Array.from(referencedSubscriptionIds);
+    const existing = await prisma.subscription.findMany({
+      where: {
+        integrationId,
+        platformId: { in: referenced },
+      },
+      select: { platformId: true },
+    });
+    const existingSet = new Set(existing.map((sub) => sub.platformId));
+    const missing = referenced.filter((subId) => !existingSet.has(subId));
+
+    for (const subscriptionPlatformId of missing) {
+      const ensured = await ensureSubscription(
+        integrationId,
+        subscriptionPlatformId,
+        accessToken,
+        null,
+        {
+          dbClient: prisma,
+          statusSource: "daily_sync",
+          sourcePlatformId: subscriptionPlatformId,
+        }
+      );
+      if (ensured.subscription && ensured.created) {
+        recoveredSubscriptions++;
+      }
+    }
+  }
+
+  return {
+    processed,
+    maxCreatedAt,
+    earliestImpactedAt,
+    recoveredSubscriptions,
+  };
+}
+
+/**
+ * Sync subscription state from Stripe (no movement creation).
+ */
+async function syncSubscriptionData(integrationId, accessToken) {
   const ourSubs = await prisma.subscription.findMany({
     where: {
       integrationId,
@@ -320,7 +527,6 @@ async function syncSubscriptionStatuses(integrationId, accessToken) {
       platformId: true,
       status: true,
       mrr: true,
-      customerId: true,
       priceId: true,
     },
   });
@@ -329,41 +535,63 @@ async function syncSubscriptionStatuses(integrationId, accessToken) {
 
   for (const ourSub of ourSubs) {
     try {
-      // Fetch current status from Stripe
       const stripeSub = await stripe.subscriptions.retrieve(ourSub.platformId, {
         apiKey: accessToken,
       });
 
-      // Get pricing
-      const item = stripeSub.items?.data?.[0];
-      const amount = item?.price?.unit_amount || 0;
-      const interval = item?.price?.recurring?.interval || "month";
-      const intervalCount = item?.price?.recurring?.interval_count || 1;
-      const quantity = item?.quantity || 1;
+      const recurringItems = (stripeSub.items?.data || []).filter(
+        (item) => item.price?.recurring
+      );
 
-      const newMrr = isActiveMrrStatus(stripeSub.status)
-        ? calculateMrr(amount, interval, intervalCount, quantity)
-        : 0;
+      if (recurringItems.length === 0) {
+        continue;
+      }
 
-      const previousMrr = ourSub.mrr;
-      const previousPriceId = ourSub.priceId;
+      let totalMrr = 0;
+      let primaryItem = recurringItems[0];
+      let primaryItemMrr = 0;
 
-      // Look up the new price in our database
+      for (const item of recurringItems) {
+        const amount = item.price?.unit_amount || 0;
+        const interval = item.price?.recurring?.interval || "month";
+        const intervalCount = item.price?.recurring?.interval_count || 1;
+        const quantity = item.quantity || 1;
+        const itemMrr = calculateMrr(amount, interval, intervalCount, quantity);
+
+        totalMrr += itemMrr;
+        if (itemMrr > primaryItemMrr) {
+          primaryItem = item;
+          primaryItemMrr = itemMrr;
+        }
+      }
+
+      const amount = primaryItem.price?.unit_amount || 0;
+      const interval = primaryItem.price?.recurring?.interval || "month";
+      const intervalCount = primaryItem.price?.recurring?.interval_count || 1;
+      const quantity = primaryItem.quantity || 1;
+
+      const newMrr = isActiveMrrStatus(stripeSub.status) ? totalMrr : 0;
+
       let newPriceId = null;
-      if (item?.price?.id) {
+      if (primaryItem?.price?.id) {
         const newPrice = await prisma.price.findUnique({
           where: {
             platformId_integrationId: {
-              platformId: item.price.id,
+              platformId: primaryItem.price.id,
               integrationId,
             },
           },
+          select: { id: true },
         });
         newPriceId = newPrice?.id || null;
       }
 
-      // Update if status or MRR changed
-      if (stripeSub.status !== ourSub.status || newMrr !== previousMrr) {
+      if (
+        stripeSub.status !== ourSub.status ||
+        newMrr !== ourSub.mrr ||
+        newPriceId !== ourSub.priceId
+      ) {
+        const statusChanged = stripeSub.status !== ourSub.status;
         await prisma.subscription.update({
           where: { id: ourSub.id },
           data: {
@@ -373,6 +601,7 @@ async function syncSubscriptionStatuses(integrationId, accessToken) {
             intervalCount,
             quantity,
             mrr: newMrr,
+            priceId: newPriceId,
             currentPeriodStart: stripeSub.current_period_start
               ? new Date(stripeSub.current_period_start * 1000)
               : null,
@@ -388,53 +617,49 @@ async function syncSubscriptionStatuses(integrationId, accessToken) {
           },
         });
 
-        // Create MRR movement if MRR changed
-        if (newMrr !== previousMrr) {
-          await createMrrMovement({
+        if (statusChanged) {
+          const effectiveAt =
+            (stripeSub.ended_at && new Date(stripeSub.ended_at * 1000)) ||
+            (stripeSub.canceled_at && new Date(stripeSub.canceled_at * 1000)) ||
+            (stripeSub.current_period_start &&
+              new Date(stripeSub.current_period_start * 1000)) ||
+            new Date();
+
+          await recordSubscriptionStatusTransition({
             subscriptionId: ourSub.id,
             integrationId,
-            previousMrr,
-            newMrr,
-            customerId: ourSub.customerId,
-            previousPriceId,
-            newPriceId,
-            churnReason: newMrr === 0 ? "voluntary" : null,
-            date: new Date(),
+            status: stripeSub.status,
+            effectiveAt,
+            source: "daily_sync",
+            sourceId: `${ourSub.platformId}:${Math.floor(effectiveAt.getTime() / 1000)}`,
+            dbClient: prisma,
           });
         }
 
         updated++;
       }
     } catch (error) {
-      // Subscription might have been deleted in Stripe
       if (error.code === "resource_missing") {
-        const previousMrr = ourSub.mrr;
-
+        const effectiveAt = new Date();
         await prisma.subscription.update({
           where: { id: ourSub.id },
           data: {
             status: "canceled",
             mrr: 0,
-            endedAt: new Date(),
+            endedAt: effectiveAt,
           },
         });
-
-        // Record churn movement
-        // For CHURN: previousPriceId = the plan they churned from, newPriceId = null
-        if (previousMrr > 0) {
-          await createMrrMovement({
-            subscriptionId: ourSub.id,
-            integrationId,
-            previousMrr,
-            newMrr: 0,
-            customerId: ourSub.customerId,
-            previousPriceId: ourSub.priceId,
-            newPriceId: null,
-            churnReason: "voluntary",
-            date: new Date(),
-          });
-        }
-
+        await recordSubscriptionStatusTransition({
+          subscriptionId: ourSub.id,
+          integrationId,
+          status: "canceled",
+          effectiveAt,
+          source: "daily_sync",
+          sourceId: `${ourSub.platformId}:${Math.floor(
+            effectiveAt.getTime() / 1000
+          )}`,
+          dbClient: prisma,
+        });
         updated++;
       } else {
         console.error(
@@ -449,8 +674,46 @@ async function syncSubscriptionStatuses(integrationId, accessToken) {
 }
 
 /**
- * Manually trigger sync for a specific integration
- * Useful for testing or forcing a refresh
+ * Find ended subscriptions missing CHURN and create lifecycle fallback churn.
+ */
+async function detectChurnedSubscriptions(integrationId) {
+  const subsWithoutChurn = await prisma.$queryRaw`
+    SELECT s.id, s."platformId", s.status, s.mrr, s."customerId", s."priceId",
+           s."startedAt", s."createdAt", s."endedAt", s."canceledAt",
+           s.amount, s.interval, s."intervalCount", s.quantity
+    FROM "Subscription" s
+    LEFT JOIN "MrrMovement" m ON m."subscriptionId" = s.id AND m.type = 'CHURN'
+    WHERE s."integrationId" = ${integrationId}
+      AND (s.status = 'canceled' OR s."endedAt" IS NOT NULL)
+      AND m.id IS NULL
+  `;
+
+  let count = 0;
+  let earliestImpactedAt = null;
+
+  for (const sub of subsWithoutChurn) {
+    const churnMovement = await detectAndCreateChurnMovement(
+      sub,
+      integrationId,
+      "voluntary",
+      null,
+      {
+        source: "event_churn",
+        sourcePlatformId: sub.platformId,
+      }
+    );
+
+    if (churnMovement) {
+      count++;
+      earliestImpactedAt = minDate(earliestImpactedAt, churnMovement.date);
+    }
+  }
+
+  return { count, earliestImpactedAt };
+}
+
+/**
+ * Manually trigger sync for a specific integration.
  */
 async function syncSingleIntegration(integrationId) {
   const integration = await prisma.integration.findUnique({

@@ -4,18 +4,6 @@ interface FetchOptions extends RequestInit {
   token?: string
 }
 
-// Decode JWT payload to extract supabaseId (sub claim)
-function decodeJwtPayload(token: string): { sub?: string } | null {
-  try {
-    const parts = token.split('.')
-    if (parts.length !== 3) return null
-    const payload = JSON.parse(atob(parts[1]))
-    return payload
-  } catch {
-    return null
-  }
-}
-
 async function fetchAPI<T>(endpoint: string, options: FetchOptions = {}): Promise<T> {
   const { token, ...fetchOptions } = options
 
@@ -25,12 +13,6 @@ async function fetchAPI<T>(endpoint: string, options: FetchOptions = {}): Promis
 
   if (token) {
     headers['Authorization'] = `Bearer ${token}`
-
-    // Extract supabaseId from JWT and add as header for backend auth
-    const payload = decodeJwtPayload(token)
-    if (payload?.sub) {
-      headers['x-supabase-id'] = payload.sub
-    }
   }
 
   const response = await fetch(`${API_URL}${endpoint}`, {
@@ -187,6 +169,12 @@ export interface MetricsSummary {
   arr: number
   activeCustomers: number
   activeSubscriptions: number
+  payingCustomers: number
+  trialingCustomers: number
+  atRiskCustomers: number
+  payingSubscriptions: number
+  trialingSubscriptions: number
+  atRiskSubscriptions: number
   churnRate: number
   mrrChurnRate: number
   arpu: number
@@ -220,6 +208,12 @@ export interface DailySnapshot {
   arr: number
   activeCustomers: number
   activeSubscriptions: number
+  payingCustomers?: number
+  trialingCustomers?: number
+  atRiskCustomers?: number
+  payingSubscriptions?: number
+  trialingSubscriptions?: number
+  atRiskSubscriptions?: number
   grossRevenue: number
   netRevenue: number
   fees: number
@@ -231,6 +225,7 @@ export interface DailySnapshot {
   reactivationMrr: number
   newSubscriptions?: number
   newCustomers?: number
+  churnedCustomers?: number
   churnedSubscriptions?: number
   expansionSubscriptions?: number
   expansionToMrr?: number
@@ -273,6 +268,149 @@ export async function getIntegrationMetrics(token: string, integrationId: string
   return fetchAPI(`/api/metrics/integration/${integrationId}${params}`, { token })
 }
 
+export interface ArpuAnalyticsSummary {
+  mrr: number
+  activeCustomers: number
+  payingCustomers: number
+  trialingCustomers: number
+  arpu: number
+  arppu: number
+}
+
+export interface ArpuAnalyticsComparison {
+  previousPeriodArpu: number
+  previousPeriodArppu: number
+  arpuDeltaPct: number
+  arppuDeltaPct: number
+  previousPeriodMrr: number
+  mrrDeltaPct: number
+}
+
+export interface ArpuAnalyticsPoint extends ArpuAnalyticsSummary {
+  date: string
+}
+
+export interface ArpuAnalyticsResponse {
+  summary: ArpuAnalyticsSummary
+  comparison: ArpuAnalyticsComparison
+  history: ArpuAnalyticsPoint[]
+}
+
+export async function getPortfolioArpu(token: string, period?: string): Promise<ArpuAnalyticsResponse> {
+  const params = period ? `?period=${period}` : ''
+  return fetchAPI<ArpuAnalyticsResponse>(`/api/metrics/portfolio/arpu${params}`, { token })
+}
+
+export async function getProjectArpu(token: string, projectId: string, period?: string): Promise<ArpuAnalyticsResponse> {
+  const params = period ? `?period=${period}` : ''
+  return fetchAPI<ArpuAnalyticsResponse>(`/api/metrics/project/${projectId}/arpu${params}`, { token })
+}
+
+export async function getIntegrationArpu(token: string, integrationId: string, period?: string): Promise<ArpuAnalyticsResponse> {
+  const params = period ? `?period=${period}` : ''
+  return fetchAPI<ArpuAnalyticsResponse>(`/api/metrics/integration/${integrationId}/arpu${params}`, { token })
+}
+
+export async function getPlanArpu(token: string, priceId: string, period?: string): Promise<ArpuAnalyticsResponse> {
+  const params = period ? `?period=${period}` : ''
+  return fetchAPI<ArpuAnalyticsResponse>(`/api/metrics/plan/${priceId}/arpu${params}`, { token })
+}
+
+export interface LtvAnalyticsSummary {
+  averageLtv: number
+  medianLtv: number
+  p90Ltv: number
+  totalLtv: number
+  customersWithRevenue: number
+  top10SharePct: number
+}
+
+export interface LtvAnalyticsComparison {
+  previousPeriodAverageLtv: number
+  averageLtvDeltaPct: number
+  previousPeriodTotalLtv: number
+  totalLtvDeltaPct: number
+}
+
+export interface LtvAnalyticsTrendPoint {
+  bucket: string
+  newCustomers: number
+  cohortAverageLtv: number
+  cohortMedianLtv: number
+  cohortTotalLtv: number
+}
+
+export interface LtvAnalyticsDistributionBand {
+  band: string
+  min: number | null
+  max: number | null
+  customers: number
+  totalLtv: number
+}
+
+export interface LtvTopCustomer {
+  id: string
+  platformId: string
+  name: string | null
+  email: string | null
+  ltv: number
+  totalLtv?: number
+  mrr: number
+  status: 'active' | 'churned'
+  isPaying: boolean
+  isTrialing: boolean
+  firstChargeAt: string | null
+  lastChargeAt: string | null
+}
+
+export interface LtvAnalyticsResponse {
+  summary: LtvAnalyticsSummary
+  comparison: LtvAnalyticsComparison
+  trend: LtvAnalyticsTrendPoint[]
+  distribution: LtvAnalyticsDistributionBand[]
+  topCustomers: {
+    items: LtvTopCustomer[]
+    page: number
+    limit: number
+    total: number
+  }
+}
+
+type LtvQueryOptions = {
+  period?: string
+  bucket?: 'day' | 'week' | 'month'
+  page?: number
+  limit?: number
+  membership?: 'current' | 'ever'
+}
+
+function buildLtvQueryParams(options?: LtvQueryOptions): string {
+  const params = new URLSearchParams()
+  if (options?.period) params.set('period', options.period)
+  if (options?.bucket) params.set('bucket', options.bucket)
+  if (options?.page) params.set('page', String(options.page))
+  if (options?.limit) params.set('limit', String(options.limit))
+  if (options?.membership) params.set('membership', options.membership)
+  const query = params.toString()
+  return query ? `?${query}` : ''
+}
+
+export async function getPortfolioLtv(token: string, options?: LtvQueryOptions): Promise<LtvAnalyticsResponse> {
+  return fetchAPI<LtvAnalyticsResponse>(`/api/metrics/portfolio/ltv${buildLtvQueryParams(options)}`, { token })
+}
+
+export async function getProjectLtv(token: string, projectId: string, options?: LtvQueryOptions): Promise<LtvAnalyticsResponse> {
+  return fetchAPI<LtvAnalyticsResponse>(`/api/metrics/project/${projectId}/ltv${buildLtvQueryParams(options)}`, { token })
+}
+
+export async function getIntegrationLtv(token: string, integrationId: string, options?: LtvQueryOptions): Promise<LtvAnalyticsResponse> {
+  return fetchAPI<LtvAnalyticsResponse>(`/api/metrics/integration/${integrationId}/ltv${buildLtvQueryParams(options)}`, { token })
+}
+
+export async function getPlanLtv(token: string, priceId: string, options?: LtvQueryOptions): Promise<LtvAnalyticsResponse> {
+  return fetchAPI<LtvAnalyticsResponse>(`/api/metrics/plan/${priceId}/ltv${buildLtvQueryParams(options)}`, { token })
+}
+
 // ============================================================================
 // Customers API
 // ============================================================================
@@ -286,23 +424,224 @@ export interface Customer {
   firstChargeAt: string | null
   lastChargeAt: string | null
   churnedAt: string | null
+  platformCreatedAt: string | null
   mrr: number
+  totalMrr?: number
   ltv: number
   subscriptionCount: number
+  payingSubscriptionCount?: number
+  trialingSubscriptionCount?: number
+  atRiskSubscriptionCount?: number
+  isPaying?: boolean
+  isTrialing?: boolean
+  isAtRisk?: boolean
+  hasLedgerGap?: boolean
+  planName: string | null
+  status: 'active' | 'churned'
 }
 
-export async function getPortfolioCustomers(token: string, options?: {
+export interface CustomerSubscription {
+  id: string
+  platformId: string
+  status: string
+  mrr: number
+  amount: number
+  currency: string
+  interval: string
+  intervalCount: number
+  quantity: number
+  planName: string | null
+  startedAt: string | null
+  canceledAt: string | null
+  endedAt: string | null
+  trialStart: string | null
+  trialEnd: string | null
+  currentPeriodStart: string | null
+  currentPeriodEnd: string | null
+}
+
+export interface CustomerCharge {
+  id: string
+  type: 'charge' | 'refund'
+  grossAmount: number
+  fee: number
+  netAmount: number
+  currency: string
+  status: string
+  date: string
+  description: string | null
+  periodStart: string | null
+  periodEnd: string | null
+  planName: string | null
+  subscriptionPlatformId: string | null
+}
+
+export interface CustomerMrrMovement {
+  id: string
+  date: string
+  type: 'NEW' | 'EXPANSION' | 'CONTRACTION' | 'CHURN' | 'REACTIVATION'
+  amount: number
+  previousMrr: number
+  newMrr: number
+  reason: string | null
+  planName: string | null
+  subscriptionId: string
+  previousPlanName: string | null
+  newPlanName: string | null
+  chargeId: string | null
+}
+
+export interface CustomerInvoice {
+  id: string
+  platformId: string
+  billingReason: string | null
+  subscriptionPlatformId: string | null
+  total: number
+  amountPaid: number
+  currency: string
+  status: string
+  invoiceDate: string | null
+  periodStart: string | null
+  periodEnd: string | null
+  planName: string | null
+  hostedInvoiceUrl: string | null
+  lineItems: CustomerInvoiceLineItem[]
+}
+
+export interface CustomerInvoiceLineItem {
+  id: string
+  description: string | null
+  amount: number
+  isProration: boolean
+  isSubscription: boolean
+  planName: string | null
+}
+
+export interface CustomerDetail {
+  customer: Customer
+  subscriptions: CustomerSubscription[]
+  charges: CustomerCharge[]
+  mrrMovements: CustomerMrrMovement[]
+  invoices: CustomerInvoice[]
+  cursors?: {
+    subscriptions: string | null
+    charges: string | null
+    mrrMovements: string | null
+    invoices: string | null
+  }
+}
+
+type CustomerListOptions = {
   page?: number
   limit?: number
   search?: string
   status?: 'active' | 'churned' | 'all'
-}): Promise<{ customers: Customer[]; total: number; page: number; limit: number }> {
+  paying?: boolean
+  trialing?: boolean
+  atRisk?: boolean
+  country?: string
+  minMrr?: number
+  maxMrr?: number
+  minLtv?: number
+  maxLtv?: number
+  sort?: 'mrr_desc' | 'mrr_asc' | 'ltv_desc' | 'ltv_asc' | 'name_asc' | 'name_desc' | 'recent_desc'
+  membership?: 'current' | 'ever'
+}
+
+type CustomerListResponse = { customers: Customer[]; total: number; page: number; limit: number }
+
+function buildCustomerParams(options?: CustomerListOptions): URLSearchParams {
   const params = new URLSearchParams()
   if (options?.page) params.set('page', options.page.toString())
   if (options?.limit) params.set('limit', options.limit.toString())
   if (options?.search) params.set('search', options.search)
   if (options?.status) params.set('status', options.status)
-  return fetchAPI(`/api/metrics/portfolio/customers?${params}`, { token })
+  if (options?.paying !== undefined) params.set('paying', String(options.paying))
+  if (options?.trialing !== undefined) params.set('trialing', String(options.trialing))
+  if (options?.atRisk !== undefined) params.set('atRisk', String(options.atRisk))
+  if (options?.country) params.set('country', options.country)
+  if (options?.minMrr !== undefined) params.set('minMrr', String(options.minMrr))
+  if (options?.maxMrr !== undefined) params.set('maxMrr', String(options.maxMrr))
+  if (options?.minLtv !== undefined) params.set('minLtv', String(options.minLtv))
+  if (options?.maxLtv !== undefined) params.set('maxLtv', String(options.maxLtv))
+  if (options?.sort) params.set('sort', options.sort)
+  if (options?.membership) params.set('membership', options.membership)
+  return params
+}
+
+export async function getPortfolioCustomers(token: string, options?: CustomerListOptions): Promise<CustomerListResponse> {
+  return fetchAPI(`/api/metrics/portfolio/customers?${buildCustomerParams(options)}`, { token })
+}
+
+export async function getProjectCustomers(token: string, projectId: string, options?: CustomerListOptions): Promise<CustomerListResponse> {
+  return fetchAPI(`/api/metrics/project/${projectId}/customers?${buildCustomerParams(options)}`, { token })
+}
+
+export async function getIntegrationCustomers(token: string, integrationId: string, options?: CustomerListOptions): Promise<CustomerListResponse> {
+  return fetchAPI(`/api/metrics/integration/${integrationId}/customers?${buildCustomerParams(options)}`, { token })
+}
+
+export async function getPlanCustomers(token: string, integrationId: string, planId: string, options?: CustomerListOptions): Promise<CustomerListResponse> {
+  return fetchAPI(`/api/metrics/plan/${integrationId}/${planId}/customers?${buildCustomerParams(options)}`, { token })
+}
+
+export async function getCustomerDetail(token: string, customerId: string): Promise<CustomerDetail> {
+  return fetchAPI(`/api/metrics/customer/${customerId}`, { token })
+}
+
+export type CursorPage<T> = {
+  items: T[]
+  nextCursor: string | null
+}
+
+export type CustomerActivityItem = {
+  type: 'movement' | 'charge' | 'invoice'
+  date: string
+  payload: Record<string, unknown>
+}
+
+export async function getCustomerSubscriptionsPage(
+  token: string,
+  customerId: string,
+  options?: { limit?: number; cursor?: string }
+): Promise<CursorPage<CustomerSubscription>> {
+  const params = new URLSearchParams()
+  if (options?.limit) params.set('limit', String(options.limit))
+  if (options?.cursor) params.set('cursor', options.cursor)
+  return fetchAPI(`/api/metrics/customer/${customerId}/subscriptions?${params}`, { token })
+}
+
+export async function getCustomerChargesPage(
+  token: string,
+  customerId: string,
+  options?: { limit?: number; cursor?: string }
+): Promise<CursorPage<CustomerCharge>> {
+  const params = new URLSearchParams()
+  if (options?.limit) params.set('limit', String(options.limit))
+  if (options?.cursor) params.set('cursor', options.cursor)
+  return fetchAPI(`/api/metrics/customer/${customerId}/charges?${params}`, { token })
+}
+
+export async function getCustomerInvoicesPage(
+  token: string,
+  customerId: string,
+  options?: { limit?: number; cursor?: string }
+): Promise<CursorPage<CustomerInvoice>> {
+  const params = new URLSearchParams()
+  if (options?.limit) params.set('limit', String(options.limit))
+  if (options?.cursor) params.set('cursor', options.cursor)
+  return fetchAPI(`/api/metrics/customer/${customerId}/invoices?${params}`, { token })
+}
+
+export async function getCustomerActivitiesPage(
+  token: string,
+  customerId: string,
+  options?: { limit?: number; cursor?: string }
+): Promise<CursorPage<CustomerActivityItem>> {
+  const params = new URLSearchParams()
+  if (options?.limit) params.set('limit', String(options.limit))
+  if (options?.cursor) params.set('cursor', options.cursor)
+  return fetchAPI(`/api/metrics/customer/${customerId}/activities?${params}`, { token })
 }
 
 // ============================================================================

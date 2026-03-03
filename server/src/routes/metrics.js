@@ -13,6 +13,17 @@ const express = require("express");
 const router = express.Router();
 const prisma = require("../lib/prisma");
 const { subDays } = require("date-fns");
+const {
+  projectCustomers,
+  getLatestLedgerMrrMap,
+  getLatestStatusMap,
+  resolveCustomerStatusFlags,
+} = require("../services/customerAnalytics");
+const {
+  getArpuAnalytics,
+  buildComparison: buildArpuComparison,
+} = require("../services/arpuAnalytics");
+const { getLtvAnalytics } = require("../services/ltvAnalytics");
 
 // ============================================================================
 // Shared Helpers
@@ -31,6 +42,24 @@ function getDateRange(period) {
   const start = subDays(end, days);
   start.setUTCHours(0, 0, 0, 0);
   return { start, end };
+}
+
+/** Previous period range with same day-span as current period */
+function getPreviousDateRange(period) {
+  const days = parsePeriodDays(period);
+  const { start: currentStart } = getDateRange(period);
+  const end = new Date(currentStart.getTime() - 1);
+  end.setUTCHours(23, 59, 59, 999);
+  const start = subDays(end, days);
+  start.setUTCHours(0, 0, 0, 0);
+  return { start, end };
+}
+
+function parseLtvBucket(bucket) {
+  if (bucket === "day" || bucket === "week" || bucket === "month") {
+    return bucket;
+  }
+  return "month";
 }
 
 /**
@@ -52,12 +81,36 @@ function emptyMetricsResponse() {
   return {
     summary: {
       mrr: 0, arr: 0, activeCustomers: 0, activeSubscriptions: 0,
+      payingCustomers: 0, trialingCustomers: 0, atRiskCustomers: 0,
+      payingSubscriptions: 0, trialingSubscriptions: 0, atRiskSubscriptions: 0,
       churnRate: 0, mrrChurnRate: 0, arpu: 0,
       netRevenue: 0, grossRevenue: 0, fees: 0, refunds: 0,
     },
     movement: {
       newMrr: 0, expansionMrr: 0, contractionMrr: 0,
       churnedMrr: 0, reactivationMrr: 0, netMrr: 0,
+    },
+    history: [],
+  };
+}
+
+function emptyArpuResponse() {
+  return {
+    summary: {
+      mrr: 0,
+      activeCustomers: 0,
+      payingCustomers: 0,
+      trialingCustomers: 0,
+      arpu: 0,
+      arppu: 0,
+    },
+    comparison: {
+      previousPeriodArpu: 0,
+      previousPeriodArppu: 0,
+      arpuDeltaPct: 0,
+      arppuDeltaPct: 0,
+      previousPeriodMrr: 0,
+      mrrDeltaPct: 0,
     },
     history: [],
   };
@@ -75,6 +128,38 @@ async function getUserIntegrationIds(userId) {
     },
   });
   return projects.flatMap(p => p.integrations.map(i => i.id));
+}
+
+/**
+ * Parse and normalize customer list filters from request query string.
+ */
+function parseCustomerListOptions(query = {}) {
+  return {
+    page: parseInt(query.page || 1),
+    limit: parseInt(query.limit || 20),
+    search: query.search,
+    status: query.status || "all",
+    paying: query.paying,
+    trialing: query.trialing,
+    atRisk: query.atRisk,
+    country: query.country,
+    minMrr: query.minMrr,
+    maxMrr: query.maxMrr,
+    minLtv: query.minLtv,
+    maxLtv: query.maxLtv,
+    sort: query.sort || "mrr_desc",
+    membership: query.membership || "current",
+  };
+}
+
+async function getEnrichedCustomers(integrationIds, options = {}) {
+  return projectCustomers(
+    {
+      integrationIds,
+      ...options,
+    },
+    prisma
+  );
 }
 
 /** Sum MRR movement fields from an array of snapshots */
@@ -115,9 +200,11 @@ function groupSnapshotsByDate(snapshots) {
     if (!byDate[dateKey]) {
       byDate[dateKey] = {
         date: dateKey, mrr: 0, arr: 0, activeCustomers: 0, activeSubscriptions: 0,
+        payingCustomers: 0, trialingCustomers: 0, atRiskCustomers: 0,
+        payingSubscriptions: 0, trialingSubscriptions: 0, atRiskSubscriptions: 0,
         grossRevenue: 0, netRevenue: 0, fees: 0, refunds: 0,
         newMrr: 0, expansionMrr: 0, contractionMrr: 0, churnedMrr: 0, reactivationMrr: 0,
-        newSubscriptions: 0, newCustomers: 0, churnedSubscriptions: 0, expansionSubscriptions: 0, contractionSubscriptions: 0, reactivationSubscriptions: 0,
+        newSubscriptions: 0, newCustomers: 0, churnedCustomers: 0, churnedSubscriptions: 0, expansionSubscriptions: 0, contractionSubscriptions: 0, reactivationSubscriptions: 0,
       };
     }
     const d = byDate[dateKey];
@@ -125,6 +212,12 @@ function groupSnapshotsByDate(snapshots) {
     d.arr += s.arr || 0;
     d.activeCustomers += s.activeCustomers || 0;
     d.activeSubscriptions += s.activeSubscriptions || 0;
+    d.payingCustomers += s.payingCustomers || 0;
+    d.trialingCustomers += s.trialingCustomers || 0;
+    d.atRiskCustomers += s.atRiskCustomers || 0;
+    d.payingSubscriptions += s.payingSubscriptions || 0;
+    d.trialingSubscriptions += s.trialingSubscriptions || 0;
+    d.atRiskSubscriptions += s.atRiskSubscriptions || 0;
     d.grossRevenue += s.grossRevenue || 0;
     d.netRevenue += s.netRevenue || 0;
     d.fees += s.fees || 0;
@@ -136,6 +229,7 @@ function groupSnapshotsByDate(snapshots) {
     d.reactivationMrr += s.reactivationMrr || 0;
     d.newSubscriptions += s.newSubscriptions || 0;
     d.newCustomers += s.newCustomers || 0;
+    d.churnedCustomers += s.churnedCustomers || 0;
     d.churnedSubscriptions += s.churnedSubscriptions || 0;
     d.expansionSubscriptions += s.expansionSubscriptions || 0;
     d.contractionSubscriptions += s.contractionSubscriptions || 0;
@@ -229,6 +323,32 @@ function buildMonthlyCashflow(charges, intervalMap) {
 /**
  * Auth middleware for metrics routes
  */
+async function resolveSupabaseUserFromToken(token) {
+  const supabaseUrl = process.env.SUPABASE_URL;
+  const supabaseApiKey =
+    process.env.SUPABASE_ANON_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+  if (!supabaseUrl || !supabaseApiKey) {
+    throw new Error(
+      "Supabase auth config missing. Set SUPABASE_URL and SUPABASE_ANON_KEY/SUPABASE_SERVICE_ROLE_KEY."
+    );
+  }
+
+  const response = await fetch(`${supabaseUrl}/auth/v1/user`, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      apikey: supabaseApiKey,
+    },
+  });
+
+  if (!response.ok) {
+    return null;
+  }
+
+  return response.json();
+}
+
 async function authMiddleware(req, res, next) {
   const token = req.headers.authorization?.replace('Bearer ', '');
 
@@ -236,14 +356,20 @@ async function authMiddleware(req, res, next) {
     return res.status(401).json({ error: 'No token provided' });
   }
 
-  const supabaseId = req.headers['x-supabase-id'];
+  let supabaseUser = null;
+  try {
+    supabaseUser = await resolveSupabaseUserFromToken(token);
+  } catch (error) {
+    console.error("[API] Failed to validate Supabase token:", error.message);
+    return res.status(500).json({ error: "Auth configuration error" });
+  }
 
-  if (!supabaseId) {
-    return res.status(401).json({ error: 'User not identified' });
+  if (!supabaseUser?.id) {
+    return res.status(401).json({ error: "Invalid token" });
   }
 
   const user = await prisma.user.findUnique({
-    where: { supabaseId },
+    where: { supabaseId: supabaseUser.id },
   });
 
   if (!user) {
@@ -281,6 +407,8 @@ router.get("/portfolio", authMiddleware, async (req, res) => {
     // Aggregate summary from latest snapshots
     const summary = {
       mrr: 0, arr: 0, activeCustomers: 0, activeSubscriptions: 0,
+      payingCustomers: 0, trialingCustomers: 0, atRiskCustomers: 0,
+      payingSubscriptions: 0, trialingSubscriptions: 0, atRiskSubscriptions: 0,
       churnRate: 0, mrrChurnRate: 0, arpu: 0,
       netRevenue: 0, grossRevenue: 0, fees: 0, refunds: 0,
     };
@@ -289,6 +417,12 @@ router.get("/portfolio", authMiddleware, async (req, res) => {
       summary.arr += s.arr || 0;
       summary.activeCustomers += s.activeCustomers || 0;
       summary.activeSubscriptions += s.activeSubscriptions || 0;
+      summary.payingCustomers += s.payingCustomers || 0;
+      summary.trialingCustomers += s.trialingCustomers || 0;
+      summary.atRiskCustomers += s.atRiskCustomers || 0;
+      summary.payingSubscriptions += s.payingSubscriptions || 0;
+      summary.trialingSubscriptions += s.trialingSubscriptions || 0;
+      summary.atRiskSubscriptions += s.atRiskSubscriptions || 0;
     }
 
     // Get history snapshots for the selected period
@@ -314,50 +448,83 @@ router.get("/portfolio", authMiddleware, async (req, res) => {
   }
 });
 
-/**
- * GET /api/metrics/portfolio/customers
- *
- * Returns customers across all user's projects
- */
-router.get("/portfolio/customers", authMiddleware, async (req, res) => {
+router.get("/portfolio/arpu", authMiddleware, async (req, res) => {
   try {
-    const { page = 1, limit = 20, search, status = 'all' } = req.query;
-    const skip = (parseInt(page) - 1) * parseInt(limit);
-
+    const { period = "30d" } = req.query;
     const integrationIds = await getUserIntegrationIds(req.user.id);
 
     if (integrationIds.length === 0) {
-      return res.json({ customers: [], total: 0, page: parseInt(page), limit: parseInt(limit) });
+      return res.json(emptyArpuResponse());
     }
 
-    const where = {
-      integrationId: { in: integrationIds },
-    };
+    const { start, end } = getDateRange(period);
+    const previous = getPreviousDateRange(period);
 
-    if (search) {
-      where.OR = [
-        { email: { contains: search, mode: 'insensitive' } },
-        { name: { contains: search, mode: 'insensitive' } },
-      ];
-    }
-
-    if (status === 'active') {
-      where.churnedAt = null;
-    } else if (status === 'churned') {
-      where.churnedAt = { not: null };
-    }
-
-    const [customers, total] = await Promise.all([
-      prisma.customer.findMany({
-        where,
-        orderBy: { mrr: 'desc' },
-        skip,
-        take: parseInt(limit),
-      }),
-      prisma.customer.count({ where }),
+    const [currentData, previousData] = await Promise.all([
+      getArpuAnalytics({ integrationIds, start, end }, prisma),
+      getArpuAnalytics(
+        {
+          integrationIds,
+          start: previous.start,
+          end: previous.end,
+        },
+        prisma
+      ),
     ]);
 
-    res.json({ customers, total, page: parseInt(page), limit: parseInt(limit) });
+    return res.json({
+      summary: currentData.summary,
+      comparison: buildArpuComparison(currentData.summary, previousData.summary),
+      history: currentData.history,
+    });
+  } catch (error) {
+    console.error("[API] Error fetching portfolio ARPU metrics:", error);
+    return res.status(500).json({ error: "Failed to fetch ARPU metrics" });
+  }
+});
+
+router.get("/portfolio/ltv", authMiddleware, async (req, res) => {
+  try {
+    const { period = "30d", bucket = "month", page = "1", limit = "20" } = req.query;
+    const integrationIds = await getUserIntegrationIds(req.user.id);
+    const { start, end } = getDateRange(period);
+
+    const result = await getLtvAnalytics(
+      {
+        integrationIds,
+        start,
+        end,
+        bucket: parseLtvBucket(bucket),
+        page: parseInt(page, 10),
+        limit: parseInt(limit, 10),
+      },
+      prisma
+    );
+
+    return res.json(result);
+  } catch (error) {
+    console.error("[API] Error fetching portfolio LTV metrics:", error);
+    return res.status(500).json({ error: "Failed to fetch LTV metrics" });
+  }
+});
+
+/**
+ * GET /api/metrics/portfolio/customers
+ *
+ * Returns customers across all user's projects with computed MRR, LTV, plan
+ */
+router.get("/portfolio/customers", authMiddleware, async (req, res) => {
+  try {
+    const options = parseCustomerListOptions(req.query);
+    const integrationIds = await getUserIntegrationIds(req.user.id);
+
+    if (integrationIds.length === 0) {
+      return res.json({ customers: [], total: 0, page: options.page, limit: options.limit });
+    }
+
+    const result = await getEnrichedCustomers(integrationIds, options);
+
+    res.json(result);
   } catch (error) {
     console.error("[API] Error fetching portfolio customers:", error);
     res.status(500).json({ error: "Failed to fetch customers" });
@@ -434,6 +601,904 @@ router.get("/portfolio/subscriptions", authMiddleware, async (req, res) => {
 });
 
 /**
+ * GET /api/metrics/project/:projectId/customers
+ *
+ * Returns customers for a specific project with computed MRR, LTV, plan
+ */
+router.get("/project/:projectId/customers", authMiddleware, async (req, res) => {
+  const { projectId } = req.params;
+  const options = parseCustomerListOptions(req.query);
+
+  try {
+    const project = await prisma.project.findFirst({
+      where: { id: projectId, userId: req.user.id },
+      include: {
+        integrations: { where: { isActive: true }, select: { id: true } },
+      },
+    });
+
+    if (!project) {
+      return res.status(404).json({ error: 'Project not found' });
+    }
+
+    const integrationIds = project.integrations.map(i => i.id);
+
+    if (integrationIds.length === 0) {
+      return res.json({ customers: [], total: 0, page: options.page, limit: options.limit });
+    }
+
+    const result = await getEnrichedCustomers(integrationIds, options);
+
+    res.json(result);
+  } catch (error) {
+    console.error("[API] Error fetching project customers:", error);
+    res.status(500).json({ error: "Failed to fetch customers" });
+  }
+});
+
+/**
+ * GET /api/metrics/integration/:integrationId/customers
+ *
+ * Returns customers for a specific integration with computed MRR, LTV, plan
+ */
+router.get("/integration/:integrationId/customers", authMiddleware, async (req, res) => {
+  const { integrationId } = req.params;
+  const options = parseCustomerListOptions(req.query);
+
+  try {
+    const integration = await prisma.integration.findFirst({
+      where: { id: integrationId },
+      include: { project: { select: { userId: true } } },
+    });
+
+    if (!integration || integration.project.userId !== req.user.id) {
+      return res.status(404).json({ error: 'Integration not found' });
+    }
+
+    const result = await getEnrichedCustomers([integrationId], options);
+
+    res.json(result);
+  } catch (error) {
+    console.error("[API] Error fetching integration customers:", error);
+    res.status(500).json({ error: "Failed to fetch customers" });
+  }
+});
+
+/**
+ * GET /api/metrics/plan/:integrationId/:planId/customers
+ *
+ * Returns customers for a specific plan (price) with computed MRR, LTV, plan
+ * planId is the Price table ID (internal UUID)
+ */
+router.get("/plan/:integrationId/:planId/customers", authMiddleware, async (req, res) => {
+  const { integrationId, planId } = req.params;
+  const options = parseCustomerListOptions(req.query);
+
+  try {
+    const integration = await prisma.integration.findFirst({
+      where: { id: integrationId },
+      include: { project: { select: { userId: true } } },
+    });
+
+    if (!integration || integration.project.userId !== req.user.id) {
+      return res.status(404).json({ error: 'Integration not found' });
+    }
+
+    const result = await getEnrichedCustomers([integrationId], {
+      ...options,
+      planId,
+    });
+
+    res.json(result);
+  } catch (error) {
+    console.error("[API] Error fetching plan customers:", error);
+    res.status(500).json({ error: "Failed to fetch customers" });
+  }
+});
+
+router.get("/project/:projectId/arpu", authMiddleware, async (req, res) => {
+  const { projectId } = req.params;
+  const { period = "30d" } = req.query;
+
+  try {
+    const project = await prisma.project.findFirst({
+      where: { id: projectId, userId: req.user.id },
+      include: {
+        integrations: {
+          where: { isActive: true },
+          select: { id: true },
+        },
+      },
+    });
+
+    if (!project) {
+      return res.status(404).json({ error: "Project not found" });
+    }
+
+    const integrationIds = project.integrations.map((integration) => integration.id);
+    if (integrationIds.length === 0) {
+      return res.json(emptyArpuResponse());
+    }
+
+    const { start, end } = getDateRange(period);
+    const previous = getPreviousDateRange(period);
+
+    const [currentData, previousData] = await Promise.all([
+      getArpuAnalytics({ integrationIds, start, end }, prisma),
+      getArpuAnalytics(
+        {
+          integrationIds,
+          start: previous.start,
+          end: previous.end,
+        },
+        prisma
+      ),
+    ]);
+
+    return res.json({
+      summary: currentData.summary,
+      comparison: buildArpuComparison(currentData.summary, previousData.summary),
+      history: currentData.history,
+    });
+  } catch (error) {
+    console.error("[API] Error fetching project ARPU metrics:", error);
+    return res.status(500).json({ error: "Failed to fetch ARPU metrics" });
+  }
+});
+
+router.get("/integration/:integrationId/arpu", authMiddleware, async (req, res) => {
+  const { integrationId } = req.params;
+  const { period = "30d" } = req.query;
+
+  try {
+    const integration = await prisma.integration.findFirst({
+      where: { id: integrationId },
+      include: { project: { select: { userId: true } } },
+    });
+
+    if (!integration || integration.project.userId !== req.user.id) {
+      return res.status(404).json({ error: "Integration not found" });
+    }
+
+    const { start, end } = getDateRange(period);
+    const previous = getPreviousDateRange(period);
+
+    const [currentData, previousData] = await Promise.all([
+      getArpuAnalytics({ integrationIds: [integrationId], start, end }, prisma),
+      getArpuAnalytics(
+        {
+          integrationIds: [integrationId],
+          start: previous.start,
+          end: previous.end,
+        },
+        prisma
+      ),
+    ]);
+
+    return res.json({
+      summary: currentData.summary,
+      comparison: buildArpuComparison(currentData.summary, previousData.summary),
+      history: currentData.history,
+    });
+  } catch (error) {
+    console.error("[API] Error fetching integration ARPU metrics:", error);
+    return res.status(500).json({ error: "Failed to fetch ARPU metrics" });
+  }
+});
+
+router.get("/plan/:priceId/arpu", authMiddleware, async (req, res) => {
+  const { priceId } = req.params;
+  const { period = "30d" } = req.query;
+
+  try {
+    const price = await prisma.price.findUnique({
+      where: { id: priceId },
+      include: {
+        integration: {
+          include: {
+            project: { select: { userId: true } },
+          },
+        },
+      },
+    });
+
+    if (!price || price.integration.project.userId !== req.user.id) {
+      return res.status(404).json({ error: "Plan not found" });
+    }
+
+    const { start, end } = getDateRange(period);
+    const previous = getPreviousDateRange(period);
+    const integrationIds = [price.integrationId];
+
+    const [currentData, previousData] = await Promise.all([
+      getArpuAnalytics(
+        {
+          integrationIds,
+          integrationId: price.integrationId,
+          planId: priceId,
+          start,
+          end,
+        },
+        prisma
+      ),
+      getArpuAnalytics(
+        {
+          integrationIds,
+          integrationId: price.integrationId,
+          planId: priceId,
+          start: previous.start,
+          end: previous.end,
+        },
+        prisma
+      ),
+    ]);
+
+    return res.json({
+      summary: currentData.summary,
+      comparison: buildArpuComparison(currentData.summary, previousData.summary),
+      history: currentData.history,
+    });
+  } catch (error) {
+    console.error("[API] Error fetching plan ARPU metrics:", error);
+    return res.status(500).json({ error: "Failed to fetch ARPU metrics" });
+  }
+});
+
+router.get("/project/:projectId/ltv", authMiddleware, async (req, res) => {
+  const { projectId } = req.params;
+  const { period = "30d", bucket = "month", page = "1", limit = "20" } = req.query;
+
+  try {
+    const project = await prisma.project.findFirst({
+      where: { id: projectId, userId: req.user.id },
+      include: {
+        integrations: {
+          where: { isActive: true },
+          select: { id: true },
+        },
+      },
+    });
+
+    if (!project) {
+      return res.status(404).json({ error: "Project not found" });
+    }
+
+    const integrationIds = project.integrations.map((integration) => integration.id);
+    const { start, end } = getDateRange(period);
+
+    const result = await getLtvAnalytics(
+      {
+        integrationIds,
+        start,
+        end,
+        bucket: parseLtvBucket(bucket),
+        page: parseInt(page, 10),
+        limit: parseInt(limit, 10),
+      },
+      prisma
+    );
+
+    return res.json(result);
+  } catch (error) {
+    console.error("[API] Error fetching project LTV metrics:", error);
+    return res.status(500).json({ error: "Failed to fetch LTV metrics" });
+  }
+});
+
+router.get("/integration/:integrationId/ltv", authMiddleware, async (req, res) => {
+  const { integrationId } = req.params;
+  const { period = "30d", bucket = "month", page = "1", limit = "20" } = req.query;
+
+  try {
+    const integration = await prisma.integration.findFirst({
+      where: { id: integrationId },
+      include: { project: { select: { userId: true } } },
+    });
+
+    if (!integration || integration.project.userId !== req.user.id) {
+      return res.status(404).json({ error: "Integration not found" });
+    }
+
+    const { start, end } = getDateRange(period);
+
+    const result = await getLtvAnalytics(
+      {
+        integrationIds: [integrationId],
+        start,
+        end,
+        bucket: parseLtvBucket(bucket),
+        page: parseInt(page, 10),
+        limit: parseInt(limit, 10),
+      },
+      prisma
+    );
+
+    return res.json(result);
+  } catch (error) {
+    console.error("[API] Error fetching integration LTV metrics:", error);
+    return res.status(500).json({ error: "Failed to fetch LTV metrics" });
+  }
+});
+
+router.get("/plan/:priceId/ltv", authMiddleware, async (req, res) => {
+  const { priceId } = req.params;
+  const {
+    period = "30d",
+    bucket = "month",
+    membership = "current",
+    page = "1",
+    limit = "20",
+  } = req.query;
+
+  try {
+    const price = await prisma.price.findUnique({
+      where: { id: priceId },
+      include: {
+        integration: {
+          include: {
+            project: { select: { userId: true } },
+          },
+        },
+      },
+    });
+
+    if (!price || price.integration.project.userId !== req.user.id) {
+      return res.status(404).json({ error: "Plan not found" });
+    }
+
+    const { start, end } = getDateRange(period);
+    const result = await getLtvAnalytics(
+      {
+        integrationIds: [price.integrationId],
+        start,
+        end,
+        bucket: parseLtvBucket(bucket),
+        page: parseInt(page, 10),
+        limit: parseInt(limit, 10),
+        planId: priceId,
+        membership: membership === "ever" ? "ever" : "current",
+      },
+      prisma
+    );
+
+    return res.json(result);
+  } catch (error) {
+    console.error("[API] Error fetching plan LTV metrics:", error);
+    return res.status(500).json({ error: "Failed to fetch LTV metrics" });
+  }
+});
+
+/**
+ * GET /api/metrics/customer/:customerId
+ *
+ * Returns full customer detail: profile, subscriptions, charges, MRR movements
+ */
+router.get("/customer/:customerId", authMiddleware, async (req, res) => {
+  const { customerId } = req.params;
+  const limit = Math.min(Math.max(parseInt(req.query.limit || "50"), 1), 100);
+
+  try {
+    // Fetch customer with all relations
+    const customer = await prisma.customer.findUnique({
+      where: { id: customerId },
+      include: {
+        subscriptions: {
+          include: {
+            price: { include: { product: { select: { name: true } } } },
+          },
+          orderBy: { startedAt: 'desc' },
+          take: limit + 1,
+        },
+        charges: {
+          orderBy: { chargeDate: 'desc' },
+          take: limit + 1,
+          include: {
+            price: { include: { product: { select: { name: true } } } },
+          },
+        },
+        integration: {
+          select: { id: true, project: { select: { userId: true } } },
+        },
+      },
+    });
+
+    if (!customer) {
+      return res.status(404).json({ error: 'Customer not found' });
+    }
+
+    // Verify user owns this customer's integration
+    if (customer.integration.project.userId !== req.user.id) {
+      return res.status(404).json({ error: 'Customer not found' });
+    }
+
+    const [ledgerMrrMap, statusMap, grossChargeLtv, refundChargeLtv] = await Promise.all([
+      getLatestLedgerMrrMap([customer.integration.id], prisma),
+      getLatestStatusMap([customer.integration.id], prisma),
+      prisma.charge.aggregate({
+        where: {
+          customerId,
+          status: "succeeded",
+          isRefund: false,
+        },
+        _sum: { grossAmount: true },
+      }),
+      prisma.charge.aggregate({
+        where: {
+          customerId,
+          isRefund: true,
+        },
+        _sum: { grossAmount: true },
+      }),
+    ]);
+
+    // Compute enriched customer fields from ledger + status history
+    const analytics = resolveCustomerStatusFlags(
+      customer.subscriptions,
+      ledgerMrrMap,
+      statusMap
+    );
+    const mrr = analytics.mrr;
+    const ltv =
+      Number(grossChargeLtv._sum.grossAmount || 0) -
+      Math.abs(Number(refundChargeLtv._sum.grossAmount || 0));
+    const planName = analytics.planName;
+
+    // Fetch MRR movements for this customer's subscriptions
+    const subscriptionIds = customer.subscriptions.map(s => s.id);
+    const mrrMovements = subscriptionIds.length > 0 ? await prisma.mrrMovement.findMany({
+      where: { subscriptionId: { in: subscriptionIds } },
+      include: {
+        newPrice: { include: { product: { select: { name: true } } } },
+        previousPrice: { include: { product: { select: { name: true } } } },
+      },
+      orderBy: { date: 'desc' },
+      take: limit + 1,
+    }) : [];
+
+    // Fetch invoices with line items for this customer
+    const invoices = await prisma.invoice.findMany({
+      where: { customerId },
+      include: {
+        lineItems: {
+          include: { price: { include: { product: { select: { name: true } } } } },
+        },
+        price: { include: { product: { select: { name: true } } } },
+      },
+      orderBy: { invoiceDate: 'desc' },
+      take: limit + 1,
+    });
+
+    const pagedSubscriptions = customer.subscriptions.slice(0, limit);
+    const pagedCharges = customer.charges.slice(0, limit);
+    const pagedMovements = mrrMovements.slice(0, limit);
+    const pagedInvoices = invoices.slice(0, limit);
+
+    // Format response
+    const response = {
+      customer: {
+        id: customer.id,
+        platformId: customer.platformId,
+        email: customer.email,
+        name: customer.name,
+        country: customer.country,
+        platformCreatedAt: customer.platformCreatedAt,
+        firstChargeAt: customer.firstChargeAt,
+        lastChargeAt: customer.lastChargeAt,
+        churnedAt: customer.churnedAt,
+        mrr,
+        totalMrr: analytics.totalMrr,
+        ltv,
+        subscriptionCount: analytics.subscriptionCount,
+        payingSubscriptionCount: analytics.payingSubscriptionCount,
+        trialingSubscriptionCount: analytics.trialingSubscriptionCount,
+        atRiskSubscriptionCount: analytics.atRiskSubscriptionCount,
+        isPaying: analytics.isPaying,
+        isTrialing: analytics.isTrialing,
+        isAtRisk: analytics.isAtRisk,
+        hasLedgerGap: analytics.hasLedgerGap,
+        planName,
+        status: analytics.status,
+      },
+      subscriptions: pagedSubscriptions.map(s => ({
+        id: s.id,
+        platformId: s.platformId,
+        status: statusMap.get(s.id) || s.status,
+        mrr: Math.max(0, Number(ledgerMrrMap.get(s.id) || 0)),
+        amount: s.amount,
+        currency: s.currency,
+        interval: s.interval,
+        intervalCount: s.intervalCount,
+        quantity: s.quantity,
+        planName: s.price?.product?.name || s.price?.nickname || null,
+        startedAt: s.startedAt,
+        canceledAt: s.canceledAt,
+        endedAt: s.endedAt,
+        trialStart: s.trialStart,
+        trialEnd: s.trialEnd,
+        currentPeriodStart: s.currentPeriodStart,
+        currentPeriodEnd: s.currentPeriodEnd,
+      })),
+      charges: pagedCharges.map(c => ({
+        id: c.id,
+        type: c.isRefund ? 'refund' : 'charge',
+        grossAmount: c.grossAmount,
+        fee: c.fee,
+        netAmount: c.netAmount,
+        currency: c.currency,
+        status: c.status,
+        date: c.chargeDate,
+        description: c.description,
+        periodStart: c.periodStart,
+        periodEnd: c.periodEnd,
+        planName: c.price?.product?.name || c.price?.nickname || null,
+        subscriptionPlatformId: c.subscriptionPlatformId || null,
+      })),
+      mrrMovements: pagedMovements.map(m => ({
+        id: m.id,
+        date: m.date,
+        type: m.type,
+        amount: m.amount,
+        previousMrr: m.previousMrr,
+        newMrr: m.newMrr,
+        reason: m.reason,
+        source: m.source,
+        sourcePlatformId: m.sourcePlatformId,
+        detectedAt: m.detectedAt,
+        planName: m.newPrice?.product?.name || m.previousPrice?.product?.name || null,
+        subscriptionId: m.subscriptionId,
+        previousPlanName: m.previousPrice?.product?.name || null,
+        newPlanName: m.newPrice?.product?.name || null,
+        chargeId: m.chargeId || null,
+      })),
+      invoices: pagedInvoices.map(inv => ({
+        id: inv.id,
+        platformId: inv.platformId,
+        billingReason: inv.billingReason,
+        subscriptionPlatformId: inv.subscriptionPlatformId,
+        total: inv.total,
+        amountPaid: inv.amountPaid,
+        currency: inv.currency,
+        status: inv.status,
+        invoiceDate: inv.invoiceDate,
+        periodStart: inv.periodStart,
+        periodEnd: inv.periodEnd,
+        hostedInvoiceUrl: inv.hostedInvoiceUrl,
+        planName: inv.price?.product?.name || null,
+        lineItems: inv.lineItems.map(li => ({
+          id: li.id,
+          description: li.description,
+          amount: li.amount,
+          isProration: li.isProration,
+          isSubscription: li.isSubscription,
+          planName: li.price?.product?.name || null,
+        })),
+      })),
+      cursors: {
+        subscriptions: customer.subscriptions.length > limit
+          ? customer.subscriptions[limit - 1]?.startedAt || customer.subscriptions[limit - 1]?.createdAt || null
+          : null,
+        charges: customer.charges.length > limit
+          ? customer.charges[limit - 1]?.chargeDate || null
+          : null,
+        mrrMovements: mrrMovements.length > limit
+          ? mrrMovements[limit - 1]?.date || null
+          : null,
+        invoices: invoices.length > limit
+          ? invoices[limit - 1]?.invoiceDate || invoices[limit - 1]?.createdAt || null
+          : null,
+      },
+    };
+
+    res.json(response);
+  } catch (error) {
+    console.error("[API] Error fetching customer detail:", error);
+    res.status(500).json({ error: "Failed to fetch customer detail" });
+  }
+});
+
+async function loadOwnedCustomer(customerId, userId) {
+  const customer = await prisma.customer.findUnique({
+    where: { id: customerId },
+    include: {
+      integration: {
+        select: {
+          id: true,
+          project: { select: { userId: true } },
+        },
+      },
+    },
+  });
+
+  if (!customer || customer.integration.project.userId !== userId) {
+    return null;
+  }
+
+  return customer;
+}
+
+function buildCursorWhere(field, cursor) {
+  if (!cursor) return {};
+  const parsed = new Date(cursor);
+  if (Number.isNaN(parsed.getTime())) return {};
+  return { [field]: { lt: parsed } };
+}
+
+router.get("/customer/:customerId/subscriptions", authMiddleware, async (req, res) => {
+  const { customerId } = req.params;
+  const limit = Math.min(Math.max(parseInt(req.query.limit || "50"), 1), 100);
+  const cursor = req.query.cursor;
+
+  try {
+    const customer = await loadOwnedCustomer(customerId, req.user.id);
+    if (!customer) return res.status(404).json({ error: "Customer not found" });
+
+    const subscriptions = await prisma.subscription.findMany({
+      where: {
+        customerId,
+        ...buildCursorWhere("startedAt", cursor),
+      },
+      include: {
+        price: { include: { product: { select: { name: true } } } },
+      },
+      orderBy: { startedAt: "desc" },
+      take: limit + 1,
+    });
+
+    const ledgerMrrMap = await getLatestLedgerMrrMap([customer.integration.id], prisma);
+    const statusMap = await getLatestStatusMap([customer.integration.id], prisma);
+    const items = subscriptions.slice(0, limit).map((sub) => ({
+      id: sub.id,
+      platformId: sub.platformId,
+      status: statusMap.get(sub.id) || sub.status,
+      mrr: Math.max(0, Number(ledgerMrrMap.get(sub.id) || 0)),
+      amount: sub.amount,
+      currency: sub.currency,
+      interval: sub.interval,
+      intervalCount: sub.intervalCount,
+      quantity: sub.quantity,
+      planName: sub.price?.product?.name || sub.price?.nickname || null,
+      startedAt: sub.startedAt,
+      canceledAt: sub.canceledAt,
+      endedAt: sub.endedAt,
+      trialStart: sub.trialStart,
+      trialEnd: sub.trialEnd,
+      currentPeriodStart: sub.currentPeriodStart,
+      currentPeriodEnd: sub.currentPeriodEnd,
+    }));
+
+    const nextCursor =
+      subscriptions.length > limit
+        ? subscriptions[limit - 1]?.startedAt || null
+        : null;
+
+    res.json({ items, nextCursor });
+  } catch (error) {
+    console.error("[API] Error fetching customer subscriptions:", error);
+    res.status(500).json({ error: "Failed to fetch customer subscriptions" });
+  }
+});
+
+router.get("/customer/:customerId/charges", authMiddleware, async (req, res) => {
+  const { customerId } = req.params;
+  const limit = Math.min(Math.max(parseInt(req.query.limit || "50"), 1), 100);
+  const cursor = req.query.cursor;
+
+  try {
+    const customer = await loadOwnedCustomer(customerId, req.user.id);
+    if (!customer) return res.status(404).json({ error: "Customer not found" });
+
+    const charges = await prisma.charge.findMany({
+      where: {
+        customerId,
+        ...buildCursorWhere("chargeDate", cursor),
+      },
+      include: {
+        price: { include: { product: { select: { name: true } } } },
+      },
+      orderBy: { chargeDate: "desc" },
+      take: limit + 1,
+    });
+
+    const items = charges.slice(0, limit).map((charge) => ({
+      id: charge.id,
+      type: charge.isRefund ? "refund" : "charge",
+      grossAmount: charge.grossAmount,
+      fee: charge.fee,
+      netAmount: charge.netAmount,
+      currency: charge.currency,
+      status: charge.status,
+      date: charge.chargeDate,
+      description: charge.description,
+      periodStart: charge.periodStart,
+      periodEnd: charge.periodEnd,
+      planName: charge.price?.product?.name || charge.price?.nickname || null,
+      subscriptionPlatformId: charge.subscriptionPlatformId || null,
+    }));
+
+    const nextCursor =
+      charges.length > limit ? charges[limit - 1]?.chargeDate || null : null;
+
+    res.json({ items, nextCursor });
+  } catch (error) {
+    console.error("[API] Error fetching customer charges:", error);
+    res.status(500).json({ error: "Failed to fetch customer charges" });
+  }
+});
+
+router.get("/customer/:customerId/invoices", authMiddleware, async (req, res) => {
+  const { customerId } = req.params;
+  const limit = Math.min(Math.max(parseInt(req.query.limit || "50"), 1), 100);
+  const cursor = req.query.cursor;
+
+  try {
+    const customer = await loadOwnedCustomer(customerId, req.user.id);
+    if (!customer) return res.status(404).json({ error: "Customer not found" });
+
+    const invoices = await prisma.invoice.findMany({
+      where: {
+        customerId,
+        ...buildCursorWhere("invoiceDate", cursor),
+      },
+      include: {
+        lineItems: {
+          include: { price: { include: { product: { select: { name: true } } } } },
+        },
+        price: { include: { product: { select: { name: true } } } },
+      },
+      orderBy: { invoiceDate: "desc" },
+      take: limit + 1,
+    });
+
+    const items = invoices.slice(0, limit).map((inv) => ({
+      id: inv.id,
+      platformId: inv.platformId,
+      billingReason: inv.billingReason,
+      subscriptionPlatformId: inv.subscriptionPlatformId,
+      total: inv.total,
+      amountPaid: inv.amountPaid,
+      currency: inv.currency,
+      status: inv.status,
+      invoiceDate: inv.invoiceDate,
+      periodStart: inv.periodStart,
+      periodEnd: inv.periodEnd,
+      hostedInvoiceUrl: inv.hostedInvoiceUrl,
+      planName: inv.price?.product?.name || null,
+      lineItems: inv.lineItems.map((lineItem) => ({
+        id: lineItem.id,
+        description: lineItem.description,
+        amount: lineItem.amount,
+        isProration: lineItem.isProration,
+        isSubscription: lineItem.isSubscription,
+        planName: lineItem.price?.product?.name || null,
+      })),
+    }));
+
+    const nextCursor =
+      invoices.length > limit ? invoices[limit - 1]?.invoiceDate || null : null;
+
+    res.json({ items, nextCursor });
+  } catch (error) {
+    console.error("[API] Error fetching customer invoices:", error);
+    res.status(500).json({ error: "Failed to fetch customer invoices" });
+  }
+});
+
+router.get("/customer/:customerId/activities", authMiddleware, async (req, res) => {
+  const { customerId } = req.params;
+  const limit = Math.min(Math.max(parseInt(req.query.limit || "50"), 1), 100);
+  const cursor = req.query.cursor;
+
+  try {
+    const customer = await loadOwnedCustomer(customerId, req.user.id);
+    if (!customer) return res.status(404).json({ error: "Customer not found" });
+
+    const beforeDate = cursor ? new Date(cursor) : null;
+    const dateFilter = beforeDate && !Number.isNaN(beforeDate.getTime())
+      ? { lt: beforeDate }
+      : undefined;
+
+    const subscriptionIds = await prisma.subscription.findMany({
+      where: { customerId },
+      select: { id: true },
+    });
+    const subIdList = subscriptionIds.map((sub) => sub.id);
+
+    const [movements, charges, invoices] = await Promise.all([
+      subIdList.length
+        ? prisma.mrrMovement.findMany({
+            where: {
+              subscriptionId: { in: subIdList },
+              ...(dateFilter ? { date: dateFilter } : {}),
+            },
+            orderBy: { date: "desc" },
+            take: limit,
+            include: {
+              newPrice: { include: { product: { select: { name: true } } } },
+              previousPrice: { include: { product: { select: { name: true } } } },
+            },
+          })
+        : [],
+      prisma.charge.findMany({
+        where: {
+          customerId,
+          ...(dateFilter ? { chargeDate: dateFilter } : {}),
+        },
+        orderBy: { chargeDate: "desc" },
+        take: limit,
+      }),
+      prisma.invoice.findMany({
+        where: {
+          customerId,
+          ...(dateFilter ? { invoiceDate: dateFilter } : {}),
+        },
+        orderBy: { invoiceDate: "desc" },
+        take: limit,
+      }),
+    ]);
+
+    const activityItems = [
+      ...movements.map((movement) => ({
+        type: "movement",
+        date: movement.date,
+        payload: {
+          id: movement.id,
+          movementType: movement.type,
+          amount: movement.amount,
+          previousMrr: movement.previousMrr,
+          newMrr: movement.newMrr,
+          reason: movement.reason,
+          source: movement.source,
+          sourcePlatformId: movement.sourcePlatformId,
+          detectedAt: movement.detectedAt,
+          previousPlanName: movement.previousPrice?.product?.name || null,
+          newPlanName: movement.newPrice?.product?.name || null,
+          subscriptionId: movement.subscriptionId,
+        },
+      })),
+      ...charges.map((charge) => ({
+        type: "charge",
+        date: charge.chargeDate,
+        payload: {
+          id: charge.id,
+          chargeType: charge.isRefund ? "refund" : "charge",
+          grossAmount: charge.grossAmount,
+          fee: charge.fee,
+          netAmount: charge.netAmount,
+          currency: charge.currency,
+          status: charge.status,
+          description: charge.description,
+        },
+      })),
+      ...invoices.map((invoice) => ({
+        type: "invoice",
+        date: invoice.invoiceDate || invoice.createdAt,
+        payload: {
+          id: invoice.id,
+          platformId: invoice.platformId,
+          billingReason: invoice.billingReason,
+          total: invoice.total,
+          amountPaid: invoice.amountPaid,
+          currency: invoice.currency,
+          status: invoice.status,
+        },
+      })),
+    ]
+      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
+      .slice(0, limit);
+
+    const nextCursor =
+      activityItems.length === limit
+        ? activityItems[activityItems.length - 1]?.date || null
+        : null;
+
+    res.json({ items: activityItems, nextCursor });
+  } catch (error) {
+    console.error("[API] Error fetching customer activities:", error);
+    res.status(500).json({ error: "Failed to fetch customer activities" });
+  }
+});
+
+/**
  * GET /api/metrics/project/:projectId
  *
  * Returns metrics for a specific project (aggregated across its integrations)
@@ -476,6 +1541,8 @@ router.get("/project/:projectId", authMiddleware, async (req, res) => {
     // Aggregate summary from latest snapshots
     const summary = {
       mrr: 0, arr: 0, activeCustomers: 0, activeSubscriptions: 0,
+      payingCustomers: 0, trialingCustomers: 0, atRiskCustomers: 0,
+      payingSubscriptions: 0, trialingSubscriptions: 0, atRiskSubscriptions: 0,
       churnRate: 0, mrrChurnRate: 0, arpu: 0,
       netRevenue: 0, grossRevenue: 0, fees: 0, refunds: 0,
     };
@@ -484,6 +1551,12 @@ router.get("/project/:projectId", authMiddleware, async (req, res) => {
       summary.arr += s.arr || 0;
       summary.activeCustomers += s.activeCustomers || 0;
       summary.activeSubscriptions += s.activeSubscriptions || 0;
+      summary.payingCustomers += s.payingCustomers || 0;
+      summary.trialingCustomers += s.trialingCustomers || 0;
+      summary.atRiskCustomers += s.atRiskCustomers || 0;
+      summary.payingSubscriptions += s.payingSubscriptions || 0;
+      summary.trialingSubscriptions += s.trialingSubscriptions || 0;
+      summary.atRiskSubscriptions += s.atRiskSubscriptions || 0;
     }
 
     // Get history snapshots for the selected period
@@ -545,12 +1618,20 @@ router.get("/integration/:integrationId", authMiddleware, async (req, res) => {
       arr: latestSnapshot.arr || 0,
       activeCustomers: latestSnapshot.activeCustomers || 0,
       activeSubscriptions: latestSnapshot.activeSubscriptions || 0,
+      payingCustomers: latestSnapshot.payingCustomers || 0,
+      trialingCustomers: latestSnapshot.trialingCustomers || 0,
+      atRiskCustomers: latestSnapshot.atRiskCustomers || 0,
+      payingSubscriptions: latestSnapshot.payingSubscriptions || 0,
+      trialingSubscriptions: latestSnapshot.trialingSubscriptions || 0,
+      atRiskSubscriptions: latestSnapshot.atRiskSubscriptions || 0,
       churnRate: latestSnapshot.churnRate || 0,
       mrrChurnRate: latestSnapshot.mrrChurnRate || 0,
       arpu: latestSnapshot.activeCustomers > 0 ? Math.round(latestSnapshot.mrr / latestSnapshot.activeCustomers) : 0,
       netRevenue: 0, grossRevenue: 0, fees: 0, refunds: 0,
     } : {
       mrr: 0, arr: 0, activeCustomers: 0, activeSubscriptions: 0,
+      payingCustomers: 0, trialingCustomers: 0, atRiskCustomers: 0,
+      payingSubscriptions: 0, trialingSubscriptions: 0, atRiskSubscriptions: 0,
       churnRate: 0, mrrChurnRate: 0, arpu: 0,
       netRevenue: 0, grossRevenue: 0, fees: 0, refunds: 0,
     };
@@ -571,6 +1652,12 @@ router.get("/integration/:integrationId", authMiddleware, async (req, res) => {
       date: s.date.toISOString().split('T')[0],
       mrr: s.mrr || 0, arr: s.arr || 0,
       activeCustomers: s.activeCustomers || 0, activeSubscriptions: s.activeSubscriptions || 0,
+      payingCustomers: s.payingCustomers || 0,
+      trialingCustomers: s.trialingCustomers || 0,
+      atRiskCustomers: s.atRiskCustomers || 0,
+      payingSubscriptions: s.payingSubscriptions || 0,
+      trialingSubscriptions: s.trialingSubscriptions || 0,
+      atRiskSubscriptions: s.atRiskSubscriptions || 0,
       grossRevenue: s.grossRevenue || 0, netRevenue: s.netRevenue || 0,
       fees: s.fees || 0, refunds: s.refunds || 0,
       newMrr: s.newMrr || 0, expansionMrr: s.expansionMrr || 0,
@@ -578,6 +1665,7 @@ router.get("/integration/:integrationId", authMiddleware, async (req, res) => {
       reactivationMrr: s.reactivationMrr || 0,
       newSubscriptions: s.newSubscriptions || 0,
       newCustomers: s.newCustomers || 0,
+      churnedCustomers: s.churnedCustomers || 0,
       churnedSubscriptions: s.churnedSubscriptions || 0,
       expansionSubscriptions: s.expansionSubscriptions || 0,
       contractionSubscriptions: s.contractionSubscriptions || 0,
@@ -634,7 +1722,10 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
       select: { id: true, status: true, customerId: true },
     });
     // Filter to get active subscription IDs for current MRR calculation
-    const activeSubscriptions = subscriptions.filter(s => ['active', 'trialing'].includes(s.status));
+    const activeSubscriptions = subscriptions.filter(s => ['active', 'trialing', 'past_due'].includes(s.status));
+    const payingSubscriptionsOnly = activeSubscriptions.filter(s => ['active', 'past_due'].includes(s.status));
+    const trialingSubscriptionsOnly = activeSubscriptions.filter(s => s.status === 'trialing');
+    const atRiskSubscriptionsOnly = activeSubscriptions.filter(s => s.status === 'past_due');
     const activeSubscriptionIds = activeSubscriptions.map(s => s.id);
 
     // Calculate currentMrr from MrrMovement table
@@ -656,8 +1747,13 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
     }
 
     // Get unique customer count from active subscriptions
-    const uniqueCustomerIds = new Set(activeSubscriptions.map(s => s.customerId));
-    const activeCustomers = uniqueCustomerIds.size;
+    const payingCustomerIds = new Set(payingSubscriptionsOnly.map(s => s.customerId));
+    const trialingCustomerIdsRaw = new Set(trialingSubscriptionsOnly.map(s => s.customerId));
+    const trialingCustomerIds = new Set(
+      [...trialingCustomerIdsRaw].filter((id) => !payingCustomerIds.has(id))
+    );
+    const atRiskCustomerIds = new Set(atRiskSubscriptionsOnly.map(s => s.customerId));
+    const activeCustomers = payingCustomerIds.size + trialingCustomerIds.size;
     const activeSubscriptionCount = activeSubscriptions.length;
 
     // Build summary
@@ -666,6 +1762,12 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
       arr: currentMrr * 12,
       activeCustomers,
       activeSubscriptions: activeSubscriptionCount,
+      payingCustomers: payingCustomerIds.size,
+      trialingCustomers: trialingCustomerIds.size,
+      atRiskCustomers: atRiskCustomerIds.size,
+      payingSubscriptions: payingSubscriptionsOnly.length,
+      trialingSubscriptions: trialingSubscriptionsOnly.length,
+      atRiskSubscriptions: atRiskSubscriptionsOnly.length,
       churnRate: 0, // Will calculate below
       mrrChurnRate: 0,
       arpu: activeCustomers > 0 ? Math.round(currentMrr / activeCustomers) : 0,
@@ -873,6 +1975,12 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
         arr: 0,
         activeCustomers: 0,
         activeSubscriptions: 0,
+        payingCustomers: 0,
+        trialingCustomers: 0,
+        atRiskCustomers: 0,
+        payingSubscriptions: 0,
+        trialingSubscriptions: 0,
+        atRiskSubscriptions: 0,
         grossRevenue: 0,
         netRevenue: 0,
         fees: 0,
@@ -884,6 +1992,7 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
         reactivationMrr: 0,
         newSubscriptions: 0,
         newCustomers: 0,
+        churnedCustomers: 0,
         churnedSubscriptions: 0,
         expansionSubscriptions: 0,
         expansionToMrr: 0,
@@ -1104,6 +2213,91 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
       history = history.map(h => ({
         ...h,
         churnedSubscriptions: churnCountsByDate.get(h.date) || 0,
+      }));
+
+      // Calculate churnedCustomers for this plan (unique customers per day)
+      const churnMovementsWithCustomers = await prisma.mrrMovement.findMany({
+        where: {
+          integrationId: price.integrationId,
+          date: { gte: minDate, lte: maxDate },
+          type: 'CHURN',
+          previousPriceId: priceId,
+        },
+        include: {
+          subscription: {
+            select: { customerId: true }
+          }
+        },
+        orderBy: { date: 'asc' },
+      });
+
+      const churnedCustomersByDate = new Map();
+      for (const m of churnMovementsWithCustomers) {
+        const dateKey = m.date.toISOString().split('T')[0];
+        if (!churnedCustomersByDate.has(dateKey)) {
+          churnedCustomersByDate.set(dateKey, new Set());
+        }
+        churnedCustomersByDate.get(dateKey).add(m.subscription.customerId);
+      }
+
+      history = history.map(h => ({
+        ...h,
+        churnedCustomers: churnedCustomersByDate.has(h.date) ? churnedCustomersByDate.get(h.date).size : 0,
+      }));
+
+      // Calculate activeCustomers per day for this plan
+      // For each day, find subscriptions on this price whose latest movement
+      // as of that day has newMrr > 0, then count unique customers
+      const allPlanMovements = await prisma.$queryRaw`
+        SELECT m."subscriptionId", m."newMrr", m."newPriceId", m."previousPriceId",
+               m."date", s."customerId"
+        FROM "MrrMovement" m
+        INNER JOIN "Subscription" s ON m."subscriptionId" = s.id
+        WHERE m."integrationId" = ${price.integrationId}
+          AND (m."newPriceId" = ${priceId} OR m."previousPriceId" = ${priceId})
+          AND m."date" <= ${maxDate}
+        ORDER BY m."subscriptionId", m."date" ASC, m."createdAt" ASC
+      `;
+
+      // Build a timeline of movements per subscription
+      const subMovements = new Map();
+      for (const m of allPlanMovements) {
+        const subId = m.subscriptionId;
+        if (!subMovements.has(subId)) {
+          subMovements.set(subId, []);
+        }
+        subMovements.set(subId, [...subMovements.get(subId), m]);
+      }
+
+      // For each date, determine active customers on this plan
+      const activeCustomersByDate = new Map();
+      for (const dateKey of dates) {
+        const dayEnd = new Date(dateKey + 'T23:59:59.999Z');
+        const activeCustomerSet = new Set();
+
+        for (const [subId, movements] of subMovements) {
+          // Find the latest movement for this subscription as of dayEnd
+          let latest = null;
+          for (const m of movements) {
+            if (m.date <= dayEnd) {
+              latest = m;
+            }
+          }
+          if (!latest) continue;
+
+          // Check if this subscription is active on this plan as of this date
+          // Active means: the latest movement's newPriceId is this plan AND newMrr > 0
+          if (latest.newPriceId === priceId && latest.newMrr > 0) {
+            activeCustomerSet.add(latest.customerId);
+          }
+        }
+
+        activeCustomersByDate.set(dateKey, activeCustomerSet.size);
+      }
+
+      history = history.map(h => ({
+        ...h,
+        activeCustomers: activeCustomersByDate.get(h.date) || 0,
       }));
 
       // Calculate expansion subscriptions TO this plan

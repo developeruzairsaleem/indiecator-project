@@ -315,13 +315,29 @@ router.get("/:integrationId/status", async (req, res) => {
     });
 
     // Get data counts for stats and progress estimation
-    const [productCount, priceCount, customerCount, subscriptionCount, invoiceCount, chargeCount] = await Promise.all([
+    const [
+      productCount,
+      priceCount,
+      customerCount,
+      subscriptionCount,
+      invoiceCount,
+      chargeCount,
+      syncCursor,
+    ] = await Promise.all([
       prisma.product.count({ where: { integrationId } }),
       prisma.price.count({ where: { integrationId } }),
       prisma.customer.count({ where: { integrationId } }),
       prisma.subscription.count({ where: { integrationId } }),
       prisma.invoice.count({ where: { integrationId } }),
       prisma.charge.count({ where: { integrationId } }),
+      prisma.syncCursor.findUnique({
+        where: { integrationId },
+        select: {
+          lastInvoiceCreatedAt: true,
+          lastChargeCreatedAt: true,
+          lastRunAt: true,
+        },
+      }),
     ]);
 
     // Map lastSyncStatus to frontend expected status
@@ -395,6 +411,17 @@ router.get("/:integrationId/status", async (req, res) => {
         invoices: invoiceCount,
         charges: chargeCount,
       },
+      lastInvoiceCursorAt: syncCursor?.lastInvoiceCreatedAt || null,
+      lastChargeCursorAt: syncCursor?.lastChargeCreatedAt || null,
+      cursorLagHours:
+        syncCursor?.lastRunAt
+          ? Number(
+              (
+                (Date.now() - new Date(syncCursor.lastRunAt).getTime()) /
+                (1000 * 60 * 60)
+              ).toFixed(2)
+            )
+          : null,
     };
 
     // Add error if failed

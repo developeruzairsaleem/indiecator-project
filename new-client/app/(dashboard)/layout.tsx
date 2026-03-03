@@ -8,7 +8,6 @@ import {
   TrendingUp, 
   DollarSign, 
   Users, 
-  CreditCard, 
   Settings, 
   Menu,
   X,
@@ -50,10 +49,9 @@ const movementLinks = [
 ]
 
 const customerLinks = [
-  { name: 'Active Customers', href: '/dashboard/customers', icon: Users },
+  { name: 'Customers', href: '/dashboard/customers', icon: Users },
   { name: 'ARPU', href: '/dashboard/arpu', icon: Target },
   { name: 'LTV', href: '/dashboard/ltv', icon: Activity },
-  { name: 'Subscriptions', href: '/dashboard/subscriptions', icon: CreditCard },
 ]
 
 function DashboardLayoutContent({

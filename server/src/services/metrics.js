@@ -24,6 +24,43 @@ const prisma = require("../lib/prisma");
 const { subDays } = require("date-fns");
 const { aggregateMovements } = require("./mrrMovement");
 
+const RETRYABLE_PRISMA_ERROR_CODES = new Set(["P1001", "P1017", "P2024"]);
+
+function isRetryablePrismaError(error) {
+  if (!error) return false;
+  if (RETRYABLE_PRISMA_ERROR_CODES.has(error.code)) return true;
+
+  const message = String(error.message || "");
+  return (
+    message.includes("Server has closed the connection") ||
+    message.includes("Timed out fetching a new connection from the connection pool")
+  );
+}
+
+async function runWithTransientRetry(taskName, task, options = {}) {
+  const maxAttempts = options.maxAttempts || 5;
+  const baseDelayMs = options.baseDelayMs || 500;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await task();
+    } catch (error) {
+      const shouldRetry =
+        isRetryablePrismaError(error) && attempt < maxAttempts;
+
+      if (!shouldRetry) {
+        throw error;
+      }
+
+      const delayMs = baseDelayMs * Math.pow(2, attempt - 1);
+      console.warn(
+        `[Metrics] ${taskName} transient DB error (attempt ${attempt}/${maxAttempts}): ${error.code || error.message}. Retrying in ${delayMs}ms...`
+      );
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+}
+
 /**
  * Get UTC start of day
  */
@@ -42,17 +79,80 @@ function getUtcEndOfDay(date) {
   return d;
 }
 
+async function resolveHistoryStartDate(integrationId, options = {}) {
+  const { startDate = null, daysBack = null, fullHistory = false } = options;
+
+  if (startDate) {
+    return getUtcStartOfDay(startDate);
+  }
+
+  if (typeof daysBack === "number") {
+    return getUtcStartOfDay(subDays(new Date(), daysBack));
+  }
+
+  if (!fullHistory) {
+    // Backwards-compatible fallback if explicitly requested without full-history.
+    return getUtcStartOfDay(subDays(new Date(), 365));
+  }
+
+  const [movement, invoice, charge] = await Promise.all([
+    prisma.mrrMovement.findFirst({
+      where: { integrationId },
+      orderBy: { date: "asc" },
+      select: { date: true },
+    }),
+    prisma.invoice.findFirst({
+      where: { integrationId },
+      orderBy: [{ platformCreatedAt: "asc" }, { invoiceDate: "asc" }],
+      select: { platformCreatedAt: true, invoiceDate: true, createdAt: true },
+    }),
+    prisma.charge.findFirst({
+      where: { integrationId },
+      orderBy: { chargeDate: "asc" },
+      select: { chargeDate: true },
+    }),
+  ]);
+
+  const candidates = [
+    movement?.date || null,
+    invoice?.platformCreatedAt || null,
+    invoice?.invoiceDate || null,
+    invoice?.createdAt || null,
+    charge?.chargeDate || null,
+  ].filter(Boolean);
+
+  if (candidates.length === 0) {
+    return getUtcStartOfDay(new Date());
+  }
+
+  let earliest = candidates[0];
+  for (const candidate of candidates) {
+    if (candidate < earliest) earliest = candidate;
+  }
+
+  return getUtcStartOfDay(earliest);
+}
+
 /**
- * Recalculate all historical metrics for an integration
- * Called after backfill or when we need to rebuild metrics
+ * Recalculate historical metrics for an integration.
  *
- * @param {string} integrationId - Integration to calculate metrics for
- * @param {number} daysBack - How many days of history (default 365)
+ * Supported call styles:
+ * - recalculateHistory(id) -> full history (default)
+ * - recalculateHistory(id, { startDate })
+ * - recalculateHistory(id, { daysBack })
+ * - recalculateHistory(id, number) // legacy daysBack
  */
-async function recalculateHistory(integrationId, daysBack = 365) {
-  console.log(
-    `[Metrics] Recalculating ${daysBack} days of history for integration ${integrationId}`
-  );
+async function recalculateHistory(integrationId, options = {}) {
+  const normalizedOptions =
+    typeof options === "number"
+      ? { daysBack: options, fullHistory: false }
+      : {
+          fullHistory:
+            options.fullHistory !== undefined
+              ? options.fullHistory
+              : !options.startDate && options.daysBack === undefined,
+          ...options,
+        };
 
   const integration = await prisma.integration.findUnique({
     where: { id: integrationId },
@@ -62,17 +162,26 @@ async function recalculateHistory(integrationId, daysBack = 365) {
     throw new Error("Integration not found");
   }
 
-  // Find the earliest relevant date
-  // Either daysBack ago or when first data exists
-  const startDate = getUtcStartOfDay(subDays(new Date(), daysBack));
+  const startDate = await resolveHistoryStartDate(
+    integrationId,
+    normalizedOptions
+  );
   const today = getUtcStartOfDay(new Date());
+
+  console.log(
+    `[Metrics] Recalculating history for integration ${integrationId} from ${startDate.toISOString()} to ${today.toISOString()}`
+  );
 
   let currentDate = new Date(startDate);
   let daysProcessed = 0;
 
   // Process each day
   while (currentDate <= today) {
-    await calculateDailySnapshot(integrationId, currentDate);
+    const snapshotDate = new Date(currentDate);
+    await runWithTransientRetry(
+      `calculateDailySnapshot(${snapshotDate.toISOString().slice(0, 10)})`,
+      () => calculateDailySnapshot(integrationId, snapshotDate)
+    );
     currentDate.setUTCDate(currentDate.getUTCDate() + 1);
     daysProcessed++;
 
@@ -94,42 +203,184 @@ async function recalculateHistory(integrationId, daysBack = 365) {
  * @param {string} integrationId - Integration to calculate for
  * @param {Date} date - The day to calculate (UTC start of day)
  */
+function resolveSubscriptionStatusFallback(subscription, asOf) {
+  if (subscription.endedAt && subscription.endedAt <= asOf) {
+    return "canceled";
+  }
+
+  if (
+    subscription.canceledAt &&
+    subscription.canceledAt <= asOf &&
+    subscription.status === "canceled"
+  ) {
+    return "canceled";
+  }
+
+  if (
+    subscription.trialStart &&
+    subscription.trialStart <= asOf &&
+    (!subscription.trialEnd || subscription.trialEnd > asOf)
+  ) {
+    return "trialing";
+  }
+
+  if (
+    subscription.trialEnd &&
+    subscription.trialEnd <= asOf &&
+    subscription.status === "trialing"
+  ) {
+    return "active";
+  }
+
+  return subscription.status;
+}
+
+async function getCustomerStateAsOf(integrationId, asOf) {
+  /** @type {Array<{subscriptionId: string, newMrr: number, customerId: string}>} */
+  const [mrrData, statusRows, subscriptions] = await Promise.all([
+    prisma.$queryRaw`
+      SELECT DISTINCT ON (m."subscriptionId")
+        m."subscriptionId",
+        m."newMrr",
+        s."customerId"
+      FROM "MrrMovement" m
+      INNER JOIN "Subscription" s ON m."subscriptionId" = s.id
+      WHERE m."integrationId" = ${integrationId}
+        AND m."date" <= ${asOf}
+      ORDER BY m."subscriptionId", m."date" DESC, m."createdAt" DESC
+    `,
+    prisma.$queryRaw`
+      SELECT DISTINCT ON (h."subscriptionId")
+        h."subscriptionId",
+        h.status
+      FROM "SubscriptionStatusHistory" h
+      WHERE h."integrationId" = ${integrationId}
+        AND h."effectiveAt" <= ${asOf}
+      ORDER BY h."subscriptionId", h."effectiveAt" DESC, h."createdAt" DESC
+    `,
+    prisma.subscription.findMany({
+      where: {
+        integrationId,
+        createdAt: { lte: asOf },
+      },
+      select: {
+        id: true,
+        customerId: true,
+        status: true,
+        createdAt: true,
+        startedAt: true,
+        trialStart: true,
+        trialEnd: true,
+        canceledAt: true,
+        endedAt: true,
+      },
+    }),
+  ]);
+
+  const statusBySubscription = new Map(
+    statusRows.map((row) => [row.subscriptionId, row.status])
+  );
+
+  const subscriptionCustomerMap = new Map();
+  for (const subscription of subscriptions) {
+    subscriptionCustomerMap.set(subscription.id, subscription.customerId);
+  }
+
+  let mrr = 0;
+  const payingSubscriptionIds = new Set();
+  const payingCustomerIds = new Set();
+  for (const row of mrrData) {
+    if (Number(row.newMrr || 0) > 0) {
+      mrr += Number(row.newMrr || 0);
+      payingSubscriptionIds.add(row.subscriptionId);
+      if (row.customerId) {
+        payingCustomerIds.add(row.customerId);
+      }
+      if (!subscriptionCustomerMap.has(row.subscriptionId) && row.customerId) {
+        subscriptionCustomerMap.set(row.subscriptionId, row.customerId);
+      }
+    }
+  }
+
+  const atRiskSubscriptionIds = new Set();
+  const trialingSubscriptionIds = new Set();
+  for (const subscription of subscriptions) {
+    const resolvedStatus =
+      statusBySubscription.get(subscription.id) ||
+      resolveSubscriptionStatusFallback(subscription, asOf);
+
+    if (resolvedStatus === "past_due") {
+      atRiskSubscriptionIds.add(subscription.id);
+    }
+
+    if (resolvedStatus === "trialing" && !payingSubscriptionIds.has(subscription.id)) {
+      trialingSubscriptionIds.add(subscription.id);
+    }
+  }
+
+  const activeSubscriptionIds = new Set([
+    ...payingSubscriptionIds,
+    ...trialingSubscriptionIds,
+  ]);
+
+  const trialingOnlyCustomerIds = new Set();
+  for (const subscriptionId of trialingSubscriptionIds) {
+    const customerId = subscriptionCustomerMap.get(subscriptionId);
+    if (customerId && !payingCustomerIds.has(customerId)) {
+      trialingOnlyCustomerIds.add(customerId);
+    }
+  }
+
+  const atRiskCustomerIds = new Set();
+  for (const subscriptionId of atRiskSubscriptionIds) {
+    const customerId = subscriptionCustomerMap.get(subscriptionId);
+    if (customerId) {
+      atRiskCustomerIds.add(customerId);
+    }
+  }
+
+  const activeCustomerIds = new Set([
+    ...payingCustomerIds,
+    ...trialingOnlyCustomerIds,
+  ]);
+
+  return {
+    mrr,
+    activeCustomerIds,
+    payingCustomerIds,
+    trialingOnlyCustomerIds,
+    atRiskCustomerIds,
+    activeSubscriptions: activeSubscriptionIds.size,
+    payingSubscriptions: payingSubscriptionIds.size,
+    trialingSubscriptions: trialingSubscriptionIds.size,
+    atRiskSubscriptions: atRiskSubscriptionIds.size,
+  };
+}
+
 async function calculateDailySnapshot(integrationId, date) {
   const dayStart = getUtcStartOfDay(date);
   const dayEnd = getUtcEndOfDay(date);
+  const yesterday = new Date(dayStart);
+  yesterday.setUTCDate(yesterday.getUTCDate() - 1);
+  const yesterdayEnd = getUtcEndOfDay(yesterday);
 
-  // === 1. CALCULATE MRR FROM MRR MOVEMENTS ===
-  // Use MrrMovement records for accurate point-in-time historical MRR.
-  // For each subscription, find its latest movement as of dayEnd.
-  // If newMrr > 0, the subscription was active on that date.
-  // This correctly handles subscriptions that have since been canceled.
+  // === 1. CALCULATE CUSTOMER + SUBSCRIPTION STATE AS OF DAY END ===
+  // Paying truth comes from ledger movements (newMrr > 0).
+  // Trialing / at-risk truth comes from status history timeline.
+  const [stateToday, stateYesterday] = await Promise.all([
+    getCustomerStateAsOf(integrationId, dayEnd),
+    getCustomerStateAsOf(integrationId, yesterdayEnd),
+  ]);
 
-  /** @type {Array<{subscriptionId: string, newMrr: number, customerId: string}>} */
-  const mrrData = await prisma.$queryRaw`
-    SELECT DISTINCT ON (m."subscriptionId")
-      m."subscriptionId",
-      m."newMrr",
-      s."customerId"
-    FROM "MrrMovement" m
-    INNER JOIN "Subscription" s ON m."subscriptionId" = s.id
-    WHERE m."integrationId" = ${integrationId}
-      AND m."date" <= ${dayEnd}
-    ORDER BY m."subscriptionId", m."date" DESC, m."createdAt" DESC
-  `;
-
-  // Calculate totals from movement data
-  let mrr = 0;
-  const activeCustomerIds = new Set();
-  let activeSubscriptionCount = 0;
-
-  for (const row of mrrData) {
-    // newMrr > 0 means subscription was active on that date
-    if (row.newMrr > 0) {
-      mrr += row.newMrr;
-      activeCustomerIds.add(row.customerId);
-      activeSubscriptionCount++;
-    }
-  }
+  const mrr = stateToday.mrr;
+  const activeCustomerIds = stateToday.activeCustomerIds;
+  const activeSubscriptionCount = stateToday.activeSubscriptions;
+  const payingCustomers = stateToday.payingCustomerIds.size;
+  const trialingCustomers = stateToday.trialingOnlyCustomerIds.size;
+  const atRiskCustomers = stateToday.atRiskCustomerIds.size;
+  const payingSubscriptions = stateToday.payingSubscriptions;
+  const trialingSubscriptions = stateToday.trialingSubscriptions;
+  const atRiskSubscriptions = stateToday.atRiskSubscriptions;
 
   const arr = mrr * 12;
   const activeCustomers = activeCustomerIds.size;
@@ -168,18 +419,6 @@ async function calculateDailySnapshot(integrationId, date) {
   // === 3. CALCULATE MRR MOVEMENTS ===
   // Aggregate from MrrMovement table (populated by backfill, webhooks, daily sync)
 
-  const yesterday = new Date(dayStart);
-  yesterday.setUTCDate(yesterday.getUTCDate() - 1);
-
-  const yesterdaySnapshot = await prisma.dailySnapshot.findUnique({
-    where: {
-      date_integrationId: {
-        date: getUtcStartOfDay(yesterday),
-        integrationId,
-      },
-    },
-  });
-
   // Get MRR movements from the MrrMovement table
   const movements = await aggregateMovements(integrationId, dayStart, dayEnd);
 
@@ -198,32 +437,8 @@ async function calculateDailySnapshot(integrationId, date) {
   const reactivationMrrNet = movements.reactivationMrrNet;
 
   // === 4. CALCULATE CUSTOMER CHANGES ===
-  // New customers = customers who got their first subscription today
-  // Churned customers = customers who lost their last subscription today
-
-  let yesterdayCustomerIds = new Set();
-  if (yesterdaySnapshot) {
-    // Get yesterday's active customers using MrrMovement-based approach
-    const yesterdayEnd = getUtcEndOfDay(yesterday);
-    /** @type {Array<{subscriptionId: string, newMrr: number, customerId: string}>} */
-    const yesterdayMrrData = await prisma.$queryRaw`
-      SELECT DISTINCT ON (m."subscriptionId")
-        m."subscriptionId",
-        m."newMrr",
-        s."customerId"
-      FROM "MrrMovement" m
-      INNER JOIN "Subscription" s ON m."subscriptionId" = s.id
-      WHERE m."integrationId" = ${integrationId}
-        AND m."date" <= ${yesterdayEnd}
-      ORDER BY m."subscriptionId", m."date" DESC, m."createdAt" DESC
-    `;
-
-    for (const row of yesterdayMrrData) {
-      if (row.newMrr > 0) {
-        yesterdayCustomerIds.add(row.customerId);
-      }
-    }
-  }
+  // New/churned based on day-over-day active customer set.
+  const yesterdayCustomerIds = stateYesterday.activeCustomerIds;
 
   let newCustomers = 0;
   let churnedCustomers = 0;
@@ -287,8 +502,8 @@ async function calculateDailySnapshot(integrationId, date) {
   });
 
   // === 6. CALCULATE RATES ===
-  const yesterdayActiveCustomers = yesterdaySnapshot?.activeCustomers || 0;
-  const yesterdayMrr = yesterdaySnapshot?.mrr || 0;
+  const yesterdayActiveCustomers = stateYesterday.activeCustomerIds.size;
+  const yesterdayMrr = stateYesterday.mrr;
 
   const churnRate =
     yesterdayActiveCustomers > 0
@@ -328,6 +543,12 @@ async function calculateDailySnapshot(integrationId, date) {
       reactivationMrrNet,
       activeSubscriptions: activeSubscriptionCount,
       activeCustomers,
+      payingSubscriptions,
+      trialingSubscriptions,
+      atRiskSubscriptions,
+      payingCustomers,
+      trialingCustomers,
+      atRiskCustomers,
       newCustomers,
       newSubscriptions: newSubscriptionsCount,
       churnedCustomers,
@@ -362,6 +583,12 @@ async function calculateDailySnapshot(integrationId, date) {
       reactivationMrrNet,
       activeSubscriptions: activeSubscriptionCount,
       activeCustomers,
+      payingSubscriptions,
+      trialingSubscriptions,
+      atRiskSubscriptions,
+      payingCustomers,
+      trialingCustomers,
+      atRiskCustomers,
       newCustomers,
       newSubscriptions: newSubscriptionsCount,
       churnedCustomers,

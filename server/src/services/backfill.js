@@ -2,24 +2,65 @@
  * Backfill Service
  *
  * Responsible for initial data sync when a user connects their Stripe account.
- * Pulls historical data: products, prices, customers, subscriptions, charges.
+ * Pulls historical data: products, prices, customers, subscriptions, invoices, charges.
  *
  * Data Flow:
  * 1. Sync Products (needed for plan analytics)
  * 2. Sync Prices (links products to subscriptions)
  * 3. Sync Customers (needed for foreign keys)
  * 4. Sync Subscriptions (source of MRR, linked to prices)
- * 5. Sync Charges (source of Revenue, linked to prices)
- * 6. Calculate Historical Snapshots
- *
- * Note: We do NOT sync invoices separately. Invoices are billing documents.
- * Charges are the actual money movement we care about.
+ * 5. Sync Invoices + line items (source of committed MRR movement inference)
+ * 6. Build invoice-ledger movements
+ * 7. Sync Charges (source of Revenue, linked to prices)
+ * 8. Calculate Historical Snapshots
  */
 
 const stripe = require("../lib/stripe");
 const prisma = require("../lib/prisma");
 const metrics = require("./metrics");
-const { createMrrMovement } = require("./mrrMovement");
+const {
+  processAndSyncInvoice,
+  createMovementFromInvoice,
+  detectAndCreateChurnMovement,
+} = require("./invoiceMovements");
+const { getInvoiceEffectiveDate } = require("./invoiceLedger");
+const { upsertSubscriptionFromStripe } = require("./stripeEntityResolver");
+
+const RETRYABLE_DB_ERROR_CODES = new Set(["P1001", "P1017", "P2024"]);
+
+function isRetryableDbError(error) {
+  if (!error) return false;
+  if (RETRYABLE_DB_ERROR_CODES.has(error.code)) return true;
+
+  const message = String(error.message || "");
+  return (
+    message.includes("Can't reach database server") ||
+    message.includes("Server has closed the connection") ||
+    message.includes("Timed out fetching a new connection from the connection pool")
+  );
+}
+
+async function withDbRetry(taskName, task, options = {}) {
+  const maxAttempts = options.maxAttempts || 8;
+  const baseDelayMs = options.baseDelayMs || 1000;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await task();
+    } catch (error) {
+      const shouldRetry = isRetryableDbError(error) && attempt < maxAttempts;
+      if (!shouldRetry) {
+        throw error;
+      }
+
+      const delayMs = baseDelayMs * Math.pow(2, attempt - 1);
+      console.warn(
+        `[Backfill] ${taskName} transient DB error (attempt ${attempt}/${maxAttempts}): ${error.code || error.message}. Retrying in ${delayMs}ms...`
+      );
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+}
 
 /**
  * Calculate MRR from subscription pricing
@@ -46,11 +87,13 @@ function calculateMrr(amount, interval, intervalCount = 1, quantity = 1) {
 
 /**
  * Check if subscription status counts toward MRR
- * Includes past_due as these subscriptions are still technically active
- * and may recover (optimistic approach)
+ * - active: generating revenue
+ * - past_due: still technically active, may recover (optimistic approach)
+ * - trialing: EXCLUDED — no revenue until trial converts to active
+ *   Trial invoices are still stored for tracking conversions later.
  */
 function isActiveMrrStatus(status) {
-  return ["active", "trialing", "past_due"].includes(status);
+  return ["active", "past_due"].includes(status);
 }
 
 /**
@@ -93,32 +136,39 @@ function calculateInvoiceMrr(invoice) {
 /**
  * Start the backfill process for an integration
  */
-async function startBackfill(integrationId) {
+async function startBackfill(integrationId, options = {}) {
+  const { restate = false } = options;
   console.log(`[Backfill] Starting for integration ${integrationId}`);
 
   // Create sync job record
-  const syncJob = await prisma.syncJob.create({
-    data: {
-      type: "backfill",
-      status: "running",
-      integrationId,
-    },
-  });
+  const syncJob = await withDbRetry("create backfill sync job", () =>
+    prisma.syncJob.create({
+      data: {
+        type: "backfill",
+        status: "running",
+        integrationId,
+      },
+    })
+  );
 
   try {
-    const integration = await prisma.integration.findUnique({
-      where: { id: integrationId },
-    });
+    const integration = await withDbRetry("load integration", () =>
+      prisma.integration.findUnique({
+        where: { id: integrationId },
+      })
+    );
 
     if (!integration) {
       throw new Error("Integration not found");
     }
 
     // Update integration status
-    await prisma.integration.update({
-      where: { id: integrationId },
-      data: { lastSyncStatus: "in_progress" },
-    });
+    await withDbRetry("set integration in_progress", () =>
+      prisma.integration.update({
+        where: { id: integrationId },
+        data: { lastSyncStatus: "in_progress" },
+      })
+    );
 
     const { accessToken } = integration;
     let stats = {
@@ -129,7 +179,6 @@ async function startBackfill(integrationId) {
       invoices: 0,
       invoiceMovements: 0,
       churnMovements: 0,
-      missingNewMovements: 0,
       charges: 0,
     };
 
@@ -138,20 +187,20 @@ async function startBackfill(integrationId) {
     // ============================================================
 
     // 1. Sync Products first (needed for plan hierarchy)
-    console.log("[Backfill] Step 1/8: Syncing products...");
+    console.log("[Backfill] Step 1/9: Syncing products...");
     stats.products = await syncProducts(integrationId, accessToken);
 
     // 2. Sync Prices (links products to subscriptions)
-    console.log("[Backfill] Step 2/8: Syncing prices...");
+    console.log("[Backfill] Step 2/9: Syncing prices...");
     stats.prices = await syncPrices(integrationId, accessToken);
 
     // 3. Sync Customers (needed for foreign keys)
-    console.log("[Backfill] Step 3/8: Syncing customers...");
+    console.log("[Backfill] Step 3/9: Syncing customers...");
     stats.customers = await syncCustomers(integrationId, accessToken);
 
     // 4. Sync Subscriptions (DATA ONLY - no movements!)
     // Movements are created from invoices in the next phase
-    console.log("[Backfill] Step 4/8: Syncing subscriptions (data only)...");
+    console.log("[Backfill] Step 4/9: Syncing subscriptions (data only)...");
     stats.subscriptions = await syncSubscriptions(integrationId, accessToken);
 
     // ============================================================
@@ -159,70 +208,73 @@ async function startBackfill(integrationId) {
     // ============================================================
 
     // 5. Sync Invoices WITH line items (for plan-based tracking)
-    console.log("[Backfill] Step 5/8: Syncing invoices with line items...");
+    console.log("[Backfill] Step 5/9: Syncing invoices with line items...");
     stats.invoices = await syncInvoices(integrationId, accessToken);
 
     // ============================================================
-    // PHASE 3: Movement Creation (single source of truth)
+    // PHASE 3: Ledger Movement Creation (single source of truth)
     // ============================================================
 
-    // 6. Create CHURN movements for subscriptions that ended
-    // Must run BEFORE createMovementsFromInvoices so that reactivations
-    // (customer churned then got a new subscription) are detected correctly
-    console.log("[Backfill] Step 6/9: Creating CHURN movements...");
-    stats.churnMovements = await createChurnMovements(integrationId);
+    if (restate) {
+      console.log(
+        "[Backfill] Step 6/9: Restate mode cleanup (deleting movements/snapshots)..."
+      );
+      await prisma.mrrMovement.deleteMany({ where: { integrationId } });
+      await prisma.dailySnapshot.deleteMany({ where: { integrationId } });
+    }
 
-    // 7. Create MRR movements from invoices
-    // This is the PRIMARY source of movements: NEW, EXPANSION, CONTRACTION
-    // Uses line items for accurate previousPriceId/newPriceId tracking
-    // With CHURN already created, determineMovementType correctly returns
-    // REACTIVATION instead of NEW for returning customers
-    console.log("[Backfill] Step 7/9: Creating MRR movements from invoices...");
+    // 6. Create committed movements from invoices first.
+    // This is the canonical source for NEW/EXPANSION/CONTRACTION/REACTIVATION.
+    console.log("[Backfill] Step 6/9: Creating MRR movements from invoices...");
     stats.invoiceMovements = await createMovementsFromInvoices(integrationId);
 
-    // 8. Create NEW movements for active subs that have MRR but no movements
-    // This catches subscriptions that never had a paid invoice (e.g., past_due)
-    console.log("[Backfill] Step 8/9: Creating missing NEW movements...");
-    stats.missingNewMovements = await createMissingNewMovements(integrationId);
+    // 7. Churn completion pass for ended subscriptions missing terminal churn.
+    console.log("[Backfill] Step 7/9: Completing missing CHURN movements...");
+    stats.churnMovements = await createChurnMovements(integrationId);
 
     // ============================================================
     // PHASE 4: Revenue & Snapshots
     // ============================================================
 
-    // 9. Sync Charges (actual revenue)
-    console.log("[Backfill] Step 9/9: Syncing charges...");
+    // 8. Sync Charges (actual revenue)
+    console.log("[Backfill] Step 8/9: Syncing charges...");
     stats.charges = await syncCharges(integrationId, accessToken);
 
-    // Calculate Historical Daily Snapshots from MrrMovements
-    console.log("[Backfill] Calculating historical metrics from movements...");
-    await metrics.recalculateHistory(integrationId);
+    // 9. Full-range historical snapshot rebuild from earliest available data.
+    console.log("[Backfill] Step 9/9: Recalculating full historical snapshots...");
+    await metrics.recalculateHistory(integrationId, { fullHistory: true });
+    await refreshSyncCursorFromData(integrationId);
 
     // Update integration and sync job
-    await prisma.integration.update({
-      where: { id: integrationId },
-      data: {
-        lastSyncAt: new Date(),
-        lastSyncStatus: "success",
-      },
-    });
+    await withDbRetry("set integration success", () =>
+      prisma.integration.update({
+        where: { id: integrationId },
+        data: {
+          lastSyncAt: new Date(),
+          lastSyncStatus: "success",
+        },
+      })
+    );
 
-    await prisma.syncJob.update({
-      where: { id: syncJob.id },
-      data: {
-        status: "completed",
-        endedAt: new Date(),
-        customersProcessed: stats.customers,
-        subscriptionsProcessed: stats.subscriptions,
-        chargesProcessed: stats.charges,
-      },
-    });
+    await withDbRetry("complete backfill sync job", () =>
+      prisma.syncJob.update({
+        where: { id: syncJob.id },
+        data: {
+          status: "completed",
+          endedAt: new Date(),
+          customersProcessed: stats.customers,
+          subscriptionsProcessed: stats.subscriptions,
+          chargesProcessed: stats.charges,
+        },
+      })
+    );
 
     console.log(`[Backfill] Completed for ${integration.platformId}`);
     console.log(
       `[Backfill] Stats: ${stats.products} products, ${stats.prices} prices, ` +
         `${stats.customers} customers, ${stats.subscriptions} subscriptions, ` +
         `${stats.invoices} invoices, ${stats.invoiceMovements} invoice movements, ` +
-        `${stats.churnMovements} churn movements, ${stats.missingNewMovements} missing NEW movements, ` +
+        `${stats.churnMovements} churn movements, ` +
         `${stats.charges} charges`
     );
 
@@ -230,19 +282,37 @@ async function startBackfill(integrationId) {
   } catch (error) {
     console.error(`[Backfill] Failed for integration ${integrationId}:`, error);
 
-    await prisma.integration.update({
-      where: { id: integrationId },
-      data: { lastSyncStatus: "failed" },
-    });
+    try {
+      await withDbRetry("mark integration failed", () =>
+        prisma.integration.update({
+          where: { id: integrationId },
+          data: { lastSyncStatus: "failed" },
+        })
+      );
+    } catch (statusError) {
+      console.error(
+        `[Backfill] Failed to mark integration ${integrationId} as failed:`,
+        statusError
+      );
+    }
 
-    await prisma.syncJob.update({
-      where: { id: syncJob.id },
-      data: {
-        status: "failed",
-        endedAt: new Date(),
-        error: error.message,
-      },
-    });
+    try {
+      await withDbRetry("mark backfill sync job failed", () =>
+        prisma.syncJob.update({
+          where: { id: syncJob.id },
+          data: {
+            status: "failed",
+            endedAt: new Date(),
+            error: error.message,
+          },
+        })
+      );
+    } catch (jobError) {
+      console.error(
+        `[Backfill] Failed to mark sync job ${syncJob.id} as failed:`,
+        jobError
+      );
+    }
 
     throw error;
   }
@@ -293,6 +363,11 @@ async function syncProducts(integrationId, accessToken) {
     hasMore = products.has_more;
     if (hasMore && products.data.length > 0) {
       startingAfter = products.data[products.data.length - 1].id;
+    } else if (hasMore) {
+      console.warn(
+        "[Backfill] Products pagination returned has_more with empty page, stopping to avoid loop"
+      );
+      break;
     }
   }
 
@@ -380,6 +455,11 @@ async function syncPrices(integrationId, accessToken) {
     hasMore = prices.has_more;
     if (hasMore && prices.data.length > 0) {
       startingAfter = prices.data[prices.data.length - 1].id;
+    } else if (hasMore) {
+      console.warn(
+        "[Backfill] Prices pagination returned has_more with empty page, stopping to avoid loop"
+      );
+      break;
     }
   }
 
@@ -433,6 +513,11 @@ async function syncCustomers(integrationId, accessToken) {
     hasMore = customers.has_more;
     if (hasMore && customers.data.length > 0) {
       startingAfter = customers.data[customers.data.length - 1].id;
+    } else if (hasMore) {
+      console.warn(
+        "[Backfill] Customers pagination returned has_more with empty page, stopping to avoid loop"
+      );
+      break;
     }
   }
 
@@ -459,6 +544,10 @@ async function syncSubscriptions(integrationId, accessToken) {
   let hasMore = true;
   let startingAfter = undefined;
   let totalSynced = 0;
+  let stubCustomersCreated = 0;
+  let subscriptionsRecoveredFromStubs = 0;
+  let hardFailures = 0;
+  const hardFailureSamples = [];
 
   while (hasMore) {
     const subscriptions = await stripe.subscriptions.list(
@@ -471,115 +560,67 @@ async function syncSubscriptions(integrationId, accessToken) {
     );
 
     for (const sub of subscriptions.data) {
-      // Find local customer
-      const customer = await prisma.customer.findUnique({
-        where: {
-          platformId_integrationId: {
-            platformId: sub.customer,
-            integrationId,
-          },
-        },
-      });
+      try {
+        const result = await upsertSubscriptionFromStripe(sub, integrationId, {
+          accessToken,
+          dbClient: prisma,
+          seedLifecycle: true,
+          statusSource: "backfill",
+          sourcePlatformId: sub.id,
+        });
 
-      if (!customer) {
-        console.warn(
-          `[Backfill] Customer ${sub.customer} not found for subscription ${sub.id}, skipping`
+        if (!result.subscription) {
+          hardFailures++;
+          if (hardFailureSamples.length < 5) {
+            hardFailureSamples.push(
+              `${sub.customer}/${sub.id}:${result.reason || "unknown"}`
+            );
+          }
+          continue;
+        }
+
+        if (result.customerStubCreated) stubCustomersCreated++;
+        if (result.usedStubCustomer) subscriptionsRecoveredFromStubs++;
+        totalSynced++;
+      } catch (error) {
+        hardFailures++;
+        if (hardFailureSamples.length < 5) {
+          hardFailureSamples.push(
+            `${sub.customer}/${sub.id}:${error.code || error.message}`
+          );
+        }
+        console.error(
+          `[Backfill] Failed to sync subscription ${sub.id}:`,
+          error.message
         );
-        continue;
       }
-
-      // Get pricing from first subscription item
-      const item = sub.items.data[0];
-      if (!item) {
-        console.warn(
-          `[Backfill] Subscription ${sub.id} has no items, skipping`
-        );
-        continue;
-      }
-
-      const amount = item.price.unit_amount || 0;
-      const interval = item.price.recurring?.interval || "month";
-      const intervalCount = item.price.recurring?.interval_count || 1;
-      const quantity = item.quantity || 1;
-
-      // Calculate MRR for this subscription (current state)
-      const mrr = isActiveMrrStatus(sub.status)
-        ? calculateMrr(amount, interval, intervalCount, quantity)
-        : 0;
-
-      // Find the Price in our database for plan linking
-      const pricePlatformId = item.price.id;
-      const price = await prisma.price.findUnique({
-        where: {
-          platformId_integrationId: {
-            platformId: pricePlatformId,
-            integrationId,
-          },
-        },
-      });
-
-      // Upsert the subscription (DATA ONLY - no movements)
-      await prisma.subscription.upsert({
-        where: {
-          platformId_integrationId: {
-            platformId: sub.id,
-            integrationId,
-          },
-        },
-        update: {
-          status: sub.status,
-          amount,
-          currency: sub.currency,
-          interval,
-          intervalCount,
-          quantity,
-          mrr,
-          priceId: price?.id || null,
-          currentPeriodStart: sub.current_period_start
-            ? new Date(sub.current_period_start * 1000)
-            : null,
-          currentPeriodEnd: sub.current_period_end
-            ? new Date(sub.current_period_end * 1000)
-            : null,
-          canceledAt: sub.canceled_at ? new Date(sub.canceled_at * 1000) : null,
-          endedAt: sub.ended_at ? new Date(sub.ended_at * 1000) : null,
-        },
-        create: {
-          platformId: sub.id,
-          integrationId,
-          customerId: customer.id,
-          priceId: price?.id || null,
-          status: sub.status,
-          amount,
-          currency: sub.currency,
-          interval,
-          intervalCount,
-          quantity,
-          mrr,
-          currentPeriodStart: sub.current_period_start
-            ? new Date(sub.current_period_start * 1000)
-            : null,
-          currentPeriodEnd: sub.current_period_end
-            ? new Date(sub.current_period_end * 1000)
-            : null,
-          startedAt: sub.start_date ? new Date(sub.start_date * 1000) : null,
-          canceledAt: sub.canceled_at ? new Date(sub.canceled_at * 1000) : null,
-          endedAt: sub.ended_at ? new Date(sub.ended_at * 1000) : null,
-          trialStart: sub.trial_start ? new Date(sub.trial_start * 1000) : null,
-          trialEnd: sub.trial_end ? new Date(sub.trial_end * 1000) : null,
-        },
-      });
-
-      totalSynced++;
     }
 
     hasMore = subscriptions.has_more;
     if (hasMore && subscriptions.data.length > 0) {
       startingAfter = subscriptions.data[subscriptions.data.length - 1].id;
+    } else if (hasMore) {
+      console.warn(
+        "[Backfill] Subscriptions pagination returned has_more with empty page, stopping to avoid loop"
+      );
+      break;
     }
   }
 
-  console.log(`[Backfill] Synced ${totalSynced} subscriptions (data only)`);
+  if (hardFailures > 0) {
+    console.warn(
+      `[Backfill] Subscription sync hard failures: ${hardFailures}. Samples: ${hardFailureSamples.join(
+        ", "
+      )}`
+    );
+  }
+
+  console.log(
+    `[Backfill] Synced ${totalSynced} subscriptions (data only). ` +
+      `stubCustomersCreated=${stubCustomersCreated}, ` +
+      `subscriptionsRecoveredFromStubs=${subscriptionsRecoveredFromStubs}, ` +
+      `hardFailures=${hardFailures}`
+  );
   return totalSynced;
 }
 
@@ -770,6 +811,11 @@ async function syncCharges(integrationId, accessToken) {
     hasMore = charges.has_more;
     if (hasMore && charges.data.length > 0) {
       startingAfter = charges.data[charges.data.length - 1].id;
+    } else if (hasMore) {
+      console.warn(
+        "[Backfill] Charges pagination returned has_more with empty page, stopping to avoid loop"
+      );
+      break;
     }
   }
 
@@ -828,7 +874,6 @@ async function syncInvoices(integrationId, accessToken) {
   let hasMore = true;
   let startingAfter = undefined;
   let totalInvoices = 0;
-  let totalLineItems = 0;
 
   while (hasMore) {
     const invoices = await stripe.invoices.list(
@@ -842,233 +887,27 @@ async function syncInvoices(integrationId, accessToken) {
     );
 
     for (const invoice of invoices.data) {
-      // Skip invoices without subscriptions (one-time purchases)
-      if (!invoice.subscription) continue;
-
-      // Get subscription platform ID
-      const subscriptionPlatformId =
-        typeof invoice.subscription === "object"
-          ? invoice.subscription.id
-          : invoice.subscription;
-
-      // Find local customer
-      let customerId = null;
-      if (invoice.customer) {
-        const customerPlatformId =
-          typeof invoice.customer === "object"
-            ? invoice.customer.id
-            : invoice.customer;
-
-        const customer = await prisma.customer.findUnique({
-          where: {
-            platformId_integrationId: {
-              platformId: customerPlatformId,
-              integrationId,
-            },
-          },
-        });
-        customerId = customer?.id || null;
-      }
-
-      // Process line items and extract price info
-      const { lineItemsData, primaryPriceId, calculatedMrr } =
-        await processInvoiceLineItems(invoice, integrationId);
-
-      // Upsert the invoice
-      const dbInvoice = await prisma.invoice.upsert({
-        where: {
-          platformId_integrationId: {
-            platformId: invoice.id,
-            integrationId,
-          },
-        },
-        update: {
-          billingReason: invoice.billing_reason,
-          subscriptionPlatformId,
-          amountDue: invoice.amount_due || 0,
-          amountPaid: invoice.amount_paid || 0,
-          subtotal: invoice.subtotal || 0,
-          total: invoice.total || 0,
-          currency: invoice.currency,
-          calculatedMrr,
-          priceId: primaryPriceId, // Primary plan from line items
-          status: invoice.status,
-          paidAt: invoice.status_transitions?.paid_at
-            ? new Date(invoice.status_transitions.paid_at * 1000)
-            : null,
-          periodStart: invoice.period_start
-            ? new Date(invoice.period_start * 1000)
-            : null,
-          periodEnd: invoice.period_end
-            ? new Date(invoice.period_end * 1000)
-            : null,
-        },
-        create: {
-          platformId: invoice.id,
-          integrationId,
-          customerId,
-          billingReason: invoice.billing_reason,
-          subscriptionPlatformId,
-          amountDue: invoice.amount_due || 0,
-          amountPaid: invoice.amount_paid || 0,
-          subtotal: invoice.subtotal || 0,
-          total: invoice.total || 0,
-          currency: invoice.currency,
-          calculatedMrr,
-          priceId: primaryPriceId, // Primary plan from line items
-          status: invoice.status,
-          invoiceDate: invoice.period_start
-            ? new Date(invoice.period_start * 1000)
-            : new Date(invoice.created * 1000),
-          paidAt: invoice.status_transitions?.paid_at
-            ? new Date(invoice.status_transitions.paid_at * 1000)
-            : null,
-          periodStart: invoice.period_start
-            ? new Date(invoice.period_start * 1000)
-            : null,
-          periodEnd: invoice.period_end
-            ? new Date(invoice.period_end * 1000)
-            : null,
-          hostedInvoiceUrl: invoice.hosted_invoice_url,
-          invoicePdf: invoice.invoice_pdf,
-        },
+      const dbInvoice = await processAndSyncInvoice(invoice, integrationId, {
+        accessToken,
+        stripeSubscriptionHint:
+          typeof invoice.subscription === "object" ? invoice.subscription : null,
       });
-
-      // Create/update line items
-      for (const lineItemData of lineItemsData) {
-        await prisma.invoiceLineItem.upsert({
-          where: {
-            platformId_invoiceId: {
-              platformId: lineItemData.platformId,
-              invoiceId: dbInvoice.id,
-            },
-          },
-          update: {
-            priceId: lineItemData.priceId,
-            pricePlatformId: lineItemData.pricePlatformId,
-            unitAmount: lineItemData.unitAmount,
-            quantity: lineItemData.quantity,
-            interval: lineItemData.interval,
-            intervalCount: lineItemData.intervalCount,
-            isProration: lineItemData.isProration,
-            isSubscription: lineItemData.isSubscription,
-            calculatedMrr: lineItemData.calculatedMrr,
-            amount: lineItemData.amount,
-            description: lineItemData.description,
-          },
-          create: {
-            platformId: lineItemData.platformId,
-            invoiceId: dbInvoice.id,
-            priceId: lineItemData.priceId,
-            pricePlatformId: lineItemData.pricePlatformId,
-            unitAmount: lineItemData.unitAmount,
-            quantity: lineItemData.quantity,
-            interval: lineItemData.interval,
-            intervalCount: lineItemData.intervalCount,
-            isProration: lineItemData.isProration,
-            isSubscription: lineItemData.isSubscription,
-            calculatedMrr: lineItemData.calculatedMrr,
-            amount: lineItemData.amount,
-            description: lineItemData.description,
-          },
-        });
-        totalLineItems++;
-      }
-
-      totalInvoices++;
+      if (dbInvoice) totalInvoices++;
     }
 
     hasMore = invoices.has_more;
     if (hasMore && invoices.data.length > 0) {
       startingAfter = invoices.data[invoices.data.length - 1].id;
+    } else if (hasMore) {
+      console.warn(
+        "[Backfill] Invoices pagination returned has_more with empty page, stopping to avoid loop"
+      );
+      break;
     }
   }
 
-  console.log(
-    `[Backfill] Synced ${totalInvoices} invoices with ${totalLineItems} line items`
-  );
+  console.log(`[Backfill] Synced ${totalInvoices} invoices with normalized line items`);
   return totalInvoices;
-}
-
-/**
- * Process invoice line items and extract price/plan information
- *
- * @param {Object} invoice - Stripe invoice object with lines expanded
- * @param {string} integrationId - Integration ID for price lookup
- * @returns {Object} { lineItemsData, primaryPriceId, calculatedMrr }
- */
-async function processInvoiceLineItems(invoice, integrationId) {
-  const lineItemsData = [];
-  let primaryPriceId = null;
-  let calculatedMrr = 0;
-
-  if (!invoice.lines?.data) {
-    return { lineItemsData, primaryPriceId, calculatedMrr };
-  }
-
-  for (const line of invoice.lines.data) {
-    // Check if this is a subscription line item
-    const subDetails = line.parent?.subscription_item_details;
-    const isSubscription = !!subDetails;
-    // For subscription_create invoices, prorations are semantically impossible
-    // (there's nothing to prorate from on the first invoice)
-    // This also handles incorrectly generated test data
-    const rawProration = subDetails?.proration || false;
-    const isProration =
-      invoice.billing_reason === "subscription_create" ? false : rawProration;
-
-    // Get price info
-    const price = line.price;
-    const pricePlatformId = price?.id || null;
-    const unitAmount = price?.unit_amount || 0;
-    const interval = price?.recurring?.interval || null;
-    const intervalCount = price?.recurring?.interval_count || 1;
-    const quantity = line.quantity || 1;
-
-    // Find our local Price record
-    let priceId = null;
-    if (pricePlatformId) {
-      const localPrice = await prisma.price.findUnique({
-        where: {
-          platformId_integrationId: {
-            platformId: pricePlatformId,
-            integrationId,
-          },
-        },
-      });
-      priceId = localPrice?.id || null;
-    }
-
-    // Calculate MRR for this line item (skip prorations)
-    let lineItemMrr = 0;
-    if (isSubscription && !isProration && price?.recurring) {
-      lineItemMrr = calculateMrr(unitAmount, interval, intervalCount, quantity);
-      calculatedMrr += lineItemMrr;
-
-      // Set primary price from first non-proration subscription line item
-      if (!primaryPriceId && priceId) {
-        primaryPriceId = priceId;
-      }
-    }
-
-    // Add to line items data
-    lineItemsData.push({
-      platformId: line.id,
-      priceId,
-      pricePlatformId,
-      unitAmount,
-      quantity,
-      interval,
-      intervalCount,
-      isProration,
-      isSubscription,
-      calculatedMrr: lineItemMrr,
-      amount: line.amount || 0,
-      description: line.description || null,
-    });
-  }
-
-  return { lineItemsData, primaryPriceId, calculatedMrr };
 }
 
 /**
@@ -1088,12 +927,42 @@ async function processInvoiceLineItems(invoice, integrationId) {
  * @returns {Promise<number>} Number of movements created
  */
 async function createMovementsFromInvoices(integrationId) {
-  let totalMovements = 0;
-  let newCount = 0;
-  let changeCount = 0;
+  return createMovementsFromInvoicesWithOptions(integrationId, {});
+}
 
-  // Get all invoices with their line items, grouped by subscription
-  const invoices = await prisma.invoice.findMany({
+function getDateValue(value) {
+  if (!value) return Number.MAX_SAFE_INTEGER;
+  const date = value instanceof Date ? value : new Date(value);
+  const time = date.getTime();
+  return Number.isNaN(time) ? Number.MAX_SAFE_INTEGER : time;
+}
+
+function sortInvoicesForMovementProcessing(invoices) {
+  return [...invoices].sort((a, b) => {
+    const effectiveDateDiff =
+      getInvoiceEffectiveDate(a).getTime() - getInvoiceEffectiveDate(b).getTime();
+    if (effectiveDateDiff !== 0) return effectiveDateDiff;
+
+    const platformCreatedDiff =
+      getDateValue(a.platformCreatedAt) - getDateValue(b.platformCreatedAt);
+    if (platformCreatedDiff !== 0) return platformCreatedDiff;
+
+    const createdDiff = getDateValue(a.createdAt) - getDateValue(b.createdAt);
+    if (createdDiff !== 0) return createdDiff;
+
+    return String(a.platformId || "").localeCompare(String(b.platformId || ""));
+  });
+}
+
+async function createMovementsFromInvoicesWithOptions(
+  integrationId,
+  options = {}
+) {
+  const dbClient = options.dbClient || prisma;
+  // Get all paid invoices ordered chronologically.
+  // Uses the SAME createMovementFromInvoice function as webhooks and daily sync
+  // to ensure consistent movement creation logic across all three systems.
+  const invoices = await dbClient.invoice.findMany({
     where: {
       integrationId,
       status: "paid",
@@ -1103,120 +972,29 @@ async function createMovementsFromInvoices(integrationId) {
       lineItems: {
         where: {
           isSubscription: true,
-          isProration: false, // Only non-proration subscription items
+          isProration: false,
         },
-        orderBy: { calculatedMrr: "desc" }, // Primary price first
+        orderBy: { calculatedMrr: "desc" },
       },
     },
-    orderBy: [{ subscriptionPlatformId: "asc" }, { invoiceDate: "asc" }],
   });
-
-  // Group invoices by subscription
-  const bySubscription = new Map();
-  for (const invoice of invoices) {
-    const subId = invoice.subscriptionPlatformId;
-    if (!bySubscription.has(subId)) {
-      bySubscription.set(subId, []);
-    }
-    bySubscription.get(subId).push(invoice);
-  }
+  const sortedInvoices = sortInvoicesForMovementProcessing(invoices);
 
   console.log(
-    `[Backfill] Processing ${bySubscription.size} subscriptions for MRR movements...`
+    `[Backfill] Processing ${sortedInvoices.length} invoices for MRR movements...`
   );
 
-  // Process each subscription's invoices chronologically
-  for (const [subscriptionPlatformId, subInvoices] of bySubscription) {
-    // Find our local subscription
-    const subscription = await prisma.subscription.findUnique({
-      where: {
-        platformId_integrationId: {
-          platformId: subscriptionPlatformId,
-          integrationId,
-        },
-      },
+  let totalMovements = 0;
+
+  for (const invoice of sortedInvoices) {
+    const movement = await createMovementFromInvoice(invoice, integrationId, {
+      dbClient,
     });
-
-    if (!subscription) {
-      console.warn(
-        `[Backfill] Subscription ${subscriptionPlatformId} not found, skipping invoices`
-      );
-      continue;
-    }
-
-    let previousInvoice = null;
-
-    for (const invoice of subInvoices) {
-      // Get priceId from line items (first non-proration subscription item)
-      const currentPriceId = invoice.lineItems[0]?.priceId || invoice.priceId;
-      const previousPriceId =
-        previousInvoice?.lineItems[0]?.priceId || previousInvoice?.priceId;
-
-      const currentMrr = invoice.calculatedMrr;
-      const previousMrr = previousInvoice?.calculatedMrr || 0;
-
-      // CASE 1: subscription_create with MRR (immediate payment, no trial)
-      if (invoice.billingReason === "subscription_create" && currentMrr > 0) {
-        await createMrrMovement({
-          subscriptionId: subscription.id,
-          integrationId,
-          previousMrr: 0,
-          newMrr: currentMrr,
-          customerId: subscription.customerId,
-          previousPriceId: null, // NEW: no previous price
-          newPriceId: currentPriceId,
-          date: invoice.invoiceDate || new Date(),
-        });
-        totalMovements++;
-        newCount++;
-      }
-      // CASE 2: First invoice with MRR (after trial ended, or reactivation)
-      // This handles subscriptions that started with a trial (subscription_create had MRR=0)
-      // The createMrrMovement will detect if it's a REACTIVATION vs NEW based on customer history
-      else if (previousMrr === 0 && currentMrr > 0) {
-        await createMrrMovement({
-          subscriptionId: subscription.id,
-          integrationId,
-          previousMrr: 0,
-          newMrr: currentMrr,
-          customerId: subscription.customerId,
-          previousPriceId: null, // First real payment, no previous price
-          newPriceId: currentPriceId,
-          date: invoice.invoiceDate || new Date(),
-        });
-        totalMovements++;
-        newCount++; // Will be NEW or REACTIVATION, both count as "new MRR"
-      }
-      // CASE 3: MRR changed between consecutive invoices (EXPANSION or CONTRACTION)
-      // This catches:
-      // - subscription_update (mid-cycle upgrade with proration)
-      // - subscription_cycle with different MRR (upgrade scheduled for next cycle)
-      else if (
-        currentMrr !== previousMrr &&
-        previousMrr > 0 &&
-        currentMrr > 0
-      ) {
-        await createMrrMovement({
-          subscriptionId: subscription.id,
-          integrationId,
-          previousMrr,
-          newMrr: currentMrr,
-          customerId: subscription.customerId,
-          previousPriceId, // From previous invoice line items
-          newPriceId: currentPriceId, // From current invoice line items
-          date: invoice.invoiceDate || new Date(),
-        });
-        totalMovements++;
-        changeCount++;
-      }
-      // CASE 4: subscription_cycle with same MRR = no movement (just renewal)
-
-      previousInvoice = invoice;
-    }
+    if (movement) totalMovements++;
   }
 
   console.log(
-    `[Backfill] Created ${totalMovements} MRR movements from invoices (${newCount} NEW, ${changeCount} EXPANSION/CONTRACTION)`
+    `[Backfill] Created ${totalMovements} MRR movements from invoices`
   );
   return totalMovements;
 }
@@ -1235,29 +1013,39 @@ async function inferMovementsFromInvoices(integrationId) {
 /**
  * Create CHURN movements for subscriptions that have ended
  *
- * This handles:
- * 1. Subscriptions that ended but don't have a CHURN movement yet
- * 2. Subscriptions that had invoices (NEW movement created) but no CHURN
- * 3. Subscriptions that never had invoices (creates both NEW and CHURN)
- *
- * Must be called AFTER createMovementsFromInvoices() to avoid duplicates.
+ * This is lifecycle fallback only. It does not synthesize NEW movements.
  *
  * @param {string} integrationId - Integration ID
+ * @param {Object} [options]
+ * @param {import('@prisma/client').PrismaClient} [options.dbClient]
+ * @param {string} [options.churnReason]
  * @returns {Promise<number>} Number of churn movements created
  */
-async function createChurnMovements(integrationId) {
+async function createChurnMovements(integrationId, options = {}) {
+  const dbClient = options.dbClient || prisma;
+  const churnReason = options.churnReason || "voluntary";
   let totalChurns = 0;
-  let totalNewForChurn = 0;
 
-  // Find all subscriptions that are canceled or ended
-  const churnedSubs = await prisma.subscription.findMany({
+  const churnedSubs = await dbClient.subscription.findMany({
     where: {
       integrationId,
       OR: [{ status: "canceled" }, { endedAt: { not: null } }],
     },
-    include: {
-      customer: true,
-      price: true,
+    select: {
+      id: true,
+      platformId: true,
+      status: true,
+      mrr: true,
+      customerId: true,
+      priceId: true,
+      startedAt: true,
+      createdAt: true,
+      endedAt: true,
+      canceledAt: true,
+      amount: true,
+      interval: true,
+      intervalCount: true,
+      quantity: true,
     },
   });
 
@@ -1266,185 +1054,329 @@ async function createChurnMovements(integrationId) {
   );
 
   for (const subscription of churnedSubs) {
-    // Check if this subscription already has a CHURN movement
-    const existingChurn = await prisma.mrrMovement.findFirst({
-      where: {
-        subscriptionId: subscription.id,
-        type: "CHURN",
-      },
-    });
-
-    if (existingChurn) {
-      continue; // Already has a churn movement
-    }
-
-    // Get the last invoice for this subscription to determine the MRR and priceId
-    const lastInvoice = await prisma.invoice.findFirst({
-      where: {
-        integrationId,
-        subscriptionPlatformId: subscription.platformId,
-        status: "paid",
-      },
-      include: {
-        lineItems: {
-          where: {
-            isSubscription: true,
-            isProration: false,
-          },
-          orderBy: { calculatedMrr: "desc" },
-        },
-      },
-      orderBy: { invoiceDate: "desc" },
-    });
-
-    // Check if this subscription has any movements at all (NEW, EXPANSION, etc.)
-    const existingMovements = await prisma.mrrMovement.findFirst({
-      where: {
-        subscriptionId: subscription.id,
-      },
-      orderBy: { date: "desc" },
-    });
-
-    // Get priceId from last invoice line items, or fallback to subscription's priceId
-    const priceId =
-      lastInvoice?.lineItems[0]?.priceId ||
-      lastInvoice?.priceId ||
-      subscription.priceId;
-
-    // Calculate the MRR that was lost
-    // Use last invoice's MRR if available, otherwise calculate from subscription
-    let churnedMrr = lastInvoice?.calculatedMrr || 0;
-    if (churnedMrr === 0) {
-      // Calculate from subscription data
-      churnedMrr = calculateMrr(
-        subscription.amount,
-        subscription.interval,
-        subscription.intervalCount,
-        subscription.quantity
-      );
-    }
-
-    // If no existing movements, we need to create a NEW movement first
-    // This handles subscriptions that never had invoices
-    if (!existingMovements && churnedMrr > 0) {
-      const startDate = subscription.startedAt || subscription.createdAt;
-      await createMrrMovement({
-        subscriptionId: subscription.id,
-        integrationId,
-        previousMrr: 0,
-        newMrr: churnedMrr,
-        customerId: subscription.customerId,
-        previousPriceId: null,
-        newPriceId: priceId,
-        date: startDate,
-      });
-      totalNewForChurn++;
-    }
-
-    // Determine the churn date
-    const churnDate =
-      subscription.endedAt || subscription.canceledAt || new Date();
-
-    // Get the most recent MRR (from movements or calculated)
-    const lastMovement = await prisma.mrrMovement.findFirst({
-      where: {
-        subscriptionId: subscription.id,
-        newMrr: { gt: 0 }, // Find last movement where sub was active
-      },
-      orderBy: { date: "desc" },
-    });
-    const previousMrr = lastMovement?.newMrr || churnedMrr;
-    const previousPriceId = lastMovement?.newPriceId || priceId;
-
-    // Skip if no MRR to churn
-    if (previousMrr === 0) {
-      continue;
-    }
-
-    // Create the CHURN movement
-    await createMrrMovement({
-      subscriptionId: subscription.id,
+    const churnMovement = await detectAndCreateChurnMovement(
+      subscription,
       integrationId,
-      previousMrr,
-      newMrr: 0,
-      customerId: subscription.customerId,
-      previousPriceId, // The plan they churned from
-      newPriceId: null, // CHURN: no new price
-      churnReason: "voluntary", // Default to voluntary during backfill
-      date: churnDate,
-    });
-    totalChurns++;
+      churnReason,
+      null,
+      {
+        dbClient,
+        source: "event_churn",
+        sourcePlatformId: subscription.platformId,
+      }
+    );
+
+    if (churnMovement) {
+      totalChurns++;
+    }
   }
 
-  console.log(
-    `[Backfill] Created ${totalChurns} CHURN movements (plus ${totalNewForChurn} NEW movements for subs without invoices)`
-  );
+  console.log(`[Backfill] Created ${totalChurns} CHURN movements`);
   return totalChurns;
 }
 
 /**
- * Create NEW movements for active subscriptions that have MRR but no movements
- *
- * This catches edge cases where:
- * 1. Subscription was created but never had a PAID invoice (e.g., past_due status)
- * 2. Subscription was synced with MRR but invoice sync failed
- * 3. Test data or migrated data without proper invoice history
- *
- * Must run AFTER createMovementsFromInvoices() and createChurnMovements()
- *
- * @param {string} integrationId - Integration ID
- * @returns {Promise<number>} Number of NEW movements created
+ * Diagnostic report only: count active subscriptions with MRR but no movement.
+ * This intentionally does not write synthetic committed movements.
  */
 async function createMissingNewMovements(integrationId) {
-  let totalCreated = 0;
-
-  // Find active subscriptions with MRR > 0 that have NO movements at all
   const subsWithoutMovements = await prisma.$queryRaw`
-    SELECT s.id, s."platformId", s.status, s.mrr, s."customerId", s."priceId", 
-           s."startedAt", s."createdAt"
+    SELECT s.id
     FROM "Subscription" s
     LEFT JOIN "MrrMovement" m ON m."subscriptionId" = s.id
     WHERE s."integrationId" = ${integrationId}
       AND s.mrr > 0
-      AND s.status IN ('active', 'trialing', 'past_due')
+      AND s.status IN ('active', 'past_due')
       AND m.id IS NULL
   `;
 
-  console.log(
-    `[Backfill] Found ${subsWithoutMovements.length} active subscriptions without movements`
+  console.warn(
+    `[Backfill] Diagnostic only: ${subsWithoutMovements.length} active subscriptions without movements`
+  );
+  return subsWithoutMovements.length;
+}
+
+async function refreshSyncCursorFromData(integrationId) {
+  const [latestInvoice, latestCharge] = await Promise.all([
+    prisma.invoice.findFirst({
+      where: { integrationId },
+      orderBy: [{ platformCreatedAt: "desc" }, { createdAt: "desc" }],
+      select: { platformCreatedAt: true, createdAt: true },
+    }),
+    prisma.charge.findFirst({
+      where: { integrationId },
+      orderBy: { chargeDate: "desc" },
+      select: { chargeDate: true },
+    }),
+  ]);
+
+  await prisma.syncCursor.upsert({
+    where: { integrationId },
+    update: {
+      lastInvoiceCreatedAt:
+        latestInvoice?.platformCreatedAt || latestInvoice?.createdAt || null,
+      lastChargeCreatedAt: latestCharge?.chargeDate || null,
+      lastRunAt: new Date(),
+    },
+    create: {
+      integrationId,
+      lastInvoiceCreatedAt:
+        latestInvoice?.platformCreatedAt || latestInvoice?.createdAt || null,
+      lastChargeCreatedAt: latestCharge?.chargeDate || null,
+      lastRunAt: new Date(),
+    },
+  });
+}
+
+/**
+ * Summarize movement/snapshot aggregates for restate comparisons.
+ */
+async function getIntegrationAggregateSummary(integrationId, dbClient = prisma) {
+  const [movementCount, movementAmount, movementByType, snapshotCount] =
+    await Promise.all([
+      dbClient.mrrMovement.count({ where: { integrationId } }),
+      dbClient.mrrMovement.aggregate({
+        where: { integrationId },
+        _sum: { amount: true, netAmount: true },
+      }),
+      dbClient.mrrMovement.groupBy({
+        by: ["type"],
+        where: { integrationId },
+        _count: { id: true },
+        _sum: { amount: true, netAmount: true },
+      }),
+      dbClient.dailySnapshot.count({ where: { integrationId } }),
+    ]);
+
+  return {
+    movementCount,
+    movementAmount: movementAmount._sum.amount || 0,
+    movementNetAmount: movementAmount._sum.netAmount || 0,
+    snapshotCount,
+    movementByType,
+  };
+}
+
+/**
+ * Execute a full per-integration restatement.
+ *
+ * @param {string} integrationId - Integration ID
+ * @param {Object} [options]
+ * @param {boolean} [options.dryRun]
+ * @returns {Promise<Object>} Restate summary
+ */
+async function startRestate(integrationId, options = {}) {
+  const { dryRun = false } = options;
+
+  const integration = await withDbRetry("load integration for restate", () =>
+    prisma.integration.findUnique({
+      where: { id: integrationId },
+      select: {
+        id: true,
+        accessToken: true,
+        platformId: true,
+        isActive: true,
+        lastSyncStatus: true,
+        lastSyncAt: true,
+      },
+    })
   );
 
-  for (const sub of subsWithoutMovements) {
-    // Use subscription start date or creation date for the movement
-    const movementDate = sub.startedAt || sub.createdAt || new Date();
-
-    await createMrrMovement({
-      subscriptionId: sub.id,
-      integrationId,
-      previousMrr: 0,
-      newMrr: Number(sub.mrr),
-      customerId: sub.customerId,
-      previousPriceId: null, // NEW: no previous price
-      newPriceId: sub.priceId,
-      date: movementDate,
-    });
-
-    console.log(
-      `[Backfill] Created missing NEW movement for ${sub.platformId}: $${(
-        Number(sub.mrr) / 100
-      ).toFixed(2)}`
-    );
-    totalCreated++;
+  if (!integration) {
+    throw new Error("Integration not found");
   }
 
-  console.log(
-    `[Backfill] Created ${totalCreated} missing NEW movements for active subscriptions`
+  const activeSync = await withDbRetry("check active sync for restate", () =>
+    prisma.syncJob.findFirst({
+      where: {
+        integrationId,
+        status: "running",
+        type: { in: ["backfill", "daily", "restate"] },
+      },
+      select: { id: true },
+    })
   );
-  return totalCreated;
+
+  if (activeSync) {
+    throw new Error("Another sync job is already running for this integration");
+  }
+
+  const syncJob = await withDbRetry("create restate sync job", () =>
+    prisma.syncJob.create({
+      data: {
+        type: "restate",
+        status: "running",
+        integrationId,
+      },
+    })
+  );
+
+  await withDbRetry("set integration in_progress for restate", () =>
+    prisma.integration.update({
+      where: { id: integrationId },
+      data: { lastSyncStatus: "in_progress" },
+    })
+  );
+
+  try {
+    const before = await getIntegrationAggregateSummary(integrationId);
+
+    if (dryRun) {
+      const rollbackToken = "__RESTATE_DRY_RUN_ROLLBACK__";
+      let simulatedAfter = null;
+
+      try {
+        await prisma.$transaction(
+          async (tx) => {
+            await tx.mrrMovement.deleteMany({ where: { integrationId } });
+            await createMovementsFromInvoicesWithOptions(integrationId, {
+              dbClient: tx,
+            });
+
+            await createChurnMovements(integrationId, { dbClient: tx });
+            simulatedAfter = await getIntegrationAggregateSummary(
+              integrationId,
+              tx
+            );
+
+            throw new Error(rollbackToken);
+          },
+          {
+            maxWait: 10000,
+            timeout: 600000,
+          }
+        );
+      } catch (error) {
+        if (error.message !== rollbackToken) {
+          throw error;
+        }
+      }
+
+      await withDbRetry("complete restate dry-run sync job", () =>
+        prisma.syncJob.update({
+          where: { id: syncJob.id },
+          data: {
+            status: "completed",
+            endedAt: new Date(),
+          },
+        })
+      );
+
+      await withDbRetry("restore integration sync status after dry-run", () =>
+        prisma.integration.update({
+          where: { id: integrationId },
+          data: {
+            lastSyncStatus: integration.lastSyncStatus || "success",
+            lastSyncAt: integration.lastSyncAt,
+          },
+        })
+      );
+
+      return {
+        dryRun: true,
+        before,
+        after: simulatedAfter,
+      };
+    }
+
+    // Ensure local Stripe data is refreshed before restating movements.
+    await syncProducts(integrationId, integration.accessToken);
+    await syncPrices(integrationId, integration.accessToken);
+    await syncCustomers(integrationId, integration.accessToken);
+    await prisma.subscriptionStatusHistory.deleteMany({ where: { integrationId } });
+    await syncSubscriptions(integrationId, integration.accessToken);
+    await syncInvoices(integrationId, integration.accessToken);
+    await syncCharges(integrationId, integration.accessToken);
+
+    await prisma.mrrMovement.deleteMany({ where: { integrationId } });
+    await prisma.dailySnapshot.deleteMany({ where: { integrationId } });
+
+    const movementCount = await createMovementsFromInvoices(integrationId);
+    const churnCount = await createChurnMovements(integrationId);
+
+    await metrics.recalculateHistory(integrationId, { fullHistory: true });
+    await refreshSyncCursorFromData(integrationId);
+
+    const after = await getIntegrationAggregateSummary(integrationId);
+
+    await withDbRetry("complete restate sync job", () =>
+      prisma.syncJob.update({
+        where: { id: syncJob.id },
+        data: {
+          status: "completed",
+          endedAt: new Date(),
+          chargesProcessed: 0,
+          subscriptionsProcessed: 0,
+        },
+      })
+    );
+
+    await withDbRetry("set integration success after restate", () =>
+      prisma.integration.update({
+        where: { id: integrationId },
+        data: { lastSyncStatus: "success", lastSyncAt: new Date() },
+      })
+    );
+
+    return {
+      dryRun: false,
+      before,
+      after,
+      rebuilt: {
+        invoiceMovements: movementCount,
+        churnMovements: churnCount,
+      },
+    };
+  } catch (error) {
+    try {
+      await withDbRetry("mark restate sync job failed", () =>
+        prisma.syncJob.update({
+          where: { id: syncJob.id },
+          data: {
+            status: "failed",
+            endedAt: new Date(),
+            error: error.message,
+          },
+        })
+      );
+    } catch (jobError) {
+      console.error(
+        `[Backfill] Failed to mark restate sync job ${syncJob.id} as failed:`,
+        jobError
+      );
+    }
+
+    try {
+      await withDbRetry("mark integration failed after restate error", () =>
+        prisma.integration.update({
+          where: { id: integrationId },
+          data: { lastSyncStatus: "failed" },
+        })
+      );
+    } catch (integrationStatusError) {
+      console.error(
+        `[Backfill] Failed to mark integration ${integrationId} as failed after restate error:`,
+        integrationStatusError
+      );
+    }
+
+    throw error;
+  }
+}
+
+async function getRestateStatus(integrationId) {
+  const latestRestateJob = await prisma.syncJob.findFirst({
+    where: { integrationId, type: "restate" },
+    orderBy: { startedAt: "desc" },
+  });
+
+  return latestRestateJob;
 }
 
 module.exports = {
   startBackfill,
+  startRestate,
+  getRestateStatus,
   calculateMrr,
   isActiveMrrStatus,
   calculateInvoiceMrr,

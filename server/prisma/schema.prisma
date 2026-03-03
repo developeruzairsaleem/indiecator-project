@@ -23,19 +23,19 @@ datasource db {
 // User: The indie developer using our platform
 // Why: Platform authentication and ownership
 model User {
-  id        String   @id @default(uuid())
-  email     String   @unique
+  id        String  @id @default(uuid())
+  email     String  @unique
   name      String?
-  avatarUrl String?  // Profile picture from OAuth
-  
+  avatarUrl String? // Profile picture from OAuth
+
   // Supabase Auth Integration
-  supabaseId String?  @unique // Links to Supabase Auth user
-  
+  supabaseId String? @unique // Links to Supabase Auth user
+
   // Trial & Subscription for Indiecator Platform
   // Why: Users get 14-day trial, then must subscribe to access dashboard
-  trialStartedAt DateTime?  // When they signed up
-  trialEndsAt    DateTime?  // 14 days after signup
-  
+  trialStartedAt DateTime? // When they signed up
+  trialEndsAt    DateTime? // 14 days after signup
+
   // Subscription Status: "trialing", "active", "past_due", "canceled", "expired"
   // trialing = in free trial period
   // active = paid subscription active
@@ -43,13 +43,13 @@ model User {
   // canceled = user canceled, access until period end
   // expired = trial ended without payment, no access
   subscriptionStatus String @default("trialing")
-  
+
   // Stripe billing for Indiecator subscription (our own Stripe, not user's)
-  stripeCustomerId     String?  @unique // cus_xxx in our Stripe
-  stripeSubscriptionId String?  @unique // sub_xxx in our Stripe
-  stripePriceId        String?  // Which plan they're on (monthly/yearly)
+  stripeCustomerId     String?   @unique // cus_xxx in our Stripe
+  stripeSubscriptionId String?   @unique // sub_xxx in our Stripe
+  stripePriceId        String? // Which plan they're on (monthly/yearly)
   currentPeriodEnd     DateTime? // When current billing period ends
-  
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -108,14 +108,18 @@ model Integration {
   project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
   // All business data belongs to an integration
-  products       Product[]
-  prices         Price[]
-  customers      Customer[]
-  subscriptions  Subscription[]
-  charges        Charge[]
-  invoices       Invoice[]
-  dailySnapshots DailySnapshot[]
-  mrrMovements   MrrMovement[]
+  products            Product[]
+  prices              Price[]
+  customers           Customer[]
+  subscriptions       Subscription[]
+  charges             Charge[]
+  invoices            Invoice[]
+  dailySnapshots      DailySnapshot[]
+  mrrMovements        MrrMovement[]
+  subscriptionStatusHistory SubscriptionStatusHistory[]
+  syncCursor          SyncCursor?
+  webhookReceipts     WebhookReceipt[]
+  pendingChurnReasons PendingChurnReason[]
 
   // Unique constraint: one platform account per project
   // (can't connect same Stripe account twice to same project)
@@ -284,7 +288,9 @@ model Subscription {
   price   Price?  @relation(fields: [priceId], references: [id], onDelete: SetNull)
 
   // Track MRR changes over time
-  mrrMovements MrrMovement[]
+  mrrMovements       MrrMovement[]
+  statusHistory      SubscriptionStatusHistory[]
+  pendingChurnReason PendingChurnReason?
 
   @@unique([platformId, integrationId])
 }
@@ -374,10 +380,11 @@ model Invoice {
   calculatedMrr Int @default(0)
 
   // Dates
-  invoiceDate DateTime?
-  periodStart DateTime?
-  periodEnd   DateTime?
-  paidAt      DateTime?
+  platformCreatedAt DateTime?
+  invoiceDate       DateTime?
+  periodStart       DateTime?
+  periodEnd         DateTime?
+  paidAt            DateTime?
 
   // Status: draft, open, paid, void, uncollectible
   status String
@@ -423,10 +430,12 @@ model InvoiceLineItem {
   pricePlatformId String? // Stripe price ID (price_xxx) for reference
 
   // MRR calculation fields (from Stripe price object)
-  unitAmount    Int     @default(0) // price.unit_amount in cents
-  quantity      Int     @default(1) // Number of units/seats
+  unitAmount    Int       @default(0) // price.unit_amount in cents
+  quantity      Int       @default(1) // Number of units/seats
   interval      String? // "month", "year", "week", "day"
-  intervalCount Int     @default(1) // Billing every X intervals
+  intervalCount Int       @default(1) // Billing every X intervals
+  periodStart   DateTime?
+  periodEnd     DateTime?
 
   // Type indicators
   isProration    Boolean @default(false) // True if this is a proration adjustment
@@ -490,14 +499,20 @@ model DailySnapshot {
 
   // === CUSTOMER METRICS ===
   // Why: Customer count trends show business health
-  activeSubscriptions Int @default(0) // Count of subscriptions with status in ['active', 'trialing']
-  activeCustomers     Int @default(0) // Unique customers with active subscriptions
-  newCustomers        Int @default(0) // Customers who got their first active sub today
-  newSubscriptions    Int @default(0) // Count of NEW subscription movements today
-  churnedCustomers    Int @default(0) // Customers who lost their last active sub today
-  churnedSubscriptions   Int @default(0) // Count of CHURN subscription movements today
-  expansionSubscriptions   Int @default(0) // Count of EXPANSION subscription movements today
-  contractionSubscriptions Int @default(0) // Count of CONTRACTION subscription movements today
+  activeSubscriptions       Int @default(0) // Count of subscriptions with status in ['active', 'trialing']
+  activeCustomers           Int @default(0) // Unique customers with active subscriptions
+  payingSubscriptions       Int @default(0) // Count of subscriptions with paying status (active + past_due) and ledger MRR > 0
+  trialingSubscriptions     Int @default(0) // Count of subscriptions currently trialing at end-of-day
+  atRiskSubscriptions       Int @default(0) // Count of subscriptions currently past_due at end-of-day
+  payingCustomers           Int @default(0) // Unique customers with at least one paying subscription
+  trialingCustomers         Int @default(0) // Unique customers with at least one trialing subscription
+  atRiskCustomers           Int @default(0) // Unique customers with at least one past_due subscription
+  newCustomers              Int @default(0) // Customers who got their first active sub today
+  newSubscriptions          Int @default(0) // Count of NEW subscription movements today
+  churnedCustomers          Int @default(0) // Customers who lost their last active sub today
+  churnedSubscriptions      Int @default(0) // Count of CHURN subscription movements today
+  expansionSubscriptions    Int @default(0) // Count of EXPANSION subscription movements today
+  contractionSubscriptions  Int @default(0) // Count of CONTRACTION subscription movements today
   reactivationSubscriptions Int @default(0) // Count of REACTIVATION subscription movements today
 
   // === RATES (calculated) ===
@@ -554,6 +569,12 @@ model MrrMovement {
   // Why: Distinguish voluntary churn (customer canceled) from involuntary (payment failed)
   churnReason String? // "voluntary", "payment_failed", "card_expired", null
 
+  // Movement provenance and deterministic idempotency
+  source           String   @default("invoice")
+  sourcePlatformId String?
+  dedupeKey        String?  @unique
+  detectedAt       DateTime @default(now())
+
   subscriptionId String
   subscription   Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
 
@@ -581,6 +602,89 @@ model MrrMovement {
   newPrice        Price?  @relation("NewPrice", fields: [newPriceId], references: [id], onDelete: SetNull)
 
   createdAt DateTime @default(now())
+
+  @@index([integrationId, date])
+  @@index([subscriptionId, date])
+  @@index([source, sourcePlatformId])
+}
+
+// SubscriptionStatusHistory: point-in-time status timeline used for customer truth
+model SubscriptionStatusHistory {
+  id String @id @default(uuid())
+
+  subscriptionId String
+  subscription   Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+
+  integrationId String
+  integration   Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+
+  status      String
+  effectiveAt DateTime
+  source      String @default("backfill") // backfill | webhook | daily_sync | manual
+  sourceId    String?
+  dedupeKey   String? @unique
+
+  createdAt DateTime @default(now())
+
+  @@index([integrationId, effectiveAt])
+  @@index([subscriptionId, effectiveAt])
+}
+
+// Sync cursor per integration for incremental reconciliation windows
+model SyncCursor {
+  id String @id @default(uuid())
+
+  integrationId String      @unique
+  integration   Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+
+  lastInvoiceCreatedAt DateTime?
+  lastChargeCreatedAt  DateTime?
+  lastRunAt            DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// Durable webhook idempotency receipts
+model WebhookReceipt {
+  id String @id @default(uuid())
+
+  eventId   String  @unique
+  eventType String
+  provider  String  @default("stripe")
+  accountId String?
+  status    String  @default("processing") // processing, processed, failed
+  error     String?
+
+  integrationId String?
+  integration   Integration? @relation(fields: [integrationId], references: [id], onDelete: SetNull)
+
+  receivedAt  DateTime  @default(now())
+  processedAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([provider, accountId])
+  @@index([status, receivedAt])
+}
+
+// Pending churn reasons persisted across restarts/instances
+model PendingChurnReason {
+  id String @id @default(uuid())
+
+  subscriptionId String       @unique
+  subscription   Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+
+  integrationId String
+  integration   Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+
+  reason    String
+  expiresAt DateTime
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([integrationId, expiresAt])
 }
 
 // ============================================================================

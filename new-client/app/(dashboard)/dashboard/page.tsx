@@ -192,21 +192,6 @@ export default function DashboardPage() {
               </div>
             </Link>
             
-            <Link 
-              href="/dashboard/subscriptions"
-              className="p-4 bg-card border border-border rounded-lg hover:border-primary/50 hover:bg-primary/5 transition-colors"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-lg bg-emerald-500/10 flex items-center justify-center">
-                  <TrendingUp className="h-5 w-5 text-emerald-500" />
-                </div>
-                <div>
-                  <p className="font-medium">Subscriptions</p>
-                  <p className="text-xs text-muted-foreground">Active subscriptions</p>
-                </div>
-              </div>
-            </Link>
-
             {scope === 'portfolio' && (
               <Link 
                 href="/dashboard/projects/new"

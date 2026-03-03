@@ -16,6 +16,32 @@ const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 /**
  * Middleware to verify auth and get user
  */
+async function resolveSupabaseUserFromToken(token) {
+  const supabaseUrl = process.env.SUPABASE_URL;
+  const supabaseApiKey =
+    process.env.SUPABASE_ANON_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+  if (!supabaseUrl || !supabaseApiKey) {
+    throw new Error(
+      "Supabase auth config missing. Set SUPABASE_URL and SUPABASE_ANON_KEY/SUPABASE_SERVICE_ROLE_KEY."
+    );
+  }
+
+  const response = await fetch(`${supabaseUrl}/auth/v1/user`, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      apikey: supabaseApiKey,
+    },
+  });
+
+  if (!response.ok) {
+    return null;
+  }
+
+  return response.json();
+}
+
 async function authMiddleware(req, res, next) {
   const token = req.headers.authorization?.replace('Bearer ', '');
   
@@ -23,14 +49,20 @@ async function authMiddleware(req, res, next) {
     return res.status(401).json({ error: 'No token provided' });
   }
 
-  const supabaseId = req.headers['x-supabase-id'];
-  
-  if (!supabaseId) {
-    return res.status(401).json({ error: 'User not identified' });
+  let supabaseUser = null;
+  try {
+    supabaseUser = await resolveSupabaseUserFromToken(token);
+  } catch (error) {
+    console.error("[Billing] Failed to validate Supabase token:", error.message);
+    return res.status(500).json({ error: "Auth configuration error" });
+  }
+
+  if (!supabaseUser?.id) {
+    return res.status(401).json({ error: "Invalid token" });
   }
 
   const user = await prisma.user.findUnique({
-    where: { supabaseId },
+    where: { supabaseId: supabaseUser.id },
   });
 
   if (!user) {
@@ -132,7 +164,7 @@ router.post('/portal', authMiddleware, async (req, res) => {
  */
 router.post('/webhook', express.raw({ type: 'application/json' }), async (req, res) => {
   const sig = req.headers['stripe-signature'];
-  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+  const webhookSecret = process.env.STRIPE_BILLING_WEBHOOK_SECRET;
 
   let event;
 

@@ -18,9 +18,20 @@ const express = require("express");
 const router = express.Router();
 const stripe = require("../lib/stripe");
 const prisma = require("../lib/prisma");
-const { calculateMrr, isActiveMrrStatus } = require("../services/backfill");
 const metrics = require("../services/metrics");
-const { createMrrMovement } = require("../services/mrrMovement");
+const {
+  processAndSyncInvoice,
+  createMovementFromInvoice,
+  detectAndCreateChurnMovement,
+} = require("../services/invoiceMovements");
+const {
+  ensureCustomer,
+  upsertSubscriptionFromStripe,
+} = require("../services/stripeEntityResolver");
+const {
+  recordSubscriptionStatusTransition,
+} = require("../services/subscriptionStatusHistory");
+const PENDING_CHURN_TTL_DAYS = 7;
 
 /**
  * POST /api/webhooks/stripe
@@ -49,6 +60,26 @@ router.post(
     // For Connect, event.account contains the connected account ID
     // This is the platformId we stored when they connected
     const connectedAccountId = event.account || null;
+    const receiptIntegration = connectedAccountId
+      ? await prisma.integration.findFirst({
+          where: {
+            platformId: connectedAccountId,
+            provider: "stripe",
+            isActive: true,
+          },
+          select: { id: true },
+        })
+      : null;
+
+    const receiptResult = await beginWebhookReceipt(
+      event,
+      connectedAccountId,
+      receiptIntegration?.id || null
+    );
+
+    if (receiptResult.skip) {
+      return res.json({ received: true, duplicate: true });
+    }
 
     console.log(
       `[Webhook] Received ${event.type}${
@@ -81,13 +112,18 @@ router.post(
         // === SUBSCRIPTION EVENTS ===
         case "customer.subscription.created":
         case "customer.subscription.updated":
-          await handleSubscriptionUpdate(event.data.object, connectedAccountId);
+          await handleSubscriptionUpdate(event.data.object, connectedAccountId, {
+            eventId: event.id,
+            eventCreated: event.created,
+          });
           break;
 
         case "customer.subscription.deleted":
           await handleSubscriptionDeleted(
             event.data.object,
-            connectedAccountId
+            connectedAccountId,
+            event.id,
+            event.created
           );
           break;
 
@@ -100,9 +136,17 @@ router.post(
           await handleChargeRefunded(event.data.object, connectedAccountId);
           break;
 
-        // === INVOICE EVENTS (for payment failure tracking) ===
+        // === INVOICE EVENTS ===
+        case "invoice.paid":
+          await handleInvoicePaid(event.data.object, connectedAccountId);
+          break;
+
         case "invoice.payment_failed":
-          await handlePaymentFailed(event.data.object, connectedAccountId);
+          await handlePaymentFailed(
+            event.data.object,
+            connectedAccountId,
+            event.id
+          );
           break;
 
         // === CUSTOMER EVENTS ===
@@ -118,15 +162,90 @@ router.post(
         default:
           console.log(`[Webhook] Unhandled event type: ${event.type}`);
       }
+
+      await markWebhookReceiptProcessed(receiptResult.receipt.id);
     } catch (err) {
       console.error(`[Webhook] Error handling ${event.type}:`, err);
-      // Don't return 500 - Stripe will retry and we might create duplicates
-      // Log the error and return 200 so Stripe doesn't retry
+      await markWebhookReceiptFailed(receiptResult.receipt.id, err);
+      return res.status(500).json({ error: "Webhook processing failed" });
     }
 
     res.json({ received: true });
   }
 );
+
+async function beginWebhookReceipt(event, connectedAccountId, integrationId) {
+  try {
+    const receipt = await prisma.webhookReceipt.create({
+      data: {
+        eventId: event.id,
+        eventType: event.type,
+        provider: "stripe",
+        accountId: connectedAccountId,
+        integrationId,
+        status: "processing",
+      },
+    });
+    return { skip: false, receipt };
+  } catch (error) {
+    if (error.code !== "P2002") {
+      throw error;
+    }
+
+    const existing = await prisma.webhookReceipt.findUnique({
+      where: { eventId: event.id },
+    });
+
+    if (!existing) {
+      throw error;
+    }
+
+    if (existing.status === "processed") {
+      return { skip: true, receipt: existing };
+    }
+
+    if (existing.status === "processing") {
+      const processingAgeMs = Date.now() - new Date(existing.updatedAt).getTime();
+      if (processingAgeMs < 5 * 60 * 1000) {
+        return { skip: true, receipt: existing };
+      }
+    }
+
+    const receipt = await prisma.webhookReceipt.update({
+      where: { eventId: event.id },
+      data: {
+        eventType: event.type,
+        accountId: connectedAccountId,
+        integrationId: integrationId || existing.integrationId,
+        status: "processing",
+        error: null,
+      },
+    });
+
+    return { skip: false, receipt };
+  }
+}
+
+async function markWebhookReceiptProcessed(receiptId) {
+  await prisma.webhookReceipt.update({
+    where: { id: receiptId },
+    data: {
+      status: "processed",
+      processedAt: new Date(),
+      error: null,
+    },
+  });
+}
+
+async function markWebhookReceiptFailed(receiptId, error) {
+  await prisma.webhookReceipt.update({
+    where: { id: receiptId },
+    data: {
+      status: "failed",
+      error: error?.message ? String(error.message).slice(0, 1000) : "unknown",
+    },
+  });
+}
 
 /**
  * Find integration by connected account ID
@@ -165,44 +284,13 @@ async function findOrCreateCustomer(
   integrationId,
   accessToken = null
 ) {
-  let customer = await prisma.customer.findUnique({
-    where: {
-      platformId_integrationId: {
-        platformId: platformCustomerId,
-        integrationId,
-      },
-    },
-  });
-
-  if (!customer && accessToken) {
-    // Fetch from Stripe and create
-    try {
-      const stripeCustomer = await stripe.customers.retrieve(
-        platformCustomerId,
-        {
-          apiKey: accessToken,
-        }
-      );
-
-      customer = await prisma.customer.create({
-        data: {
-          platformId: platformCustomerId,
-          integrationId,
-          email: stripeCustomer.email,
-          name: stripeCustomer.name,
-          country: stripeCustomer.address?.country,
-          platformCreatedAt: new Date(stripeCustomer.created * 1000),
-        },
-      });
-    } catch (err) {
-      console.error(
-        `[Webhook] Failed to fetch/create customer ${platformCustomerId}:`,
-        err
-      );
-    }
-  }
-
-  return customer;
+  const result = await ensureCustomer(
+    integrationId,
+    platformCustomerId,
+    accessToken,
+    { dbClient: prisma }
+  );
+  return result.customer;
 }
 
 // === PRODUCT EVENT HANDLERS ===
@@ -293,8 +381,11 @@ async function handlePriceUpdate(price, connectedAccountId) {
       });
       await handleProductUpdate(stripeProduct, connectedAccountId);
     } catch (err) {
-      console.error(`[Webhook] Failed to fetch product ${productPlatformId}`);
-      return;
+      console.error(
+        `[Webhook] Failed to fetch product ${productPlatformId}:`,
+        err.message
+      );
+      throw err;
     }
   }
 
@@ -374,149 +465,31 @@ async function handlePriceDeleted(price, connectedAccountId) {
 /**
  * Handle subscription created or updated
  */
-async function handleSubscriptionUpdate(sub, connectedAccountId) {
+async function handleSubscriptionUpdate(
+  sub,
+  connectedAccountId,
+  eventMeta = {}
+) {
   const integration = await findIntegration(connectedAccountId);
   if (!integration) return;
 
-  const customer = await findOrCreateCustomer(
-    sub.customer,
-    integration.id,
-    integration.accessToken
-  );
+  const eventEffectiveAt = eventMeta.eventCreated
+    ? new Date(eventMeta.eventCreated * 1000)
+    : null;
+  const eventSourceId = eventMeta.eventId || sub.id;
 
-  if (!customer) {
+  const result = await upsertSubscriptionFromStripe(sub, integration.id, {
+    accessToken: integration.accessToken,
+    dbClient: prisma,
+    statusSource: "webhook",
+    sourcePlatformId: eventSourceId,
+    effectiveAt: eventEffectiveAt,
+  });
+  if (!result.subscription) {
     console.warn(
-      `[Webhook] Customer ${sub.customer} not found for subscription ${sub.id}`
+      `[Webhook] Failed to sync subscription ${sub.id}: ${result.reason}`
     );
     return;
-  }
-
-  // Get pricing from first subscription item
-  const item = sub.items?.data?.[0];
-  const amount = item?.price?.unit_amount || 0;
-  const interval = item?.price?.recurring?.interval || "month";
-  const intervalCount = item?.price?.recurring?.interval_count || 1;
-  const quantity = item?.quantity || 1;
-
-  // Calculate MRR
-  const mrr = isActiveMrrStatus(sub.status)
-    ? calculateMrr(amount, interval, intervalCount, quantity)
-    : 0;
-
-  // Find the Price for plan linking
-  let priceId = null;
-  if (item?.price?.id) {
-    const price = await prisma.price.findUnique({
-      where: {
-        platformId_integrationId: {
-          platformId: item.price.id,
-          integrationId: integration.id,
-        },
-      },
-    });
-    priceId = price?.id || null;
-
-    // If price not found, try to create it
-    if (!priceId && integration.accessToken) {
-      try {
-        const stripePrice = await stripe.prices.retrieve(item.price.id, {
-          expand: ["product"],
-          apiKey: integration.accessToken,
-        });
-        await handlePriceUpdate(stripePrice, connectedAccountId);
-        // Re-fetch
-        const newPrice = await prisma.price.findUnique({
-          where: {
-            platformId_integrationId: {
-              platformId: item.price.id,
-              integrationId: integration.id,
-            },
-          },
-        });
-        priceId = newPrice?.id || null;
-      } catch (err) {
-        console.error(`[Webhook] Failed to fetch price ${item.price.id}`);
-      }
-    }
-  }
-
-  // Get previous subscription to detect MRR movement
-  const existingSub = await prisma.subscription.findUnique({
-    where: {
-      platformId_integrationId: {
-        platformId: sub.id,
-        integrationId: integration.id,
-      },
-    },
-  });
-
-  const previousMrr = existingSub?.mrr || 0;
-  const previousPriceId = existingSub?.priceId || null;
-
-  // Upsert subscription
-  const subscription = await prisma.subscription.upsert({
-    where: {
-      platformId_integrationId: {
-        platformId: sub.id,
-        integrationId: integration.id,
-      },
-    },
-    update: {
-      status: sub.status,
-      amount,
-      currency: sub.currency,
-      interval,
-      intervalCount,
-      quantity,
-      mrr,
-      priceId, // Link to Price
-      currentPeriodStart: sub.current_period_start
-        ? new Date(sub.current_period_start * 1000)
-        : null,
-      currentPeriodEnd: sub.current_period_end
-        ? new Date(sub.current_period_end * 1000)
-        : null,
-      canceledAt: sub.canceled_at ? new Date(sub.canceled_at * 1000) : null,
-      endedAt: sub.ended_at ? new Date(sub.ended_at * 1000) : null,
-    },
-    create: {
-      platformId: sub.id,
-      integrationId: integration.id,
-      customerId: customer.id,
-      priceId, // Link to Price
-      status: sub.status,
-      amount,
-      currency: sub.currency,
-      interval,
-      intervalCount,
-      quantity,
-      mrr,
-      currentPeriodStart: sub.current_period_start
-        ? new Date(sub.current_period_start * 1000)
-        : null,
-      currentPeriodEnd: sub.current_period_end
-        ? new Date(sub.current_period_end * 1000)
-        : null,
-      startedAt: sub.start_date ? new Date(sub.start_date * 1000) : new Date(),
-      canceledAt: sub.canceled_at ? new Date(sub.canceled_at * 1000) : null,
-      endedAt: sub.ended_at ? new Date(sub.ended_at * 1000) : null,
-      trialStart: sub.trial_start ? new Date(sub.trial_start * 1000) : null,
-      trialEnd: sub.trial_end ? new Date(sub.trial_end * 1000) : null,
-    },
-  });
-
-  // Record MRR movement if changed
-  if (mrr !== previousMrr) {
-    await createMrrMovement({
-      subscriptionId: subscription.id,
-      integrationId: integration.id,
-      previousMrr,
-      newMrr: mrr,
-      customerId: customer.id,
-      previousPriceId,
-      newPriceId: priceId,
-      date: new Date(),
-    });
   }
 
   // Update today's metrics
@@ -525,8 +498,15 @@ async function handleSubscriptionUpdate(sub, connectedAccountId) {
 
 /**
  * Handle subscription deleted (fully canceled)
+ * Updates subscription data and creates CHURN movement via shared helper
+ * (uses last invoice MRR/priceId for accuracy, matching backfill behavior)
  */
-async function handleSubscriptionDeleted(sub, connectedAccountId) {
+async function handleSubscriptionDeleted(
+  sub,
+  connectedAccountId,
+  eventId = null,
+  eventCreated = null
+) {
   const integration = await findIntegration(connectedAccountId);
   if (!integration) return;
 
@@ -537,45 +517,66 @@ async function handleSubscriptionDeleted(sub, connectedAccountId) {
         integrationId: integration.id,
       },
     },
-    include: {
-      customer: true,
-    },
   });
 
   if (existingSub) {
-    const previousMrr = existingSub.mrr;
-
     // Check if this subscription was marked for involuntary churn (payment failed)
-    // This would have been set by handlePaymentFailed
     const pendingChurnReason = await getPendingChurnReason(existingSub.id);
 
+    // Capture MRR before setting to 0 — needed for accurate churn amount
+    // (subscription.mrr reflects mid-cycle upgrades that may not have a full invoice yet)
+    const mrrBeforeChurn = existingSub.mrr;
+
+    // Update subscription status
     await prisma.subscription.update({
       where: { id: existingSub.id },
       data: {
         status: "canceled",
         mrr: 0,
-        endedAt: new Date(),
+        endedAt: sub.ended_at
+          ? new Date(sub.ended_at * 1000)
+          : new Date(),
         canceledAt: sub.canceled_at
           ? new Date(sub.canceled_at * 1000)
           : new Date(),
       },
     });
 
-    // Record churn with reason
-    // For CHURN: previousPriceId = the plan they churned from, newPriceId = null
-    if (previousMrr > 0) {
-      await createMrrMovement({
-        subscriptionId: existingSub.id,
-        integrationId: integration.id,
-        previousMrr,
-        newMrr: 0,
-        customerId: existingSub.customerId,
-        previousPriceId: existingSub.priceId,
-        newPriceId: null,
-        churnReason: pendingChurnReason || "voluntary",
-        date: new Date(),
-      });
-    }
+    // Re-fetch with updated dates for the churn helper
+    const updatedSub = await prisma.subscription.findUnique({
+      where: { id: existingSub.id },
+    });
+
+    const statusEffectiveAt =
+      updatedSub?.endedAt ||
+      updatedSub?.canceledAt ||
+      (eventCreated ? new Date(eventCreated * 1000) : null) ||
+      new Date();
+
+    await recordSubscriptionStatusTransition({
+      subscriptionId: existingSub.id,
+      integrationId: integration.id,
+      status: "canceled",
+      effectiveAt: statusEffectiveAt,
+      source: "webhook",
+      sourceId: eventId || sub.id,
+      dbClient: prisma,
+    });
+
+    // Create CHURN movement — pass pre-cancel MRR so mid-cycle upgrades are captured
+    await detectAndCreateChurnMovement(
+      updatedSub,
+      integration.id,
+      pendingChurnReason || "voluntary",
+      mrrBeforeChurn,
+      {
+        source: "event_churn",
+        sourcePlatformId: eventId || sub.id,
+        dedupeKey: eventId
+          ? `event_churn:${integration.id}:${eventId}`
+          : undefined,
+      }
+    );
 
     // Update customer churn status
     await updateCustomerChurnStatus(existingSub.customerId);
@@ -831,29 +832,144 @@ async function handleCustomerDeleted(stripeCustomer, connectedAccountId) {
 // === INVOICE EVENT HANDLERS ===
 
 /**
+ * Handle invoice paid - syncs invoice + line items and creates MRR movements
+ *
+ * This is the PRIMARY source of MRR movements (matching backfill behavior).
+ * Movement type is determined by comparing this invoice's MRR to the previous
+ * invoice on the same subscription.
+ */
+async function handleInvoicePaid(invoice, connectedAccountId) {
+  const integration = await findIntegration(connectedAccountId);
+  if (!integration) return;
+
+  // Extract subscription ID from webhook payload
+  // Handle both old API versions (invoice.subscription) and new ones
+  // (invoice.parent.subscription_details.subscription, or line items)
+  let subscriptionPlatformId =
+    (typeof invoice.subscription === "object"
+      ? invoice.subscription?.id
+      : invoice.subscription) ||
+    invoice.parent?.subscription_details?.subscription ||
+    invoice.lines?.data?.[0]?.subscription ||
+    null;
+
+  // Skip invoices without subscriptions (one-time purchases)
+  if (!subscriptionPlatformId) {
+    console.log(`[Webhook] invoice.paid ${invoice.id} - no subscription, skipping`);
+    return;
+  }
+
+  console.log(`[Webhook] invoice.paid ${invoice.id} for sub ${subscriptionPlatformId}`);
+
+  // Ensure customer exists
+  if (invoice.customer) {
+    const customerPlatformId =
+      typeof invoice.customer === "object"
+        ? invoice.customer.id
+        : invoice.customer;
+    await findOrCreateCustomer(
+      customerPlatformId,
+      integration.id,
+      integration.accessToken
+    );
+  }
+
+  // Ensure subscription exists (invoice.paid can arrive before subscription.created)
+  const existingSub = await prisma.subscription.findUnique({
+    where: {
+      platformId_integrationId: {
+        platformId: subscriptionPlatformId,
+        integrationId: integration.id,
+      },
+    },
+  });
+
+  if (!existingSub) {
+    try {
+      const stripeSub = await stripe.subscriptions.retrieve(
+        subscriptionPlatformId,
+        { apiKey: integration.accessToken }
+      );
+      await handleSubscriptionUpdate(stripeSub, connectedAccountId, {
+        eventId: `invoice.paid:${invoice.id}`,
+        eventCreated: invoice.created || null,
+      });
+    } catch (err) {
+      console.error(
+        `[Webhook] Failed to fetch subscription ${subscriptionPlatformId}:`,
+        err.message
+      );
+    }
+  }
+
+  // Fetch full invoice with expanded line item prices
+  // Webhook payload may not have expanded prices or subscription field
+  let fullInvoice;
+  try {
+    fullInvoice = await stripe.invoices.retrieve(invoice.id, {
+      expand: ["lines.data.price", "subscription"],
+      apiKey: integration.accessToken,
+    });
+  } catch (err) {
+    console.error(
+      `[Webhook] Failed to fetch full invoice ${invoice.id}:`,
+      err.message
+    );
+    throw err;
+  }
+
+  // Sync invoice + line items to DB
+  const dbInvoice = await processAndSyncInvoice(fullInvoice, integration.id, {
+    accessToken: integration.accessToken,
+    stripeSubscriptionHint:
+      typeof fullInvoice.subscription === "object" ? fullInvoice.subscription : null,
+  });
+  if (!dbInvoice) {
+    throw new Error(`Invoice sync returned null for ${invoice.id}`);
+  }
+
+  // Create MRR movement from invoice (NEW, EXPANSION, CONTRACTION, or none for renewal)
+  const movement = await createMovementFromInvoice(dbInvoice, integration.id);
+
+  console.log(
+    `[Webhook] Invoice ${invoice.id} synced (MRR: $${(
+      dbInvoice.calculatedMrr / 100
+    ).toFixed(2)}, movement: ${movement ? movement.type : "none"})`
+  );
+
+  // Update today's metrics
+  await metrics.calculateTodayMetrics(integration.id);
+}
+
+/**
  * Handle payment failed - marks subscription for involuntary churn
  * When the final payment attempt fails, Stripe will cancel the subscription
  * We store the reason so handleSubscriptionDeleted can record it as involuntary churn
  */
-async function handlePaymentFailed(invoice, connectedAccountId) {
+async function handlePaymentFailed(invoice, connectedAccountId, eventId = null) {
   const integration = await findIntegration(connectedAccountId);
   if (!integration) return;
 
   // Only track if this is the final attempt (next_payment_attempt is null)
   // and there's a subscription attached
-  if (invoice.next_payment_attempt !== null || !invoice.subscription) {
+  const subscriptionPlatformId =
+    typeof invoice.subscription === "object"
+      ? invoice.subscription?.id
+      : invoice.subscription;
+
+  if (invoice.next_payment_attempt !== null || !subscriptionPlatformId) {
     return;
   }
 
   console.log(
-    `[Webhook] Final payment attempt failed for subscription ${invoice.subscription}`
+    `[Webhook] Final payment attempt failed for subscription ${subscriptionPlatformId}`
   );
 
   // Find the subscription
   const subscription = await prisma.subscription.findUnique({
     where: {
       platformId_integrationId: {
-        platformId: invoice.subscription,
+        platformId: subscriptionPlatformId,
         integrationId: integration.id,
       },
     },
@@ -861,32 +977,54 @@ async function handlePaymentFailed(invoice, connectedAccountId) {
 
   if (subscription) {
     // Store pending churn reason - will be used when subscription.deleted fires
-    await storePendingChurnReason(subscription.id, "payment_failed");
+    await storePendingChurnReason(
+      subscription.id,
+      integration.id,
+      "payment_failed",
+      eventId || invoice.id
+    );
   }
 }
 
 // === HELPER FUNCTIONS ===
 
-// Simple in-memory store for pending churn reasons
-// In production, consider using Redis or a database table
-const pendingChurnReasons = new Map();
-
 /**
  * Store a pending churn reason for a subscription
  * Called when payment fails, used when subscription is deleted
  */
-async function storePendingChurnReason(subscriptionId, reason) {
-  pendingChurnReasons.set(subscriptionId, {
-    reason,
-    timestamp: Date.now(),
+async function storePendingChurnReason(
+  subscriptionId,
+  integrationId,
+  reason,
+  sourcePlatformId = null
+) {
+  await prisma.pendingChurnReason.deleteMany({
+    where: { expiresAt: { lt: new Date() } },
   });
 
-  // Clean up old entries (older than 7 days)
-  const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
-  for (const [id, data] of pendingChurnReasons.entries()) {
-    if (data.timestamp < sevenDaysAgo) {
-      pendingChurnReasons.delete(id);
-    }
+  const expiresAt = new Date(
+    Date.now() + PENDING_CHURN_TTL_DAYS * 24 * 60 * 60 * 1000
+  );
+
+  await prisma.pendingChurnReason.upsert({
+    where: { subscriptionId },
+    update: {
+      integrationId,
+      reason,
+      expiresAt,
+    },
+    create: {
+      subscriptionId,
+      integrationId,
+      reason,
+      expiresAt,
+    },
+  });
+
+  if (sourcePlatformId) {
+    console.log(
+      `[Webhook] Stored pending churn reason for ${subscriptionId} from ${sourcePlatformId}`
+    );
   }
 }
 
@@ -894,12 +1032,26 @@ async function storePendingChurnReason(subscriptionId, reason) {
  * Get and clear pending churn reason for a subscription
  */
 async function getPendingChurnReason(subscriptionId) {
-  const data = pendingChurnReasons.get(subscriptionId);
-  if (data) {
-    pendingChurnReasons.delete(subscriptionId);
-    return data.reason;
+  const record = await prisma.pendingChurnReason.findUnique({
+    where: { subscriptionId },
+  });
+
+  if (!record) {
+    return null;
   }
-  return null;
+
+  if (record.expiresAt && record.expiresAt < new Date()) {
+    await prisma.pendingChurnReason.delete({
+      where: { subscriptionId },
+    });
+    return null;
+  }
+
+  await prisma.pendingChurnReason.delete({
+    where: { subscriptionId },
+  });
+
+  return record.reason;
 }
 
 /**
@@ -910,7 +1062,7 @@ async function updateCustomerChurnStatus(customerId) {
   const activeSubs = await prisma.subscription.count({
     where: {
       customerId,
-      status: { in: ["active", "trialing"] },
+      status: { in: ["active", "trialing", "past_due"] },
     },
   });
 
