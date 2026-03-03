@@ -62,7 +62,7 @@ function buildOrderBySql(sort) {
 
 function buildWhereSql(clauses) {
   if (!clauses || clauses.length === 0) return Prisma.sql``;
-  return Prisma.sql`WHERE ${Prisma.join(clauses, Prisma.sql` AND `)}`;
+  return Prisma.sql`WHERE ${Prisma.join(clauses, " AND ")}`;
 }
 
 async function getLatestLedgerMrrMap(integrationIds, dbClient = prisma) {
