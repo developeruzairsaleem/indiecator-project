@@ -71,7 +71,7 @@ export function MetricsProvider({ children }: MetricsProviderProps) {
   const [selectedIntegrationId, setSelectedIntegrationId] = useState<string | null>(null)
   const [selectedPlanId, setSelectedPlanId] = useState<string | null>(null)
   const [dateRange, setDateRange] = useState<MetricsDateRange>(() =>
-    createPresetDateRange('30d')
+    createPresetDateRange('1y')
   )
   const period = dateRange.period
 
@@ -92,7 +92,7 @@ export function MetricsProvider({ children }: MetricsProviderProps) {
     }
 
     return {
-      period: dateRange.period === 'custom' ? '30d' : dateRange.period,
+      period: dateRange.period === 'custom' ? '1y' : dateRange.period,
     }
   }, [dateRange])
 

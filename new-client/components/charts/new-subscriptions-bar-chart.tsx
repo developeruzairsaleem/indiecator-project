@@ -119,7 +119,7 @@ function CustomTooltip({ active, payload, label }: CustomTooltipProps) {
 }
 
 export function NewSubscriptionsBarChart({ data, height = 350 }: NewSubscriptionsBarChartProps) {
-  const [granularity, setGranularity] = useState<TimeGranularity>('days')
+  const [granularity, setGranularity] = useState<TimeGranularity>('months')
 
   const chartData = useMemo(() => {
     return aggregateData(data, granularity)

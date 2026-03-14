@@ -120,7 +120,7 @@ function CustomTooltip({ active, payload, label }: CustomTooltipProps) {
 }
 
 export function ChurnMrrLineChart({ data, height = 350 }: ChurnMrrLineChartProps) {
-  const [granularity, setGranularity] = useState<TimeGranularity>('days')
+  const [granularity, setGranularity] = useState<TimeGranularity>('months')
 
   const chartData = useMemo(() => {
     return aggregateData(data, granularity)

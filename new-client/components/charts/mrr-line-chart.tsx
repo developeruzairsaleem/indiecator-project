@@ -9,8 +9,9 @@ import {
   CartesianGrid,
   Tooltip,
   ResponsiveContainer,
-  ReferenceDot,
 } from 'recharts'
+import type { MouseHandlerDataParam } from 'recharts/types/synchronisation/types'
+import type { DotItemDotProps } from 'recharts/types/util/types'
 import { X } from 'lucide-react'
 import type { DailySnapshot } from '@/lib/api'
 import { cn } from '@/lib/utils'
@@ -380,7 +381,7 @@ export function MrrLineChart({
   metric = 'mrr',
   showArr = false, 
   height = 300,
-  defaultGranularity = 'days',
+  defaultGranularity = 'months',
   onGranularityChange,
 }: MrrLineChartProps) {
   const [granularity, setGranularity] = useState<TimeGranularity>(defaultGranularity)
@@ -396,11 +397,16 @@ export function MrrLineChart({
     onGranularityChange?.(newGranularity)
   }, [onGranularityChange])
 
-  const handleChartClick = useCallback((chartEvent: any) => {
-    if (chartEvent && chartEvent.activePayload && chartEvent.activePayload.length > 0) {
-      const payload = chartEvent.activePayload[0].payload as AggregatedData
-      const chartX = chartEvent.chartX || 0
-      const chartY = chartEvent.chartY || 0
+  const handleChartClick = useCallback((chartEvent: MouseHandlerDataParam) => {
+    const activePayload = (
+      chartEvent as MouseHandlerDataParam & {
+        activePayload?: Array<{ payload: AggregatedData }>
+      }
+    ).activePayload
+    if (activePayload && activePayload.length > 0) {
+      const payload = activePayload[0].payload
+      const chartX = chartEvent.activeCoordinate?.x || 0
+      const chartY = chartEvent.activeCoordinate?.y || 0
       
       setSelectedPoint({
         data: payload,
@@ -492,7 +498,7 @@ export function MrrLineChart({
               dataKey={primaryDataKey}
               stroke={primaryColor}
               strokeWidth={2.5}
-              dot={(props: any) => {
+              dot={(props: DotItemDotProps) => {
                 // Show dots only on hover or for fewer data points
                 if (chartData.length <= 12) {
                   return (

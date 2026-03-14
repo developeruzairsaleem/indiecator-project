@@ -38,7 +38,7 @@ function subtractUtcDays(date: Date, days: number): Date {
   return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() - days))
 }
 
-export function createPresetDateRange(period: PresetPeriod = '30d'): MetricsDateRange {
+export function createPresetDateRange(period: PresetPeriod = '1y'): MetricsDateRange {
   return {
     period,
     startDate: null,
@@ -67,7 +67,7 @@ export function toMetricsDateQuery(range: MetricsDateRange): MetricsDateQuery {
   }
 
   return {
-    period: range.period === 'custom' ? '30d' : range.period,
+    period: range.period === 'custom' ? '1y' : range.period,
   }
 }
 

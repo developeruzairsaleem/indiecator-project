@@ -220,6 +220,12 @@ export function DailyBreakdownTable({ data, limit = 10, className }: DailyBreakd
                 Expansion
               </th>
               <th className="px-4 py-3 text-right text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                Reactivation
+              </th>
+              <th className="px-4 py-3 text-right text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                Contraction
+              </th>
+              <th className="px-4 py-3 text-right text-xs font-bold uppercase tracking-wider text-muted-foreground">
                 Churn
               </th>
               <th className="px-4 py-3 text-right text-xs font-bold uppercase tracking-wider text-muted-foreground">
@@ -248,6 +254,12 @@ export function DailyBreakdownTable({ data, limit = 10, className }: DailyBreakd
                   </td>
                   <td className="px-4 py-3 text-sm font-mono text-right text-blue-600 dark:text-blue-400">
                     +{formatCurrency(day.expansionMrr || 0)}
+                  </td>
+                  <td className="px-4 py-3 text-sm font-mono text-right text-violet-600 dark:text-violet-400">
+                    +{formatCurrency(day.reactivationMrr || 0)}
+                  </td>
+                  <td className="px-4 py-3 text-sm font-mono text-right text-amber-600 dark:text-amber-400">
+                    -{formatCurrency(day.contractionMrr || 0)}
                   </td>
                   <td className="px-4 py-3 text-sm font-mono text-right text-destructive">
                     -{formatCurrency(day.churnedMrr || 0)}

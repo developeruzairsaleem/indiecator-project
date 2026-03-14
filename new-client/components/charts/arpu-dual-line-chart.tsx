@@ -118,7 +118,7 @@ function CustomTooltip({ active, payload }: TooltipProps) {
 }
 
 export function ArpuDualLineChart({ data, height = 340 }: ArpuDualLineChartProps) {
-  const [granularity, setGranularity] = useState<TimeGranularity>('days')
+  const [granularity, setGranularity] = useState<TimeGranularity>('months')
 
   const chartData = useMemo(() => aggregateData(data, granularity), [data, granularity])
 

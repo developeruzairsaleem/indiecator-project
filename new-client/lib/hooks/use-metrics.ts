@@ -31,7 +31,7 @@ interface UseMetricsReturn {
   period: PresetPeriod
 }
 
-export function usePortfolioMetrics(period: PresetPeriod = '30d'): UseMetricsReturn {
+export function usePortfolioMetrics(period: PresetPeriod = '1y'): UseMetricsReturn {
   const [data, setData] = useState<MetricsData | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
@@ -77,7 +77,7 @@ export function usePortfolioMetrics(period: PresetPeriod = '30d'): UseMetricsRet
   }
 }
 
-export function useProjectMetrics(projectId: string, period: PresetPeriod = '30d'): UseMetricsReturn {
+export function useProjectMetrics(projectId: string, period: PresetPeriod = '1y'): UseMetricsReturn {
   const [data, setData] = useState<MetricsData | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
@@ -128,7 +128,7 @@ export function useProjectMetrics(projectId: string, period: PresetPeriod = '30d
   }
 }
 
-export function useIntegrationMetrics(integrationId: string, period: PresetPeriod = '30d'): UseMetricsReturn {
+export function useIntegrationMetrics(integrationId: string, period: PresetPeriod = '1y'): UseMetricsReturn {
   const [data, setData] = useState<MetricsData | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
@@ -199,7 +199,7 @@ interface UsePlanMetricsReturn {
   period: PresetPeriod
 }
 
-export function usePlanMetrics(priceId: string, period: PresetPeriod = '30d'): UsePlanMetricsReturn {
+export function usePlanMetrics(priceId: string, period: PresetPeriod = '1y'): UsePlanMetricsReturn {
   const [data, setData] = useState<PlanMetricsData | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
@@ -340,7 +340,7 @@ export function useContextMetrics({
   projectId,
   integrationId,
   planId,
-  dateRange = '30d',
+  dateRange = '1y',
 }: UseContextMetricsParams): UseContextMetricsReturn {
   const [data, setData] = useState<MetricsData | null>(null)
   const [isLoading, setIsLoading] = useState(true)

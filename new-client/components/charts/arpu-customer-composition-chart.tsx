@@ -101,7 +101,7 @@ export function ArpuCustomerCompositionChart({
   data,
   height = 320,
 }: ArpuCustomerCompositionChartProps) {
-  const [granularity, setGranularity] = useState<TimeGranularity>('days')
+  const [granularity, setGranularity] = useState<TimeGranularity>('months')
 
   const chartData = useMemo(() => aggregateData(data, granularity), [data, granularity])
 

@@ -153,7 +153,7 @@ function CustomTooltip({ active, payload, label }: CustomTooltipProps) {
 }
 
 export function NewMrrDualChart({ data, height = 350 }: NewMrrDualChartProps) {
-  const [granularity, setGranularity] = useState<TimeGranularity>('days')
+  const [granularity, setGranularity] = useState<TimeGranularity>('months')
 
   const chartData = useMemo(() => {
     return aggregateData(data, granularity)

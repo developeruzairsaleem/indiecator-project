@@ -130,7 +130,7 @@ function CustomTooltip({ active, payload, label, isPlanScope }: CustomTooltipPro
 }
 
 export function ExpansionSubscriptionsChart({ data, height = 350, isPlanScope = false }: ExpansionSubscriptionsChartProps) {
-  const [granularity, setGranularity] = useState<TimeGranularity>('days')
+  const [granularity, setGranularity] = useState<TimeGranularity>('months')
 
   const chartData = useMemo(() => aggregateData(data, granularity), [data, granularity])
 

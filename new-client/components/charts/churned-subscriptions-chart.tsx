@@ -116,7 +116,7 @@ function CustomTooltip({ active, payload, label }: CustomTooltipProps) {
 }
 
 export function ChurnedSubscriptionsChart({ data, height = 350 }: ChurnedSubscriptionsChartProps) {
-  const [granularity, setGranularity] = useState<TimeGranularity>('days')
+  const [granularity, setGranularity] = useState<TimeGranularity>('months')
 
   const chartData = useMemo(() => {
     return aggregateData(data, granularity)
