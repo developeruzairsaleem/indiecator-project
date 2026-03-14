@@ -1,3 +1,5 @@
+import type { MetricsDateInput, TimePeriod } from '@/lib/date-range'
+
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001'
 
 interface FetchOptions extends RequestInit {
@@ -296,31 +298,48 @@ export interface DailySnapshot {
   mrrChurnRate?: number
 }
 
-export async function getPortfolioMetrics(token: string, period?: string): Promise<{
-  summary: MetricsSummary
-  movement: MrrMovementSummary
-  history: DailySnapshot[]
-}> {
-  const params = period ? `?period=${period}` : ''
-  return fetchAPI(`/api/metrics/portfolio${params}`, { token })
+type DateRangeInput = MetricsDateInput | undefined
+
+function buildDateRangeParams(input?: DateRangeInput): string {
+  const params = new URLSearchParams()
+
+  if (typeof input === 'string') {
+    params.set('period', input)
+  } else if (input) {
+    if (input.startDate && input.endDate) {
+      params.set('startDate', input.startDate)
+      params.set('endDate', input.endDate)
+    } else if (input.period) {
+      params.set('period', input.period)
+    }
+  }
+
+  const query = params.toString()
+  return query ? `?${query}` : ''
 }
 
-export async function getProjectMetrics(token: string, projectId: string, period?: string): Promise<{
+export async function getPortfolioMetrics(token: string, period?: DateRangeInput): Promise<{
   summary: MetricsSummary
   movement: MrrMovementSummary
   history: DailySnapshot[]
 }> {
-  const params = period ? `?period=${period}` : ''
-  return fetchAPI(`/api/metrics/project/${projectId}${params}`, { token })
+  return fetchAPI(`/api/metrics/portfolio${buildDateRangeParams(period)}`, { token })
 }
 
-export async function getIntegrationMetrics(token: string, integrationId: string, period?: string): Promise<{
+export async function getProjectMetrics(token: string, projectId: string, period?: DateRangeInput): Promise<{
   summary: MetricsSummary
   movement: MrrMovementSummary
   history: DailySnapshot[]
 }> {
-  const params = period ? `?period=${period}` : ''
-  return fetchAPI(`/api/metrics/integration/${integrationId}${params}`, { token })
+  return fetchAPI(`/api/metrics/project/${projectId}${buildDateRangeParams(period)}`, { token })
+}
+
+export async function getIntegrationMetrics(token: string, integrationId: string, period?: DateRangeInput): Promise<{
+  summary: MetricsSummary
+  movement: MrrMovementSummary
+  history: DailySnapshot[]
+}> {
+  return fetchAPI(`/api/metrics/integration/${integrationId}${buildDateRangeParams(period)}`, { token })
 }
 
 export interface ArpuAnalyticsSummary {
@@ -351,24 +370,20 @@ export interface ArpuAnalyticsResponse {
   history: ArpuAnalyticsPoint[]
 }
 
-export async function getPortfolioArpu(token: string, period?: string): Promise<ArpuAnalyticsResponse> {
-  const params = period ? `?period=${period}` : ''
-  return fetchAPI<ArpuAnalyticsResponse>(`/api/metrics/portfolio/arpu${params}`, { token })
+export async function getPortfolioArpu(token: string, period?: DateRangeInput): Promise<ArpuAnalyticsResponse> {
+  return fetchAPI<ArpuAnalyticsResponse>(`/api/metrics/portfolio/arpu${buildDateRangeParams(period)}`, { token })
 }
 
-export async function getProjectArpu(token: string, projectId: string, period?: string): Promise<ArpuAnalyticsResponse> {
-  const params = period ? `?period=${period}` : ''
-  return fetchAPI<ArpuAnalyticsResponse>(`/api/metrics/project/${projectId}/arpu${params}`, { token })
+export async function getProjectArpu(token: string, projectId: string, period?: DateRangeInput): Promise<ArpuAnalyticsResponse> {
+  return fetchAPI<ArpuAnalyticsResponse>(`/api/metrics/project/${projectId}/arpu${buildDateRangeParams(period)}`, { token })
 }
 
-export async function getIntegrationArpu(token: string, integrationId: string, period?: string): Promise<ArpuAnalyticsResponse> {
-  const params = period ? `?period=${period}` : ''
-  return fetchAPI<ArpuAnalyticsResponse>(`/api/metrics/integration/${integrationId}/arpu${params}`, { token })
+export async function getIntegrationArpu(token: string, integrationId: string, period?: DateRangeInput): Promise<ArpuAnalyticsResponse> {
+  return fetchAPI<ArpuAnalyticsResponse>(`/api/metrics/integration/${integrationId}/arpu${buildDateRangeParams(period)}`, { token })
 }
 
-export async function getPlanArpu(token: string, priceId: string, period?: string): Promise<ArpuAnalyticsResponse> {
-  const params = period ? `?period=${period}` : ''
-  return fetchAPI<ArpuAnalyticsResponse>(`/api/metrics/plan/${priceId}/arpu${params}`, { token })
+export async function getPlanArpu(token: string, priceId: string, period?: DateRangeInput): Promise<ArpuAnalyticsResponse> {
+  return fetchAPI<ArpuAnalyticsResponse>(`/api/metrics/plan/${priceId}/arpu${buildDateRangeParams(period)}`, { token })
 }
 
 export interface LtvAnalyticsSummary {
@@ -432,7 +447,9 @@ export interface LtvAnalyticsResponse {
 }
 
 type LtvQueryOptions = {
-  period?: string
+  period?: TimePeriod
+  startDate?: string | null
+  endDate?: string | null
   bucket?: 'day' | 'week' | 'month'
   page?: number
   limit?: number
@@ -441,7 +458,12 @@ type LtvQueryOptions = {
 
 function buildLtvQueryParams(options?: LtvQueryOptions): string {
   const params = new URLSearchParams()
-  if (options?.period) params.set('period', options.period)
+  if (options?.startDate && options?.endDate) {
+    params.set('startDate', options.startDate)
+    params.set('endDate', options.endDate)
+  } else if (options?.period) {
+    params.set('period', options.period)
+  }
   if (options?.bucket) params.set('bucket', options.bucket)
   if (options?.page) params.set('page', String(options.page))
   if (options?.limit) params.set('limit', String(options.limit))
@@ -782,9 +804,8 @@ export interface PlanMetrics {
   history: DailySnapshot[]
 }
 
-export async function getPlanMetrics(token: string, priceId: string, period?: string): Promise<PlanMetrics> {
-  const params = period ? `?period=${period}` : ''
-  return fetchAPI<PlanMetrics>(`/api/metrics/plan/${priceId}${params}`, { token })
+export async function getPlanMetrics(token: string, priceId: string, period?: DateRangeInput): Promise<PlanMetrics> {
+  return fetchAPI<PlanMetrics>(`/api/metrics/plan/${priceId}${buildDateRangeParams(period)}`, { token })
 }
 
 // ============================================================================
@@ -805,18 +826,18 @@ export interface CashflowBreakdownResponse {
   monthly: MonthlyCashflow[]
 }
 
-export async function getPortfolioCashflowBreakdown(token: string): Promise<CashflowBreakdownResponse> {
-  return fetchAPI<CashflowBreakdownResponse>('/api/metrics/portfolio/cashflow-breakdown', { token })
+export async function getPortfolioCashflowBreakdown(token: string, period?: DateRangeInput): Promise<CashflowBreakdownResponse> {
+  return fetchAPI<CashflowBreakdownResponse>(`/api/metrics/portfolio/cashflow-breakdown${buildDateRangeParams(period)}`, { token })
 }
 
-export async function getProjectCashflowBreakdown(token: string, projectId: string): Promise<CashflowBreakdownResponse> {
-  return fetchAPI<CashflowBreakdownResponse>(`/api/metrics/project/${projectId}/cashflow-breakdown`, { token })
+export async function getProjectCashflowBreakdown(token: string, projectId: string, period?: DateRangeInput): Promise<CashflowBreakdownResponse> {
+  return fetchAPI<CashflowBreakdownResponse>(`/api/metrics/project/${projectId}/cashflow-breakdown${buildDateRangeParams(period)}`, { token })
 }
 
-export async function getIntegrationCashflowBreakdown(token: string, integrationId: string): Promise<CashflowBreakdownResponse> {
-  return fetchAPI<CashflowBreakdownResponse>(`/api/metrics/integration/${integrationId}/cashflow-breakdown`, { token })
+export async function getIntegrationCashflowBreakdown(token: string, integrationId: string, period?: DateRangeInput): Promise<CashflowBreakdownResponse> {
+  return fetchAPI<CashflowBreakdownResponse>(`/api/metrics/integration/${integrationId}/cashflow-breakdown${buildDateRangeParams(period)}`, { token })
 }
 
-export async function getPlanCashflowBreakdown(token: string, planId: string): Promise<CashflowBreakdownResponse> {
-  return fetchAPI<CashflowBreakdownResponse>(`/api/metrics/plan/${planId}/cashflow-breakdown`, { token })
+export async function getPlanCashflowBreakdown(token: string, planId: string, period?: DateRangeInput): Promise<CashflowBreakdownResponse> {
+  return fetchAPI<CashflowBreakdownResponse>(`/api/metrics/plan/${planId}/cashflow-breakdown${buildDateRangeParams(period)}`, { token })
 }

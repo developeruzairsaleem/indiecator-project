@@ -21,7 +21,7 @@ import {
 
 export default function DashboardPage() {
   const { projects, isLoading: projectsLoading } = useProjects()
-  const { scope, selectedProjectId, selectedIntegrationId, selectedPlanId, period, getContextLabel } = useMetricsContext()
+  const { scope, selectedProjectId, selectedIntegrationId, selectedPlanId, dateRange, getContextLabel } = useMetricsContext()
   
   // Use the optimized hook that only fetches data for the current scope
   const { data: metrics, isLoading: metricsLoading } = useContextMetrics({
@@ -29,7 +29,7 @@ export default function DashboardPage() {
     projectId: selectedProjectId,
     integrationId: selectedIntegrationId,
     planId: selectedPlanId,
-    period,
+    dateRange,
   })
   
   const hasProjects = projects.length > 0

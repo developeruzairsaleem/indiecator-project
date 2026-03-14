@@ -11,10 +11,7 @@ import {
   ResponsiveContainer,
   LabelList,
 } from 'recharts'
-import { Loader2 } from 'lucide-react'
-import { useContextMetrics, type MetricsScope } from '@/lib/hooks/use-metrics'
 import type { DailySnapshot } from '@/lib/api'
-import { cn } from '@/lib/utils'
 import { getMonthKey, formatMonth, formatFullMonth } from '@/lib/chart-utils'
 
 function useIsDarkMode() {
@@ -38,13 +35,9 @@ function useIsDarkMode() {
   return isDark
 }
 
-type MonthRange = '3m' | '6m' | '1y'
-
 interface ContractionBreakdownChartProps {
-  scope: MetricsScope
-  projectId: string | null
-  integrationId: string | null
-  planId: string | null
+  history: DailySnapshot[]
+  isPlanScope?: boolean
   height?: number
 }
 
@@ -200,44 +193,17 @@ function CustomTooltip({ active, payload, label, isPlanScope }: CustomTooltipPro
 }
 
 export function ContractionBreakdownChart({
-  scope,
-  projectId,
-  integrationId,
-  planId,
+  history,
+  isPlanScope = false,
   height = 400,
 }: ContractionBreakdownChartProps) {
-  const [range, setRange] = useState<MonthRange>('1y')
   const isDark = useIsDarkMode()
-  const isPlanScope = scope === 'plan'
-
-  const { data: metrics, isLoading } = useContextMetrics({
-    scope,
-    projectId,
-    integrationId,
-    planId,
-    period: 'all',
-  })
 
   const monthlyData = useMemo(() => {
-    if (!metrics?.history) return []
-    return aggregateMonthly(metrics.history)
-  }, [metrics?.history])
+    return aggregateMonthly(history || [])
+  }, [history])
 
-  const filteredData = useMemo(() => {
-    if (monthlyData.length === 0) return []
-    const monthsToShow = range === '3m' ? 3 : range === '6m' ? 6 : 12
-    return monthlyData.slice(-monthsToShow)
-  }, [monthlyData, range])
-
-  if (isLoading) {
-    return (
-      <div className="flex items-center justify-center" style={{ height }}>
-        <Loader2 className="h-8 w-8 animate-spin text-primary" />
-      </div>
-    )
-  }
-
-  if (filteredData.length === 0) {
+  if (monthlyData.length === 0) {
     return (
       <div className="flex items-center justify-center text-zinc-500 dark:text-zinc-400" style={{ height }}>
         No contraction data available
@@ -245,38 +211,16 @@ export function ContractionBreakdownChart({
     )
   }
 
-  const ranges: { value: MonthRange; label: string }[] = [
-    { value: '3m', label: '3M' },
-    { value: '6m', label: '6M' },
-    { value: '1y', label: '1Y' },
-  ]
-
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <div className="text-sm text-muted-foreground">
           {isPlanScope ? 'Monthly contraction to & from this plan' : 'Monthly breakdown of contraction MRR'}
         </div>
-        <div className="flex items-center gap-1 bg-muted rounded-lg p-1">
-          {ranges.map((r) => (
-            <button
-              key={r.value}
-              onClick={() => setRange(r.value)}
-              className={cn(
-                "px-3 py-1.5 text-xs font-medium rounded-md transition-colors",
-                range === r.value
-                  ? "bg-background text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              {r.label}
-            </button>
-          ))}
-        </div>
       </div>
 
       <ResponsiveContainer width="100%" height={height}>
-        <ComposedChart data={filteredData} margin={{ top: 20, right: 10, left: 0, bottom: 0 }}>
+        <ComposedChart data={monthlyData} margin={{ top: 20, right: 10, left: 0, bottom: 0 }}>
           <CartesianGrid strokeDasharray="3 3" stroke={isDark ? '#3f3f46' : '#e4e4e7'} vertical={false} />
           <XAxis
             dataKey="month"

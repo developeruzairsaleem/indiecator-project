@@ -1,12 +1,19 @@
 'use client'
 
-import { usePortfolioMetrics } from '@/lib/hooks/use-metrics'
+import { useMetricsContext } from '@/lib/context/metrics-context'
+import { useContextMetrics } from '@/lib/hooks/use-metrics'
 import { MetricsCard } from '@/components/dashboard/metrics-card'
-import { Button } from '@/components/ui/button'
 import { Loader2 } from 'lucide-react'
 
 export default function RevenuePage() {
-  const { data: metrics, isLoading, period, setPeriod } = usePortfolioMetrics()
+  const { dateRange, getDateRangeLabel } = useMetricsContext()
+  const { data: metrics, isLoading } = useContextMetrics({
+    scope: 'portfolio',
+    projectId: null,
+    integrationId: null,
+    planId: null,
+    dateRange,
+  })
 
   const formatCurrency = (amount: number) => {
     return new Intl.NumberFormat('en-US', {
@@ -34,22 +41,8 @@ export default function RevenuePage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Revenue</h1>
           <p className="text-muted-foreground">
-            Actual money movement and charges
+            Actual money movement and charges for {getDateRangeLabel({ lowercase: true })}
           </p>
-        </div>
-        
-        <div className="flex items-center gap-2 bg-muted/50 p-1 rounded-lg">
-          {['7d', '30d', '90d'].map((p) => (
-            <Button
-              key={p}
-              variant={period === p ? 'default' : 'ghost'}
-              size="sm"
-              className="h-7 text-xs"
-              onClick={() => setPeriod(p)}
-            >
-              {p === '7d' ? '7 Days' : p === '30d' ? '30 Days' : '90 Days'}
-            </Button>
-          ))}
         </div>
       </div>
 

@@ -1,13 +1,21 @@
 'use client'
 
-import { createContext, useContext, useState, useCallback, useEffect, ReactNode } from 'react'
+import { createContext, useContext, useState, useCallback, ReactNode } from 'react'
 import { useProjects } from '@/lib/hooks/use-projects'
 import type { Project, Integration } from '@/lib/api'
+import {
+  createCustomDateRange,
+  createPresetDateRange,
+  formatDateRangeButtonLabel,
+  formatDateRangeLabel,
+  type MetricsDateQuery,
+  type MetricsDateRange,
+  type PresetPeriod,
+  type TimePeriod,
+} from '@/lib/date-range'
 
 // Scope types for the metrics context
 export type MetricsScope = 'portfolio' | 'project' | 'integration' | 'plan'
-
-export type TimePeriod = '7d' | '30d' | '90d' | '1y' | 'all'
 
 interface MetricsContextState {
   // Current scope
@@ -26,7 +34,12 @@ interface MetricsContextState {
   
   // Time period
   period: TimePeriod
-  setPeriod: (period: TimePeriod) => void
+  dateRange: MetricsDateRange
+  setPeriod: (period: PresetPeriod) => void
+  applyCustomDateRange: (startDate: string, endDate: string) => void
+  getDateQuery: () => MetricsDateQuery
+  getDateRangeLabel: (options?: { lowercase?: boolean }) => string
+  getDateRangeButtonLabel: () => string
   
   // Computed values
   selectedProject: Project | null
@@ -57,7 +70,41 @@ export function MetricsProvider({ children }: MetricsProviderProps) {
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null)
   const [selectedIntegrationId, setSelectedIntegrationId] = useState<string | null>(null)
   const [selectedPlanId, setSelectedPlanId] = useState<string | null>(null)
-  const [period, setPeriod] = useState<TimePeriod>('30d')
+  const [dateRange, setDateRange] = useState<MetricsDateRange>(() =>
+    createPresetDateRange('30d')
+  )
+  const period = dateRange.period
+
+  const setPeriod = useCallback((nextPeriod: PresetPeriod) => {
+    setDateRange(createPresetDateRange(nextPeriod))
+  }, [])
+
+  const applyCustomDateRange = useCallback((startDate: string, endDate: string) => {
+    setDateRange(createCustomDateRange(startDate, endDate))
+  }, [])
+
+  const getDateQuery = useCallback(() => {
+    if (dateRange.period === 'custom' && dateRange.startDate && dateRange.endDate) {
+      return {
+        startDate: dateRange.startDate,
+        endDate: dateRange.endDate,
+      }
+    }
+
+    return {
+      period: dateRange.period === 'custom' ? '30d' : dateRange.period,
+    }
+  }, [dateRange])
+
+  const getDateRangeLabel = useCallback(
+    (options?: { lowercase?: boolean }) => formatDateRangeLabel(dateRange, options),
+    [dateRange]
+  )
+
+  const getDateRangeButtonLabel = useCallback(
+    () => formatDateRangeButtonLabel(dateRange),
+    [dateRange]
+  )
   
   // Computed: selected project
   const selectedProject = selectedProjectId 
@@ -116,7 +163,12 @@ export function MetricsProvider({ children }: MetricsProviderProps) {
     selectedPlanId,
     setSelectedPlanId,
     period,
+    dateRange,
     setPeriod,
+    applyCustomDateRange,
+    getDateQuery,
+    getDateRangeLabel,
+    getDateRangeButtonLabel,
     selectedProject,
     selectedIntegration,
     projects,
@@ -142,13 +194,13 @@ export function useMetricsContext() {
 
 // Hook that returns the appropriate metrics based on current context
 export function useContextualMetrics() {
-  const { scope, selectedProjectId, selectedIntegrationId, period } = useMetricsContext()
+  const { scope, selectedProjectId, selectedIntegrationId, dateRange } = useMetricsContext()
   
   // This will be used by pages to fetch the right metrics
   return {
     scope,
     projectId: selectedProjectId,
     integrationId: selectedIntegrationId,
-    period,
+    dateRange,
   }
 }

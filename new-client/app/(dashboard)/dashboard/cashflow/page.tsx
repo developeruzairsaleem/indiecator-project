@@ -9,6 +9,8 @@ import { CashflowLineChart, CashflowMovementChart } from '@/components/charts'
 import { CashflowFormulaBar, CashflowSummary } from '@/components/dashboard/cashflow-formula-bar'
 import { Badge } from '@/components/ui/badge'
 
+const EMPTY_HISTORY = [] as const
+
 function formatCurrency(amount: number): string {
     return new Intl.NumberFormat('en-US', {
         style: 'currency',
@@ -29,31 +31,29 @@ function formatLargeCurrency(amount: number): string {
     return formatCurrency(amount)
 }
 
-function getPeriodLabel(period: string): string {
-    switch (period) {
-        case '7d': return 'last 7 days'
-        case '30d': return 'last 30 days'
-        case '90d': return 'last 90 days'
-        case '1y': return 'last year'
-        default: return 'selected period'
-    }
-}
-
 export default function CashflowPage() {
-    const { scope, selectedProjectId, selectedIntegrationId, selectedPlanId, period, getContextLabel } = useMetricsContext()
+    const {
+        scope,
+        selectedProjectId,
+        selectedIntegrationId,
+        selectedPlanId,
+        dateRange,
+        getContextLabel,
+        getDateRangeLabel,
+    } = useMetricsContext()
 
     // Use the optimized hook that only fetches data for the current scope
     const { data: metrics, isLoading } = useContextMetrics({
         scope,
-        projectId: selectedProjectId,
-        integrationId: selectedIntegrationId,
-        planId: selectedPlanId,
-        period,
-    })
+            projectId: selectedProjectId,
+            integrationId: selectedIntegrationId,
+            planId: selectedPlanId,
+            dateRange,
+        })
 
-    // Get cumulative totals for the period
+    const history = metrics?.history ?? EMPTY_HISTORY
     const periodTotals = useMemo(() => {
-        if (!metrics?.history || metrics.history.length === 0) {
+        if (history.length === 0) {
             return {
                 grossRevenue: metrics?.summary?.grossRevenue ?? 0,
                 netRevenue: metrics?.summary?.netRevenue ?? 0,
@@ -62,7 +62,7 @@ export default function CashflowPage() {
             }
         }
 
-        return metrics.history.reduce(
+        return history.reduce(
             (acc, snapshot) => ({
                 grossRevenue: acc.grossRevenue + (snapshot.grossRevenue ?? 0),
                 netRevenue: acc.netRevenue + (snapshot.netRevenue ?? 0),
@@ -71,7 +71,13 @@ export default function CashflowPage() {
             }),
             { grossRevenue: 0, netRevenue: 0, fees: 0, refunds: 0 }
         )
-    }, [metrics?.history, metrics?.summary])
+    }, [
+        history,
+        metrics?.summary?.grossRevenue,
+        metrics?.summary?.netRevenue,
+        metrics?.summary?.fees,
+        metrics?.summary?.refunds,
+    ])
 
     if (isLoading) {
         return (
@@ -109,7 +115,7 @@ export default function CashflowPage() {
                             <MetricHero
                                 title="Net Revenue"
                                 value={formatLargeCurrency(periodTotals.netRevenue)}
-                                subtitle={`Total ${getPeriodLabel(period)}`}
+                                subtitle={`Total ${getDateRangeLabel({ lowercase: true })}`}
                                 info="Net Revenue is your take-home money after payment processor fees and refunds are deducted."
                             />
 
@@ -148,7 +154,7 @@ export default function CashflowPage() {
 
                     {/* Cashflow Formula Bar (ProfitWell style) */}
                     <div>
-                        <h3 className="font-bold mb-3">Cashflow Breakdown <span className="text-sm font-normal text-muted-foreground">({getPeriodLabel(period)})</span></h3>
+                        <h3 className="font-bold mb-3">Cashflow Breakdown <span className="text-sm font-normal text-muted-foreground">({getDateRangeLabel({ lowercase: true })})</span></h3>
                         <CashflowFormulaBar
                             grossRevenue={periodTotals.grossRevenue}
                             fees={periodTotals.fees}
@@ -164,6 +170,7 @@ export default function CashflowPage() {
                             projectId={selectedProjectId}
                             integrationId={selectedIntegrationId}
                             planId={selectedPlanId}
+                            dateRange={dateRange}
                             height={400}
                         />
                     </div>

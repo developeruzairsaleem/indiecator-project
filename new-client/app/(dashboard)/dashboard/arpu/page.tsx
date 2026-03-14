@@ -22,8 +22,9 @@ export default function ArpuPage() {
     selectedProjectId,
     selectedIntegrationId,
     selectedPlanId,
-    period,
+    dateRange,
     getContextLabel,
+    getDateRangeLabel,
   } = useMetricsContext()
 
   const { data, isLoading } = useArpuAnalytics({
@@ -31,7 +32,7 @@ export default function ArpuPage() {
     projectId: selectedProjectId,
     integrationId: selectedIntegrationId,
     planId: selectedPlanId,
-    period,
+    dateRange,
   })
 
   if (isLoading) {
@@ -58,6 +59,7 @@ export default function ArpuPage() {
           </div>
           <p className="mt-1 text-muted-foreground">
             ARPU is MRR divided by active customers (paying + trialing).
+            <span className="ml-1">Showing {getDateRangeLabel({ lowercase: true })}.</span>
           </p>
         </div>
       </div>

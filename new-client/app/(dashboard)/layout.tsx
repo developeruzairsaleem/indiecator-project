@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 import { usePathname } from 'next/navigation'
 import Link from 'next/link'
 import { useTheme } from 'next-themes'
@@ -61,16 +61,16 @@ function DashboardLayoutContent({
 }) {
   const pathname = usePathname()
   const { theme, setTheme } = useTheme()
-  const [mounted, setMounted] = useState(false)
+  const mounted = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false
+  )
   const [sidebarOpen, setSidebarOpen] = useState(false)
   
   const { user, isLoading: userLoading, trialDaysRemaining, isTrialExpired, isSubscriptionActive } = useUser()
   
   const supabase = createClient()
-
-  useEffect(() => {
-    setMounted(true)
-  }, [])
 
   const handleSignOut = async () => {
     await supabase.auth.signOut()
@@ -314,7 +314,7 @@ function DashboardLayoutContent({
             {/* Right side - Time Period + Actions */}
             <div className="flex items-center gap-3">
               {/* Time Period Selector */}
-              <TimePeriodSelector className="hidden sm:flex" />
+              <TimePeriodSelector className="shrink-0" />
 
               {isTrialExpired && !isSubscriptionActive && (
                 <Link href="/dashboard/settings/billing">

@@ -10,6 +10,8 @@ import { MrrLineChart } from '@/components/charts/mrr-line-chart'
 import { MrrMovementChart } from '@/components/charts/mrr-movement-chart'
 import { Badge } from '@/components/ui/badge'
 
+const EMPTY_HISTORY = [] as const
+
 function formatCurrency(amount: number): string {
   return new Intl.NumberFormat('en-US', {
     style: 'currency',
@@ -30,18 +32,16 @@ function formatLargeCurrency(amount: number): string {
   return formatCurrency(amount)
 }
 
-function getPeriodLabel(period: string): string {
-  switch (period) {
-    case '7d': return 'last 7 days'
-    case '30d': return 'last 30 days'
-    case '90d': return 'last 90 days'
-    case '1y': return 'last year'
-    default: return 'selected period'
-  }
-}
-
 export default function MrrPage() {
-  const { scope, selectedProjectId, selectedIntegrationId, selectedPlanId, period, getContextLabel } = useMetricsContext()
+  const {
+    scope,
+    selectedProjectId,
+    selectedIntegrationId,
+    selectedPlanId,
+    dateRange,
+    getContextLabel,
+    getDateRangeLabel,
+  } = useMetricsContext()
   
   // Use the optimized hook that only fetches data for the current scope
   const { data: metrics, isLoading } = useContextMetrics({
@@ -49,27 +49,18 @@ export default function MrrPage() {
     projectId: selectedProjectId,
     integrationId: selectedIntegrationId,
     planId: selectedPlanId,
-    period,
+    dateRange,
   })
 
-  // Get starting MRR from the first snapshot in history (beginning of selected period)
-  const startingMrr = useMemo(() => {
-    if (!metrics?.history || metrics.history.length === 0) return 0
-    // Sort by date and get the first snapshot's MRR
-    const sorted = [...metrics.history].sort(
-      (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()
-    )
-    return sorted[0].mrr
-  }, [metrics?.history])
+  const history = metrics?.history ?? EMPTY_HISTORY
+  const sortedHistory = useMemo(
+    () => [...history].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()),
+    [history]
+  )
+  const startingMrr = sortedHistory[0]?.mrr ?? 0
+  const endingMrr = sortedHistory[sortedHistory.length - 1]?.mrr ?? metrics?.summary?.mrr ?? 0
 
-  // Get ending MRR from the last snapshot in history (end of selected period)
-  const endingMrr = useMemo(() => {
-    if (!metrics?.history || metrics.history.length === 0) return metrics?.summary?.mrr || 0
-    const sorted = [...metrics.history].sort(
-      (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()
-    )
-    return sorted[sorted.length - 1].mrr
-  }, [metrics?.history, metrics?.summary?.mrr])
+  const endingArr = endingMrr * 12
 
   if (isLoading) {
     return (
@@ -106,15 +97,15 @@ export default function MrrPage() {
             <div className="lg:col-span-2 p-6 bg-card border border-border rounded-lg">
               <MetricHero
                 title="MRR"
-                value={formatLargeCurrency(metrics.summary.mrr)}
-                subtitle={`Total ${getPeriodLabel(period)}`}
+                value={formatLargeCurrency(endingMrr)}
+                subtitle={`Ending MRR ${getDateRangeLabel({ lowercase: true })}`}
                 info="Monthly Recurring Revenue is the sum of all active subscription revenue, normalized to a monthly amount."
               />
               
               {/* Mini stats */}
               <div className="mt-6 pt-6 border-t border-border">
                 <p className="text-xs text-muted-foreground uppercase tracking-wider">ARR</p>
-                <p className="text-xl font-bold">{formatLargeCurrency(metrics.summary.arr)}</p>
+                <p className="text-xl font-bold">{formatLargeCurrency(endingArr)}</p>
               </div>
             </div>
 
@@ -141,7 +132,7 @@ export default function MrrPage() {
 
           {/* MRR Formula Bar (ProfitWell style) - uses period data */}
           <div>
-            <h3 className="font-bold mb-3">MRR Breakdown <span className="text-sm font-normal text-muted-foreground">({getPeriodLabel(period)})</span></h3>
+            <h3 className="font-bold mb-3">MRR Breakdown <span className="text-sm font-normal text-muted-foreground">({getDateRangeLabel({ lowercase: true })})</span></h3>
             <MrrFormulaBar
               mrr={endingMrr}
               newMrr={metrics.movement.newMrr}
@@ -156,10 +147,7 @@ export default function MrrPage() {
           {/* MRR Movement Overview (ProfitWell style) - fetches its own data */}
           <div className="p-6 bg-card border border-border rounded-lg">
             <MrrMovementChart 
-              scope={scope}
-              projectId={selectedProjectId}
-              integrationId={selectedIntegrationId}
-              planId={selectedPlanId}
+              history={metrics.history}
               height={400} 
             />
           </div>

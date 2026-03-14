@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useCallback, useRef } from 'react'
 import { createClient } from '@/lib/supabase/client'
+import type { MetricsDateInput, PresetPeriod } from '@/lib/date-range'
 import {
   getPortfolioMetrics,
   getProjectMetrics,
@@ -26,11 +27,11 @@ interface UseMetricsReturn {
   isLoading: boolean
   error: Error | null
   refresh: () => Promise<void>
-  setPeriod: (period: string) => void
-  period: string
+  setPeriod: (period: PresetPeriod) => void
+  period: PresetPeriod
 }
 
-export function usePortfolioMetrics(period: string = '30d'): UseMetricsReturn {
+export function usePortfolioMetrics(period: PresetPeriod = '30d'): UseMetricsReturn {
   const [data, setData] = useState<MetricsData | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
@@ -76,7 +77,7 @@ export function usePortfolioMetrics(period: string = '30d'): UseMetricsReturn {
   }
 }
 
-export function useProjectMetrics(projectId: string, period: string = '30d'): UseMetricsReturn {
+export function useProjectMetrics(projectId: string, period: PresetPeriod = '30d'): UseMetricsReturn {
   const [data, setData] = useState<MetricsData | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
@@ -127,7 +128,7 @@ export function useProjectMetrics(projectId: string, period: string = '30d'): Us
   }
 }
 
-export function useIntegrationMetrics(integrationId: string, period: string = '30d'): UseMetricsReturn {
+export function useIntegrationMetrics(integrationId: string, period: PresetPeriod = '30d'): UseMetricsReturn {
   const [data, setData] = useState<MetricsData | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
@@ -194,11 +195,11 @@ interface UsePlanMetricsReturn {
   isLoading: boolean
   error: Error | null
   refresh: () => Promise<void>
-  setPeriod: (period: string) => void
-  period: string
+  setPeriod: (period: PresetPeriod) => void
+  period: PresetPeriod
 }
 
-export function usePlanMetrics(priceId: string, period: string = '30d'): UsePlanMetricsReturn {
+export function usePlanMetrics(priceId: string, period: PresetPeriod = '30d'): UsePlanMetricsReturn {
   const [data, setData] = useState<PlanMetricsData | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
@@ -320,7 +321,7 @@ interface UseContextMetricsParams {
   projectId: string | null
   integrationId: string | null
   planId: string | null
-  period: string
+  dateRange?: MetricsDateInput
 }
 
 interface UseContextMetricsReturn {
@@ -339,7 +340,7 @@ export function useContextMetrics({
   projectId,
   integrationId,
   planId,
-  period,
+  dateRange = '30d',
 }: UseContextMetricsParams): UseContextMetricsReturn {
   const [data, setData] = useState<MetricsData | null>(null)
   const [isLoading, setIsLoading] = useState(true)
@@ -369,7 +370,7 @@ export function useContextMetrics({
       switch (scope) {
         case 'plan':
           if (planId) {
-            const planData = await getPlanMetrics(session.access_token, planId, period)
+            const planData = await getPlanMetrics(session.access_token, planId, dateRange)
             metricsData = {
               summary: planData.summary,
               movement: planData.movement,
@@ -379,17 +380,17 @@ export function useContextMetrics({
           break
         case 'integration':
           if (integrationId) {
-            metricsData = await getIntegrationMetrics(session.access_token, integrationId, period)
+            metricsData = await getIntegrationMetrics(session.access_token, integrationId, dateRange)
           }
           break
         case 'project':
           if (projectId) {
-            metricsData = await getProjectMetrics(session.access_token, projectId, period)
+            metricsData = await getProjectMetrics(session.access_token, projectId, dateRange)
           }
           break
         case 'portfolio':
         default:
-          metricsData = await getPortfolioMetrics(session.access_token, period)
+          metricsData = await getPortfolioMetrics(session.access_token, dateRange)
           break
       }
 
@@ -400,7 +401,7 @@ export function useContextMetrics({
       setIsLoading(false)
       fetchingRef.current = false
     }
-  }, [scope, projectId, integrationId, planId, period])
+  }, [scope, projectId, integrationId, planId, dateRange])
 
   useEffect(() => {
     fetchMetrics()
@@ -423,6 +424,7 @@ interface UseCashflowBreakdownParams {
   projectId: string | null
   integrationId: string | null
   planId?: string | null
+  dateRange?: MetricsDateInput
 }
 
 interface CashflowBreakdownData {
@@ -449,6 +451,7 @@ export function useCashflowBreakdown({
   projectId,
   integrationId,
   planId,
+  dateRange = '1y',
 }: UseCashflowBreakdownParams): UseCashflowBreakdownReturn {
   const [data, setData] = useState<CashflowBreakdownData | null>(null)
   const [isLoading, setIsLoading] = useState(true)
@@ -483,22 +486,22 @@ export function useCashflowBreakdown({
       switch (scope) {
         case 'integration':
           if (integrationId) {
-            breakdownData = await getIntegrationCashflowBreakdown(session.access_token, integrationId)
+            breakdownData = await getIntegrationCashflowBreakdown(session.access_token, integrationId, dateRange)
           }
           break
         case 'plan':
           if (planId) {
-            breakdownData = await getPlanCashflowBreakdown(session.access_token, planId)
+            breakdownData = await getPlanCashflowBreakdown(session.access_token, planId, dateRange)
           }
           break
         case 'project':
           if (projectId) {
-            breakdownData = await getProjectCashflowBreakdown(session.access_token, projectId)
+            breakdownData = await getProjectCashflowBreakdown(session.access_token, projectId, dateRange)
           }
           break
         case 'portfolio':
         default:
-          breakdownData = await getPortfolioCashflowBreakdown(session.access_token)
+          breakdownData = await getPortfolioCashflowBreakdown(session.access_token, dateRange)
           break
       }
 
@@ -509,7 +512,7 @@ export function useCashflowBreakdown({
       setIsLoading(false)
       fetchingRef.current = false
     }
-  }, [scope, projectId, integrationId, planId])
+  }, [scope, projectId, integrationId, planId, dateRange])
 
   useEffect(() => {
     fetchData()

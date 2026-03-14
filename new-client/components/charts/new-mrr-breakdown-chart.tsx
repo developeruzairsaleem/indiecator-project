@@ -12,10 +12,7 @@ import {
   ResponsiveContainer,
   LabelList,
 } from 'recharts'
-import { Loader2 } from 'lucide-react'
-import { useContextMetrics, type MetricsScope } from '@/lib/hooks/use-metrics'
 import type { DailySnapshot } from '@/lib/api'
-import { cn } from '@/lib/utils'
 import { getMonthKey, formatMonth, formatFullMonth } from '@/lib/chart-utils'
 
 // Hook to detect dark mode
@@ -40,13 +37,8 @@ function useIsDarkMode() {
   return isDark
 }
 
-type MonthRange = '3m' | '6m' | '1y'
-
 interface NewMrrBreakdownChartProps {
-  scope: MetricsScope
-  projectId: string | null
-  integrationId: string | null
-  planId: string | null
+  history: DailySnapshot[]
   height?: number
 }
 
@@ -168,45 +160,13 @@ function CustomTooltip({ active, payload, label }: CustomTooltipProps) {
 }
 
 export function NewMrrBreakdownChart({
-  scope,
-  projectId,
-  integrationId,
-  planId,
+  history,
   height = 400,
 }: NewMrrBreakdownChartProps) {
-  const [range, setRange] = useState<MonthRange>('1y')
   const isDark = useIsDarkMode()
 
-  // Always fetch with period='all' to get full history
-  const { data: metrics, isLoading } = useContextMetrics({
-    scope,
-    projectId,
-    integrationId,
-    planId,
-    period: 'all',
-  })
-
   // Aggregate data into monthly buckets
-  const monthlyData = useMemo(() => {
-    if (!metrics?.history) return []
-    return aggregateMonthly(metrics.history)
-  }, [metrics?.history])
-
-  // Filter data based on selected range
-  const filteredData = useMemo(() => {
-    if (monthlyData.length === 0) return []
-
-    const monthsToShow = range === '3m' ? 3 : range === '6m' ? 6 : 12
-    return monthlyData.slice(-monthsToShow)
-  }, [monthlyData, range])
-
-  if (isLoading) {
-    return (
-      <div className="flex items-center justify-center" style={{ height }}>
-        <Loader2 className="h-8 w-8 animate-spin text-primary" />
-      </div>
-    )
-  }
+  const filteredData = useMemo(() => aggregateMonthly(history || []), [history])
 
   if (filteredData.length === 0) {
     return (
@@ -219,35 +179,10 @@ export function NewMrrBreakdownChart({
     )
   }
 
-  const ranges: { value: MonthRange; label: string }[] = [
-    { value: '3m', label: '3M' },
-    { value: '6m', label: '6M' },
-    { value: '1y', label: '1Y' },
-  ]
-
   return (
     <div className="space-y-4">
-      {/* Range Selector */}
-      <div className="flex items-center justify-between">
-        <div className="text-sm text-muted-foreground">
-          Monthly breakdown of new MRR
-        </div>
-        <div className="flex items-center gap-1 bg-muted rounded-lg p-1">
-          {ranges.map((r) => (
-            <button
-              key={r.value}
-              onClick={() => setRange(r.value)}
-              className={cn(
-                "px-3 py-1.5 text-xs font-medium rounded-md transition-colors",
-                range === r.value
-                  ? "bg-background text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              {r.label}
-            </button>
-          ))}
-        </div>
+      <div className="text-sm text-muted-foreground">
+        Monthly breakdown of new MRR
       </div>
 
       {/* Chart */}

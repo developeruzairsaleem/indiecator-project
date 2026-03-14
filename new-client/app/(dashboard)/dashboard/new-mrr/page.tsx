@@ -31,18 +31,16 @@ function formatLargeCurrency(amount: number): string {
   return formatCurrency(amount)
 }
 
-function getPeriodLabel(period: string): string {
-  switch (period) {
-    case '7d': return 'last 7 days'
-    case '30d': return 'last 30 days'
-    case '90d': return 'last 90 days'
-    case '1y': return 'last year'
-    default: return 'selected period'
-  }
-}
-
 export default function NewMrrPage() {
-  const { scope, selectedProjectId, selectedIntegrationId, selectedPlanId, period, getContextLabel } = useMetricsContext()
+  const {
+    scope,
+    selectedProjectId,
+    selectedIntegrationId,
+    selectedPlanId,
+    dateRange,
+    getContextLabel,
+    getDateRangeLabel,
+  } = useMetricsContext()
 
   // Use the optimized hook that only fetches data for the current scope
   const { data: metrics, isLoading } = useContextMetrics({
@@ -50,7 +48,7 @@ export default function NewMrrPage() {
     projectId: selectedProjectId,
     integrationId: selectedIntegrationId,
     planId: selectedPlanId,
-    period,
+    dateRange,
   })
 
   // Calculate totals for period
@@ -106,7 +104,7 @@ export default function NewMrrPage() {
               <MetricHero
                 title="New MRR"
                 value={formatLargeCurrency(periodTotals.newMrr)}
-                subtitle={`Total ${getPeriodLabel(period)}`}
+                subtitle={`Total ${getDateRangeLabel({ lowercase: true })}`}
                 info="New MRR is revenue from customers who signed up for the first time."
               />
 
@@ -154,10 +152,7 @@ export default function NewMrrPage() {
           <div className="p-6 bg-card border border-border rounded-lg">
             <h3 className="font-bold mb-4">Monthly New MRR Breakdown</h3>
             <NewMrrBreakdownChart
-              scope={scope}
-              projectId={selectedProjectId}
-              integrationId={selectedIntegrationId}
-              planId={selectedPlanId}
+              history={metrics.history}
             />
           </div>
         </>

@@ -13,10 +13,15 @@ import {
     ReferenceLine,
     LabelList,
 } from 'recharts'
+import type { Props as RechartsLabelProps } from 'recharts/types/component/Label'
 import { Loader2 } from 'lucide-react'
 import { useCashflowBreakdown, type MetricsScope } from '@/lib/hooks/use-metrics'
+import type { MetricsDateInput } from '@/lib/date-range'
+import { getPresetDateBounds } from '@/lib/date-range'
 import { cn } from '@/lib/utils'
 import { formatMonth, formatFullMonth } from '@/lib/chart-utils'
+
+const EMPTY_MONTHLY_BREAKDOWN: MonthlyCashflow[] = []
 
 // Hook to detect dark mode
 function useIsDarkMode() {
@@ -39,14 +44,12 @@ function useIsDarkMode() {
 
     return isDark
 }
-
-type MonthRange = '3m' | '6m' | '1y'
-
 interface CashflowMovementChartProps {
     scope: MetricsScope
     projectId: string | null
     integrationId: string | null
     planId?: string | null
+    dateRange?: MetricsDateInput
     height?: number
 }
 
@@ -118,25 +121,60 @@ interface MonthlyCashflow {
     netCash: number
 }
 
-// Transform API data, filter by range, and fill in missing months
-function transformData(data: MonthlyCashflow[], range: MonthRange, isPlanLevel: boolean): ChartData[] {
-    if (!data || data.length === 0) return []
+function resolveMonthBounds(
+    dateRange: MetricsDateInput | undefined,
+    data: MonthlyCashflow[]
+): { startMonth: string; endMonth: string } | null {
+    if (typeof dateRange === 'string') {
+        if (dateRange === 'all') {
+            if (data.length === 0) return null
+            const sortedMonths = data.map((item) => item.month).sort()
+            return {
+                startMonth: sortedMonths[0],
+                endMonth: sortedMonths[sortedMonths.length - 1],
+            }
+        }
 
-    // Determine number of months to show
-    let monthsToShow = 12
-    switch (range) {
-        case '3m': monthsToShow = 3; break
-        case '6m': monthsToShow = 6; break
-        case '1y': monthsToShow = 12; break
+        const bounds = getPresetDateBounds(dateRange)
+        if (!bounds.startDate || !bounds.endDate) return null
+        return {
+            startMonth: bounds.startDate.slice(0, 7),
+            endMonth: bounds.endDate.slice(0, 7),
+        }
     }
 
-    // Get the last N months from today (UTC)
-    const now = new Date()
-    const endMonth = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`
+    if (dateRange?.startDate && dateRange?.endDate) {
+        return {
+            startMonth: dateRange.startDate.slice(0, 7),
+            endMonth: dateRange.endDate.slice(0, 7),
+        }
+    }
 
-    // Calculate start month (UTC)
-    const startDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - monthsToShow + 1, 1))
-    const startMonth = `${startDate.getUTCFullYear()}-${String(startDate.getUTCMonth() + 1).padStart(2, '0')}`
+    if (dateRange?.period) {
+        if (dateRange.period === 'custom') return null
+        return resolveMonthBounds(dateRange.period, data)
+    }
+
+    if (data.length === 0) return null
+
+    const sortedMonths = data.map((item) => item.month).sort()
+    return {
+        startMonth: sortedMonths[0],
+        endMonth: sortedMonths[sortedMonths.length - 1],
+    }
+}
+
+// Transform API data and fill in missing months within the selected range
+function transformData(
+    data: MonthlyCashflow[],
+    dateRange: MetricsDateInput | undefined,
+    isPlanLevel: boolean
+): ChartData[] {
+    if (!data || data.length === 0) return []
+
+    const bounds = resolveMonthBounds(dateRange, data)
+    if (!bounds) return []
+    const { startMonth, endMonth } = bounds
 
     // Generate all months in range
     const allMonths = generateMonthRange(startMonth, endMonth)
@@ -336,9 +374,9 @@ export function CashflowMovementChart({
     projectId,
     integrationId,
     planId,
+    dateRange = '1y',
     height = 400
 }: CashflowMovementChartProps) {
-    const [monthRange, setMonthRange] = useState<MonthRange>('1y')
     const isDarkMode = useIsDarkMode()
 
     // Dynamic line color based on dark mode
@@ -350,22 +388,17 @@ export function CashflowMovementChart({
         projectId,
         integrationId,
         planId,
+        dateRange,
     })
 
     // Transform and filter data
+    const monthlyBreakdown = breakdownData?.monthly ?? EMPTY_MONTHLY_BREAKDOWN
     const chartData = useMemo(() => {
-        if (!breakdownData?.monthly) return []
-        return transformData(breakdownData.monthly, monthRange, scope === 'plan')
-    }, [breakdownData?.monthly, monthRange, scope])
+        return transformData(monthlyBreakdown, dateRange, scope === 'plan')
+    }, [monthlyBreakdown, dateRange, scope])
 
     // Calculate totals for the range
     const totals = useMemo(() => calculateTotals(chartData), [chartData])
-
-    const rangeOptions: { value: MonthRange; label: string }[] = [
-        { value: '3m', label: '3M' },
-        { value: '6m', label: '6M' },
-        { value: '1y', label: '1Y' },
-    ]
 
     if (isLoading) {
         return (
@@ -405,11 +438,13 @@ export function CashflowMovementChart({
     const barSize = chartData.length <= 6 ? 60 : chartData.length <= 12 ? 40 : 30
 
     // Custom label for net cash values on the line
-    const renderNetCashLabel = (props: any) => {
-        const { x, y, value } = props
+    const renderNetCashLabel = (props: RechartsLabelProps) => {
+        const x = typeof props.x === 'number' ? props.x : Number(props.x)
+        const y = typeof props.y === 'number' ? props.y : Number(props.y)
+        const value = typeof props.value === 'number' ? props.value : Number(props.value)
 
         // Don't show label for zero values
-        if (value === 0) return null
+        if (!Number.isFinite(value) || !Number.isFinite(x) || !Number.isFinite(y) || value === 0) return null
 
         return (
             <text
@@ -427,7 +462,7 @@ export function CashflowMovementChart({
 
     return (
         <div className="space-y-4">
-            {/* Header with TOTAL Net Cash for range and range selector */}
+            {/* Header with TOTAL Net Cash for selected range */}
             <div className="flex items-start justify-between">
                 <div>
                     <p className="text-sm text-muted-foreground mb-1">Total Net Cashflow</p>
@@ -444,24 +479,6 @@ export function CashflowMovementChart({
                             </span>
                         )}
                     </div>
-                </div>
-
-                {/* Range selector */}
-                <div className="flex items-center gap-1 bg-muted rounded-lg p-1">
-                    {rangeOptions.map((option) => (
-                        <button
-                            key={option.value}
-                            onClick={() => setMonthRange(option.value)}
-                            className={cn(
-                                "px-3 py-1.5 text-xs font-medium rounded-md transition-colors",
-                                monthRange === option.value
-                                    ? "bg-background text-foreground shadow-sm"
-                                    : "text-muted-foreground hover:text-foreground"
-                            )}
-                        >
-                            {option.label}
-                        </button>
-                    ))}
                 </div>
             </div>
 

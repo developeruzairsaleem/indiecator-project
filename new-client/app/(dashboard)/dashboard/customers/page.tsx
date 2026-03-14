@@ -24,16 +24,6 @@ function formatCurrency(amount: number): string {
   }).format(amount / 100)
 }
 
-function getPeriodLabel(period: string): string {
-  switch (period) {
-    case '7d': return 'last 7 days'
-    case '30d': return 'last 30 days'
-    case '90d': return 'last 90 days'
-    case '1y': return 'last year'
-    default: return 'selected period'
-  }
-}
-
 function formatDate(dateStr: string | null): string {
   if (!dateStr) return '—'
   return new Date(dateStr).toLocaleDateString('en-US', {
@@ -46,7 +36,15 @@ function formatDate(dateStr: string | null): string {
 
 export default function CustomersPage() {
   const router = useRouter()
-  const { scope, selectedProjectId, selectedIntegrationId, selectedPlanId, period, getContextLabel } = useMetricsContext()
+  const {
+    scope,
+    selectedProjectId,
+    selectedIntegrationId,
+    selectedPlanId,
+    dateRange,
+    getContextLabel,
+    getDateRangeLabel,
+  } = useMetricsContext()
 
   // Metrics for charts + hero
   const { data: metrics, isLoading: metricsLoading } = useContextMetrics({
@@ -54,7 +52,7 @@ export default function CustomersPage() {
     projectId: selectedProjectId,
     integrationId: selectedIntegrationId,
     planId: selectedPlanId,
-    period,
+    dateRange,
   })
 
   // Customer table state
@@ -172,12 +170,12 @@ export default function CustomersPage() {
                 <div>
                   <p className="text-xs text-muted-foreground uppercase tracking-wider">New</p>
                   <p className="text-xl font-bold text-green-600 dark:text-green-400">+{periodTotals.newCustomers}</p>
-                  <p className="text-xs text-muted-foreground">{getPeriodLabel(period)}</p>
+                  <p className="text-xs text-muted-foreground">{getDateRangeLabel({ lowercase: true })}</p>
                 </div>
                 <div>
                   <p className="text-xs text-muted-foreground uppercase tracking-wider">Churned</p>
                   <p className="text-xl font-bold text-red-600 dark:text-red-400">-{periodTotals.churnedCustomers}</p>
-                  <p className="text-xs text-muted-foreground">{getPeriodLabel(period)}</p>
+                  <p className="text-xs text-muted-foreground">{getDateRangeLabel({ lowercase: true })}</p>
                 </div>
               </div>
             </div>

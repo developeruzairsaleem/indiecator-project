@@ -3,7 +3,8 @@
 import { use, useCallback, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { useProject } from '@/lib/hooks/use-projects'
-import { useIntegrationMetrics } from '@/lib/hooks/use-metrics'
+import { useMetricsContext } from '@/lib/context/metrics-context'
+import { useContextMetrics } from '@/lib/hooks/use-metrics'
 import { useBackfillStatus } from '@/lib/hooks/use-backfill-status'
 import { startIntegrationBackfill, startIntegrationSync } from '@/lib/api'
 import { BackfillProgress } from '@/components/dashboard/backfill-progress'
@@ -17,7 +18,14 @@ import { Loader2, AlertCircle, Check, RefreshCw, TrendingUp, BarChart3 } from 'l
 export default function IntegrationPage({ params }: { params: Promise<{ projectId: string; integrationId: string }> }) {
   const { projectId, integrationId } = use(params)
   const { project, isLoading: projectLoading, refresh: refreshProject } = useProject(projectId)
-  const { data: metrics, isLoading: metricsLoading, period, setPeriod } = useIntegrationMetrics(integrationId)
+  const { dateRange, getDateRangeLabel } = useMetricsContext()
+  const { data: metrics, isLoading: metricsLoading } = useContextMetrics({
+    scope: 'integration',
+    projectId,
+    integrationId,
+    planId: null,
+    dateRange,
+  })
   const { status: syncStatus, refresh: refreshStatus, startPolling } = useBackfillStatus(integrationId)
   const [actionLoading, setActionLoading] = useState<'sync' | 'backfill' | null>(null)
   const supabase = createClient()
@@ -52,7 +60,7 @@ export default function IntegrationPage({ params }: { params: Promise<{ projectI
       <div className="flex flex-col items-center justify-center py-24 text-center">
         <AlertCircle className="mb-4 h-12 w-12 text-muted-foreground" />
         <h3 className="mb-2 text-lg font-bold">Integration Not Found</h3>
-        <p className="text-muted-foreground">The integration you're looking for doesn't exist.</p>
+        <p className="text-muted-foreground">The integration you&apos;re looking for doesn&apos;t exist.</p>
       </div>
     )
   }
@@ -91,21 +99,6 @@ export default function IntegrationPage({ params }: { params: Promise<{ projectI
             {actionLoading === 'backfill' ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}
             Re-run Backfill
           </Button>
-          {hasMetrics && (
-            <div className="flex items-center gap-2 rounded-lg bg-muted/50 p-1">
-              {['7d', '30d', '90d'].map((p) => (
-                <Button
-                  key={p}
-                  variant={period === p ? 'default' : 'ghost'}
-                  size="sm"
-                  className="h-7 text-xs"
-                  onClick={() => setPeriod(p)}
-                >
-                  {p === '7d' ? '7 Days' : p === '30d' ? '30 Days' : '90 Days'}
-                </Button>
-              ))}
-            </div>
-          )}
         </div>
       </div>
 
@@ -131,7 +124,7 @@ export default function IntegrationPage({ params }: { params: Promise<{ projectI
                 <TrendingUp className="h-5 w-5 text-blue-500" />
                 <CardTitle>MRR Trend</CardTitle>
               </div>
-              <CardDescription>Monthly Recurring Revenue over the selected period</CardDescription>
+              <CardDescription>Monthly Recurring Revenue over {getDateRangeLabel({ lowercase: true })}</CardDescription>
             </CardHeader>
             <CardContent>
               {metrics.history?.length ? (
@@ -152,10 +145,7 @@ export default function IntegrationPage({ params }: { params: Promise<{ projectI
             </CardHeader>
             <CardContent>
               <MrrMovementChart
-                scope="integration"
-                projectId={projectId}
-                integrationId={integrationId}
-                planId={null}
+                history={metrics.history}
                 height={280}
               />
             </CardContent>

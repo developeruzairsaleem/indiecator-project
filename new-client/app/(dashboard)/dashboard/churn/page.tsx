@@ -32,25 +32,23 @@ function formatLargeCurrency(amount: number): string {
   return formatCurrency(amount)
 }
 
-function getPeriodLabel(period: string): string {
-  switch (period) {
-    case '7d': return 'last 7 days'
-    case '30d': return 'last 30 days'
-    case '90d': return 'last 90 days'
-    case '1y': return 'last year'
-    default: return 'selected period'
-  }
-}
-
 export default function ChurnPage() {
-  const { scope, selectedProjectId, selectedIntegrationId, selectedPlanId, period, getContextLabel } = useMetricsContext()
+  const {
+    scope,
+    selectedProjectId,
+    selectedIntegrationId,
+    selectedPlanId,
+    dateRange,
+    getContextLabel,
+    getDateRangeLabel,
+  } = useMetricsContext()
 
   const { data: metrics, isLoading } = useContextMetrics({
     scope,
     projectId: selectedProjectId,
     integrationId: selectedIntegrationId,
     planId: selectedPlanId,
-    period,
+    dateRange,
   })
 
   const periodTotals = useMemo(() => {
@@ -105,7 +103,7 @@ export default function ChurnPage() {
               <MetricHero
                 title="Churned MRR"
                 value={formatLargeCurrency(periodTotals.churnedMrr)}
-                subtitle={`Total ${getPeriodLabel(period)}`}
+                subtitle={`Total ${getDateRangeLabel({ lowercase: true })}`}
                 info="Churned MRR is revenue lost when customers cancel their subscriptions entirely."
               />
 
@@ -161,10 +159,7 @@ export default function ChurnPage() {
           <div className="p-6 bg-card border border-border rounded-lg">
             <h3 className="font-bold mb-4">Monthly Churn Breakdown</h3>
             <ChurnBreakdownChart
-              scope={scope}
-              projectId={selectedProjectId}
-              integrationId={selectedIntegrationId}
-              planId={selectedPlanId}
+              history={metrics.history}
             />
           </div>
         </>

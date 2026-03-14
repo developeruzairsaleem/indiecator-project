@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { ChevronLeft, ChevronRight, Info, Loader2 } from 'lucide-react'
 import { useMetricsContext } from '@/lib/context/metrics-context'
 import { useLtvAnalytics, type LtvBucket } from '@/lib/hooks/use-ltv'
@@ -41,24 +41,31 @@ export default function LtvPage() {
     selectedProjectId,
     selectedIntegrationId,
     selectedPlanId,
-    period,
+    dateRange,
     getContextLabel,
+    getDateRangeLabel,
   } = useMetricsContext()
 
   const [bucket, setBucket] = useState<LtvBucket>('month')
   const [membership, setMembership] = useState<'current' | 'ever'>('current')
-  const [page, setPage] = useState(1)
-
-  useEffect(() => {
-    setPage(1)
-  }, [scope, selectedProjectId, selectedIntegrationId, selectedPlanId, period, bucket, membership])
+  const [pageState, setPageState] = useState({ key: '', page: 1 })
+  const pageKey = JSON.stringify({
+    scope,
+    selectedProjectId,
+    selectedIntegrationId,
+    selectedPlanId,
+    dateRange,
+    bucket,
+    membership,
+  })
+  const page = pageState.key === pageKey ? pageState.page : 1
 
   const { data, isLoading } = useLtvAnalytics({
     scope,
     projectId: selectedProjectId,
     integrationId: selectedIntegrationId,
     planId: selectedPlanId,
-    period,
+    dateRange,
     bucket,
     page,
     limit: PAGE_LIMIT,
@@ -93,7 +100,7 @@ export default function LtvPage() {
             </Badge>
           </div>
           <p className="mt-1 text-muted-foreground">
-            LTV is successful gross charges minus refunds. Headline KPIs are all-time.
+            LTV is successful gross charges minus refunds. Showing {getDateRangeLabel({ lowercase: true })}.
           </p>
         </div>
 
@@ -108,7 +115,10 @@ export default function LtvPage() {
               variant={bucket === option.value ? 'default' : 'ghost'}
               size="sm"
               className="h-7 text-xs"
-              onClick={() => setBucket(option.value)}
+              onClick={() => {
+                setBucket(option.value)
+                setPageState({ key: '', page: 1 })
+              }}
             >
               {option.label}
             </Button>
@@ -127,7 +137,10 @@ export default function LtvPage() {
               variant={membership === option.value ? 'default' : 'ghost'}
               size="sm"
               className="h-8 text-xs"
-              onClick={() => setMembership(option.value)}
+              onClick={() => {
+                setMembership(option.value)
+                setPageState({ key: '', page: 1 })
+              }}
             >
               {option.label}
             </Button>
@@ -318,7 +331,7 @@ export default function LtvPage() {
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => setPage((prev) => Math.max(1, prev - 1))}
+                  onClick={() => setPageState({ key: pageKey, page: Math.max(1, page - 1) })}
                   disabled={page <= 1}
                 >
                   <ChevronLeft className="mr-1 h-4 w-4" /> Prev
@@ -329,7 +342,7 @@ export default function LtvPage() {
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => setPage((prev) => Math.min(totalPages, prev + 1))}
+                  onClick={() => setPageState({ key: pageKey, page: Math.min(totalPages, page + 1) })}
                   disabled={page >= totalPages}
                 >
                   Next <ChevronRight className="ml-1 h-4 w-4" />

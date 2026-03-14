@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
+import type { MetricsDateInput } from '@/lib/date-range'
 import {
   getIntegrationArpu,
   getPlanArpu,
@@ -17,7 +18,7 @@ interface UseArpuParams {
   projectId: string | null
   integrationId: string | null
   planId: string | null
-  period: string
+  dateRange: MetricsDateInput
 }
 
 interface UseArpuReturn {
@@ -32,7 +33,7 @@ export function useArpuAnalytics({
   projectId,
   integrationId,
   planId,
-  period,
+  dateRange,
 }: UseArpuParams): UseArpuReturn {
   const [data, setData] = useState<ArpuAnalyticsResponse | null>(null)
   const [isLoading, setIsLoading] = useState(true)
@@ -62,22 +63,22 @@ export function useArpuAnalytics({
       switch (scope) {
         case 'plan':
           if (planId) {
-            result = await getPlanArpu(session.access_token, planId, period)
+            result = await getPlanArpu(session.access_token, planId, dateRange)
           }
           break
         case 'integration':
           if (integrationId) {
-            result = await getIntegrationArpu(session.access_token, integrationId, period)
+            result = await getIntegrationArpu(session.access_token, integrationId, dateRange)
           }
           break
         case 'project':
           if (projectId) {
-            result = await getProjectArpu(session.access_token, projectId, period)
+            result = await getProjectArpu(session.access_token, projectId, dateRange)
           }
           break
         case 'portfolio':
         default:
-          result = await getPortfolioArpu(session.access_token, period)
+          result = await getPortfolioArpu(session.access_token, dateRange)
           break
       }
 
@@ -88,7 +89,7 @@ export function useArpuAnalytics({
       setIsLoading(false)
       fetchingRef.current = false
     }
-  }, [scope, projectId, integrationId, planId, period])
+  }, [scope, projectId, integrationId, planId, dateRange])
 
   useEffect(() => {
     fetchData()

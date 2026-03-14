@@ -2,15 +2,22 @@
 
 import { use } from 'react'
 import { useProject } from '@/lib/hooks/use-projects'
-import { useProjectMetrics } from '@/lib/hooks/use-metrics'
+import { useMetricsContext } from '@/lib/context/metrics-context'
+import { useContextMetrics } from '@/lib/hooks/use-metrics'
 import { MetricsCard } from '@/components/dashboard/metrics-card'
-import { Button } from '@/components/ui/button'
 import { Loader2, Users } from 'lucide-react'
 
 export default function ProjectCustomersPage({ params }: { params: Promise<{ projectId: string }> }) {
   const { projectId } = use(params)
   const { project, isLoading: projectLoading } = useProject(projectId)
-  const { data: metrics, isLoading: metricsLoading, period, setPeriod } = useProjectMetrics(projectId)
+  const { dateRange, getDateRangeLabel } = useMetricsContext()
+  const { data: metrics, isLoading: metricsLoading } = useContextMetrics({
+    scope: 'project',
+    projectId,
+    integrationId: null,
+    planId: null,
+    dateRange,
+  })
 
   if (projectLoading || metricsLoading) {
     return (
@@ -38,22 +45,8 @@ export default function ProjectCustomersPage({ params }: { params: Promise<{ pro
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Customers</h1>
           <p className="text-muted-foreground">
-            {project?.name} - Customer overview and analytics
+            {project?.name} - Customer overview and analytics for {getDateRangeLabel({ lowercase: true })}
           </p>
-        </div>
-        
-        <div className="flex items-center gap-2 bg-muted/50 p-1 rounded-lg">
-          {['7d', '30d', '90d'].map((p) => (
-            <Button
-              key={p}
-              variant={period === p ? 'default' : 'ghost'}
-              size="sm"
-              className="h-7 text-xs"
-              onClick={() => setPeriod(p)}
-            >
-              {p === '7d' ? '7 Days' : p === '30d' ? '30 Days' : '90 Days'}
-            </Button>
-          ))}
         </div>
       </div>
 

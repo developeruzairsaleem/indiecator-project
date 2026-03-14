@@ -13,10 +13,8 @@ import {
   ReferenceLine,
   LabelList,
 } from 'recharts'
-import { Loader2 } from 'lucide-react'
-import { useContextMetrics, type MetricsScope } from '@/lib/hooks/use-metrics'
+import type { Props as RechartsLabelProps } from 'recharts/types/component/Label'
 import type { DailySnapshot } from '@/lib/api'
-import { cn } from '@/lib/utils'
 import { getMonthKey, formatMonth, formatFullMonth } from '@/lib/chart-utils'
 
 // Hook to detect dark mode
@@ -43,15 +41,10 @@ function useIsDarkMode() {
   return isDark
 }
 
-type MonthRange = '3m' | '6m' | '1y'
 type MetricType = 'mrr' | 'arr'
 
 interface MrrMovementChartProps {
-  // Context for fetching data independently
-  scope: MetricsScope
-  projectId: string | null
-  integrationId: string | null
-  planId: string | null
+  history: DailySnapshot[]
   metric?: MetricType
   height?: number
 }
@@ -160,21 +153,6 @@ function aggregateMonthly(data: DailySnapshot[]): MonthlyData[] {
   })
 
   return result
-}
-
-// Filter data by month range (from the end)
-function filterByRange(data: MonthlyData[], range: MonthRange): MonthlyData[] {
-  if (data.length === 0) return data
-  
-  let monthsToShow = 12
-  switch (range) {
-    case '3m': monthsToShow = 3; break
-    case '6m': monthsToShow = 6; break
-    case '1y': monthsToShow = 12; break
-  }
-  
-  // Take the last N months from the aggregated data
-  return data.slice(-monthsToShow)
 }
 
 const COLORS = {
@@ -293,14 +271,10 @@ function CustomTooltip({ active, payload, metric }: CustomTooltipProps) {
 }
 
 export function MrrMovementChart({ 
-  scope,
-  projectId,
-  integrationId,
-  planId,
+  history,
   metric = 'mrr',
   height = 400 
 }: MrrMovementChartProps) {
-  const [monthRange, setMonthRange] = useState<MonthRange>('1y')
   const isDarkMode = useIsDarkMode()
 
   const isArr = metric === 'arr'
@@ -309,30 +283,12 @@ export function MrrMovementChart({
   // Dynamic line color based on dark mode
   const lineColor = isDarkMode ? '#ffffff' : '#0f172a'
 
-  // Fetch data independently with 'all' period - ignores top-level period selection
-  const { data: metrics, isLoading } = useContextMetrics({
-    scope,
-    projectId,
-    integrationId,
-    planId,
-    period: 'all', // Always fetch all data for this chart
-  })
-
-  // First aggregate all data by month
-  const allMonthlyData = useMemo(() => {
-    if (!metrics?.history) return []
-    return aggregateMonthly(metrics.history)
-  }, [metrics?.history])
-
-  // Then filter based on selected range
-  const filteredData = useMemo(() => {
-    return filterByRange(allMonthlyData, monthRange)
-  }, [allMonthlyData, monthRange])
+  const chartSource = useMemo(() => aggregateMonthly(history || []), [history])
 
   // Transform data for ARR mode (multiply values by 12)
   const chartData = useMemo(() => {
-    if (!isArr) return filteredData
-    return filteredData.map(d => ({
+    if (!isArr) return chartSource
+    return chartSource.map(d => ({
       ...d,
       newMrr: d.newMrr * 12,
       reactivationMrr: d.reactivationMrr * 12,
@@ -348,26 +304,9 @@ export function MrrMovementChart({
       displayContraction: d.displayContraction * 12,
       displayChurn: d.displayChurn * 12,
     }))
-  }, [filteredData, isArr])
+  }, [chartSource, isArr])
 
-  const rangeOptions: { value: MonthRange; label: string }[] = [
-    { value: '3m', label: '3M' },
-    { value: '6m', label: '6M' },
-    { value: '1y', label: '1Y' },
-  ]
-
-  if (isLoading) {
-    return (
-      <div 
-        className="flex items-center justify-center text-zinc-500 dark:text-zinc-400"
-        style={{ height }}
-      >
-        <Loader2 className="h-6 w-6 animate-spin" />
-      </div>
-    )
-  }
-
-  if (!metrics?.history || metrics.history.length === 0 || chartData.length === 0) {
+  if (!history || history.length === 0 || chartData.length === 0) {
     return (
       <div 
         className="flex items-center justify-center text-zinc-500 dark:text-zinc-400"
@@ -385,8 +324,14 @@ export function MrrMovementChart({
   const barSize = chartData.length <= 6 ? 60 : chartData.length <= 12 ? 40 : 30
 
   // Custom label for ending MRR values on the line - show on ALL points
-  const renderMrrLabel = (props: any) => {
-    const { x, y, value } = props
+  const renderMrrLabel = (props: RechartsLabelProps) => {
+    const x = typeof props.x === 'number' ? props.x : Number(props.x)
+    const y = typeof props.y === 'number' ? props.y : Number(props.y)
+    const value = typeof props.value === 'number' ? props.value : Number(props.value)
+
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(value)) {
+      return null
+    }
     
     return (
       <text
@@ -421,24 +366,6 @@ export function MrrMovementChart({
               </span>
             )}
           </div>
-        </div>
-
-        {/* Range selector */}
-        <div className="flex items-center gap-1 bg-muted rounded-lg p-1">
-          {rangeOptions.map((option) => (
-            <button
-              key={option.value}
-              onClick={() => setMonthRange(option.value)}
-              className={cn(
-                "px-3 py-1.5 text-xs font-medium rounded-md transition-colors",
-                monthRange === option.value
-                  ? "bg-background text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              {option.label}
-            </button>
-          ))}
         </div>
       </div>
 

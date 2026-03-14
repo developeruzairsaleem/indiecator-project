@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import { useMetricsContext } from '@/lib/context/metrics-context'
 import { useIntegrationPlans } from '@/lib/hooks/use-metrics'
+import { DateRangePicker } from '@/components/dashboard/date-range-picker'
 import { cn } from '@/lib/utils'
 
 interface ContextSelectorProps {
@@ -30,7 +31,6 @@ export function ContextSelector({ className }: ContextSelectorProps) {
     setSelectedProjectId,
     selectedIntegrationId,
     setSelectedIntegrationId,
-    selectedPlanId,
     setSelectedPlanId,
     selectedProject,
     selectedIntegration,
@@ -249,9 +249,7 @@ export function ContextSelector({ className }: ContextSelectorProps) {
 // Separate Plan Selector Component
 function PlanSelector() {
   const {
-    scope,
     setScope,
-    selectedProjectId,
     selectedIntegrationId,
     selectedPlanId,
     setSelectedPlanId,
@@ -394,33 +392,14 @@ interface TimePeriodSelectorProps {
 }
 
 export function TimePeriodSelector({ className }: TimePeriodSelectorProps) {
-  const { period, setPeriod } = useMetricsContext()
-  
-  const periods = [
-    { value: '7d', label: '7D' },
-    { value: '30d', label: '30D' },
-    { value: '90d', label: '90D' },
-    { value: '1y', label: '1Y' },
-  ] as const
+  const { dateRange, setPeriod, applyCustomDateRange } = useMetricsContext()
 
   return (
-    <div className={cn("flex items-center", className)}>
-      {periods.map((p, i) => (
-        <button
-          key={p.value}
-          onClick={() => setPeriod(p.value)}
-          className={cn(
-            "px-3 py-1.5 text-xs font-medium transition-colors",
-            i === 0 && "rounded-l-lg",
-            i === periods.length - 1 && "rounded-r-lg",
-            period === p.value 
-              ? "bg-primary text-primary-foreground" 
-              : "bg-muted text-muted-foreground hover:text-foreground"
-          )}
-        >
-          {p.label}
-        </button>
-      ))}
-    </div>
+    <DateRangePicker
+      className={className}
+      value={dateRange}
+      onPresetSelect={setPeriod}
+      onCustomApply={applyCustomDateRange}
+    />
   )
 }

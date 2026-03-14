@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
+import type { MetricsDateInput } from '@/lib/date-range'
 import {
   getIntegrationLtv,
   getPlanLtv,
@@ -18,7 +19,7 @@ interface UseLtvParams {
   projectId: string | null
   integrationId: string | null
   planId: string | null
-  period: string
+  dateRange: MetricsDateInput
   bucket?: LtvBucket
   page?: number
   limit?: number
@@ -37,7 +38,7 @@ export function useLtvAnalytics({
   projectId,
   integrationId,
   planId,
-  period,
+  dateRange,
   bucket = 'month',
   page = 1,
   limit = 20,
@@ -67,7 +68,16 @@ export function useLtvAnalytics({
       }
 
       const query = {
-        period,
+        ...(typeof dateRange === 'string'
+          ? { period: dateRange }
+          : dateRange.startDate && dateRange.endDate
+            ? {
+              startDate: dateRange.startDate,
+              endDate: dateRange.endDate,
+            }
+            : {
+              period: dateRange.period,
+            }),
         bucket,
         page,
         limit,
@@ -105,7 +115,7 @@ export function useLtvAnalytics({
       setIsLoading(false)
       fetchingRef.current = false
     }
-  }, [scope, projectId, integrationId, planId, period, bucket, page, limit, membership])
+  }, [scope, projectId, integrationId, planId, dateRange, bucket, page, limit, membership])
 
   useEffect(() => {
     fetchData()

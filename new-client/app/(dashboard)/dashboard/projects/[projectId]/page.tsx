@@ -3,7 +3,8 @@
 import { use } from 'react'
 import Link from 'next/link'
 import { useProject } from '@/lib/hooks/use-projects'
-import { useProjectMetrics } from '@/lib/hooks/use-metrics'
+import { useMetricsContext } from '@/lib/context/metrics-context'
+import { useContextMetrics } from '@/lib/hooks/use-metrics'
 import { useProjectIntegrationStatuses } from '@/lib/hooks/use-backfill-status'
 import { EmptyState } from '@/components/dashboard/empty-state'
 import { MetricsCard } from '@/components/dashboard/metrics-card'
@@ -15,7 +16,14 @@ import { Loader2, Plug, ChevronRight, AlertCircle, TrendingUp } from 'lucide-rea
 export default function ProjectPage({ params }: { params: Promise<{ projectId: string }> }) {
   const { projectId } = use(params)
   const { project, isLoading: projectLoading, refresh: refreshProject } = useProject(projectId)
-  const { data: metrics, isLoading: metricsLoading, period, setPeriod } = useProjectMetrics(projectId)
+  const { dateRange, getDateRangeLabel } = useMetricsContext()
+  const { data: metrics, isLoading: metricsLoading } = useContextMetrics({
+    scope: 'project',
+    projectId,
+    integrationId: null,
+    planId: null,
+    dateRange,
+  })
   const { statuses, isLoading: statusLoading } = useProjectIntegrationStatuses(projectId)
 
   if (projectLoading) {
@@ -64,21 +72,6 @@ export default function ProjectPage({ params }: { params: Promise<{ projectId: s
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {hasMetrics && (
-            <div className="flex items-center gap-2 rounded-lg bg-muted/50 p-1">
-              {['7d', '30d', '90d'].map((p) => (
-                <Button
-                  key={p}
-                  variant={period === p ? 'default' : 'ghost'}
-                  size="sm"
-                  className="h-7 text-xs"
-                  onClick={() => setPeriod(p)}
-                >
-                  {p === '7d' ? '7 Days' : p === '30d' ? '30 Days' : '90 Days'}
-                </Button>
-              ))}
-            </div>
-          )}
           <Link href={`/dashboard/projects/${projectId}/integrations`}>
             <Button variant="outline" size="sm">
               <Plug className="mr-2 h-4 w-4" />
@@ -105,7 +98,8 @@ export default function ProjectPage({ params }: { params: Promise<{ projectId: s
           <div className="flex items-center justify-between">
             <div>
               <h2 className="text-lg font-bold">Integration Sync Overview</h2>
-              <p className="text-sm text-muted-foreground">Live backfill and restate progress per integration.</p>
+          <p className="text-sm text-muted-foreground">Live backfill and restate progress per integration.</p>
+          <p className="text-xs text-muted-foreground">Charts and summaries follow {getDateRangeLabel({ lowercase: true })}.</p>
             </div>
             <Link href={`/dashboard/projects/${projectId}/integrations`}>
               <Button variant="ghost" size="sm" className="text-xs">
