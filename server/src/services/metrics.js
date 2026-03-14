@@ -153,6 +153,10 @@ async function recalculateHistory(integrationId, options = {}) {
               : !options.startDate && options.daysBack === undefined,
           ...options,
         };
+  const onProgress =
+    typeof normalizedOptions.onProgress === "function"
+      ? normalizedOptions.onProgress
+      : null;
 
   const integration = await prisma.integration.findUnique({
     where: { id: integrationId },
@@ -167,6 +171,8 @@ async function recalculateHistory(integrationId, options = {}) {
     normalizedOptions
   );
   const today = getUtcStartOfDay(new Date());
+  const totalDays =
+    Math.floor((today.getTime() - startDate.getTime()) / 86400000) + 1;
 
   console.log(
     `[Metrics] Recalculating history for integration ${integrationId} from ${startDate.toISOString()} to ${today.toISOString()}`
@@ -184,6 +190,13 @@ async function recalculateHistory(integrationId, options = {}) {
     );
     currentDate.setUTCDate(currentDate.getUTCDate() + 1);
     daysProcessed++;
+    if (onProgress) {
+      await onProgress({
+        daysProcessed,
+        totalDays,
+        date: snapshotDate,
+      });
+    }
 
     // Log progress every 30 days
     if (daysProcessed % 30 === 0) {
@@ -194,6 +207,12 @@ async function recalculateHistory(integrationId, options = {}) {
   console.log(
     `[Metrics] History recalculation complete. ${daysProcessed} days processed.`
   );
+  return {
+    startDate,
+    endDate: today,
+    daysProcessed,
+    totalDays,
+  };
 }
 
 /**

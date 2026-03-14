@@ -25,6 +25,7 @@ const {
 } = require("./invoiceMovements");
 const { getInvoiceEffectiveDate } = require("./invoiceLedger");
 const { upsertSubscriptionFromStripe } = require("./stripeEntityResolver");
+const { createInitialProgress, getStepDefinitions } = require("./syncJobState");
 
 const RETRYABLE_DB_ERROR_CODES = new Set(["P1001", "P1017", "P2024"]);
 
@@ -59,6 +60,120 @@ async function withDbRetry(taskName, task, options = {}) {
       );
       await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
+  }
+}
+
+function buildProgressTracker(syncJobId, jobType = "backfill") {
+  const stepDefinitions = getStepDefinitions(jobType);
+  const progress = createInitialProgress(jobType);
+  const stepMap = new Map(
+    stepDefinitions.map((step) => [step.key, step])
+  );
+  let currentStepKey = null;
+  let lastPersistAt = 0;
+  const throttleMs = 1000;
+
+  async function persist(force = false, resultJson = undefined) {
+    const now = Date.now();
+    if (!force && now - lastPersistAt < throttleMs) {
+      return;
+    }
+
+    lastPersistAt = now;
+    const currentStep = progress.steps.find((step) => step.key === currentStepKey);
+
+    await withDbRetry(`persist sync job progress ${syncJobId}`, () =>
+      prisma.syncJob.update({
+        where: { id: syncJobId },
+        data: {
+          currentStepKey,
+          currentStepLabel: currentStep?.label || null,
+          currentStepOrder: currentStep?.order || null,
+          totalSteps: progress.totalSteps,
+          lastHeartbeatAt: new Date(),
+          progressJson: progress,
+          ...(resultJson !== undefined ? { resultJson } : {}),
+        },
+      })
+    );
+  }
+
+  async function startStep(stepKey) {
+    currentStepKey = stepKey;
+    const now = new Date();
+
+    for (const step of progress.steps) {
+      if (step.key === stepKey) {
+        step.status = "running";
+        step.startedAt = step.startedAt || now;
+        step.error = null;
+      } else if (step.status === "running") {
+        step.status = "completed";
+        step.endedAt = step.endedAt || now;
+      }
+    }
+
+    await persist(true);
+  }
+
+  async function updateCount(stepKey, count, options = {}) {
+    const step = progress.steps.find((item) => item.key === stepKey);
+    const definition = stepMap.get(stepKey);
+    if (!step || !definition) return;
+
+    step.count = count;
+    if (options.unit) {
+      step.unit = options.unit;
+    }
+    progress.summary[definition.summaryKey] = count;
+    await persist(Boolean(options.force));
+  }
+
+  async function completeStep(stepKey, count, options = {}) {
+    const step = progress.steps.find((item) => item.key === stepKey);
+    const definition = stepMap.get(stepKey);
+    if (!step || !definition) return;
+
+    step.status = "completed";
+    step.count = count;
+    if (options.unit) {
+      step.unit = options.unit;
+    }
+    step.endedAt = new Date();
+    progress.summary[definition.summaryKey] = count;
+    await persist(true);
+  }
+
+  async function fail(error) {
+    const now = new Date();
+    const step = progress.steps.find((item) => item.key === currentStepKey);
+    if (step) {
+      step.status = "failed";
+      step.error = error.message;
+      step.endedAt = now;
+    }
+    await persist(true);
+  }
+
+  async function finalize(summary) {
+    Object.assign(progress.summary, summary);
+    await persist(true, { summary, steps: progress.steps });
+  }
+
+  return {
+    startStep,
+    updateCount,
+    completeStep,
+    fail,
+    finalize,
+  };
+}
+
+async function emitProgress(options, count, force = false) {
+  if (typeof options.onProgress !== "function") return;
+  const reportEvery = options.reportEvery || 25;
+  if (force || count === 0 || count % reportEvery === 0) {
+    await options.onProgress(count);
   }
 }
 
@@ -147,9 +262,12 @@ async function startBackfill(integrationId, options = {}) {
         type: "backfill",
         status: "running",
         integrationId,
+        totalSteps: getStepDefinitions("backfill").length,
+        progressJson: createInitialProgress("backfill"),
       },
     })
   );
+  const progressTracker = buildProgressTracker(syncJob.id, "backfill");
 
   try {
     const integration = await withDbRetry("load integration", () =>
@@ -180,6 +298,7 @@ async function startBackfill(integrationId, options = {}) {
       invoiceMovements: 0,
       churnMovements: 0,
       charges: 0,
+      snapshots: 0,
     };
 
     // ============================================================
@@ -188,20 +307,37 @@ async function startBackfill(integrationId, options = {}) {
 
     // 1. Sync Products first (needed for plan hierarchy)
     console.log("[Backfill] Step 1/9: Syncing products...");
-    stats.products = await syncProducts(integrationId, accessToken);
+    await progressTracker.startStep("products");
+    stats.products = await syncProducts(integrationId, accessToken, {
+      onProgress: (count) => progressTracker.updateCount("products", count),
+    });
+    await progressTracker.completeStep("products", stats.products);
 
     // 2. Sync Prices (links products to subscriptions)
     console.log("[Backfill] Step 2/9: Syncing prices...");
-    stats.prices = await syncPrices(integrationId, accessToken);
+    await progressTracker.startStep("prices");
+    stats.prices = await syncPrices(integrationId, accessToken, {
+      onProgress: (count) => progressTracker.updateCount("prices", count),
+    });
+    await progressTracker.completeStep("prices", stats.prices);
 
     // 3. Sync Customers (needed for foreign keys)
     console.log("[Backfill] Step 3/9: Syncing customers...");
-    stats.customers = await syncCustomers(integrationId, accessToken);
+    await progressTracker.startStep("customers");
+    stats.customers = await syncCustomers(integrationId, accessToken, {
+      onProgress: (count) => progressTracker.updateCount("customers", count),
+    });
+    await progressTracker.completeStep("customers", stats.customers);
 
     // 4. Sync Subscriptions (DATA ONLY - no movements!)
     // Movements are created from invoices in the next phase
     console.log("[Backfill] Step 4/9: Syncing subscriptions (data only)...");
-    stats.subscriptions = await syncSubscriptions(integrationId, accessToken);
+    await progressTracker.startStep("subscriptions");
+    stats.subscriptions = await syncSubscriptions(integrationId, accessToken, {
+      onProgress: (count) =>
+        progressTracker.updateCount("subscriptions", count),
+    });
+    await progressTracker.completeStep("subscriptions", stats.subscriptions);
 
     // ============================================================
     // PHASE 2: Invoice Data Collection
@@ -209,7 +345,12 @@ async function startBackfill(integrationId, options = {}) {
 
     // 5. Sync Invoices WITH line items (for plan-based tracking)
     console.log("[Backfill] Step 5/9: Syncing invoices with line items...");
-    stats.invoices = await syncInvoices(integrationId, accessToken);
+    await progressTracker.startStep("invoices");
+    stats.invoices = await syncInvoices(integrationId, accessToken, {
+      onProgress: (count) => progressTracker.updateCount("invoices", count),
+      reportEvery: 10,
+    });
+    await progressTracker.completeStep("invoices", stats.invoices);
 
     // ============================================================
     // PHASE 3: Ledger Movement Creation (single source of truth)
@@ -226,11 +367,29 @@ async function startBackfill(integrationId, options = {}) {
     // 6. Create committed movements from invoices first.
     // This is the canonical source for NEW/EXPANSION/CONTRACTION/REACTIVATION.
     console.log("[Backfill] Step 6/9: Creating MRR movements from invoices...");
-    stats.invoiceMovements = await createMovementsFromInvoices(integrationId);
+    await progressTracker.startStep("invoice_movements");
+    stats.invoiceMovements = await createMovementsFromInvoices(integrationId, {
+      onProgress: (count) =>
+        progressTracker.updateCount("invoice_movements", count),
+      reportEvery: 20,
+    });
+    await progressTracker.completeStep(
+      "invoice_movements",
+      stats.invoiceMovements
+    );
 
     // 7. Churn completion pass for ended subscriptions missing terminal churn.
     console.log("[Backfill] Step 7/9: Completing missing CHURN movements...");
-    stats.churnMovements = await createChurnMovements(integrationId);
+    await progressTracker.startStep("churn_completion");
+    stats.churnMovements = await createChurnMovements(integrationId, {
+      onProgress: (count) =>
+        progressTracker.updateCount("churn_completion", count),
+      reportEvery: 20,
+    });
+    await progressTracker.completeStep(
+      "churn_completion",
+      stats.churnMovements
+    );
 
     // ============================================================
     // PHASE 4: Revenue & Snapshots
@@ -238,12 +397,25 @@ async function startBackfill(integrationId, options = {}) {
 
     // 8. Sync Charges (actual revenue)
     console.log("[Backfill] Step 8/9: Syncing charges...");
-    stats.charges = await syncCharges(integrationId, accessToken);
+    await progressTracker.startStep("charges");
+    stats.charges = await syncCharges(integrationId, accessToken, {
+      onProgress: (count) => progressTracker.updateCount("charges", count),
+      reportEvery: 10,
+    });
+    await progressTracker.completeStep("charges", stats.charges);
 
     // 9. Full-range historical snapshot rebuild from earliest available data.
     console.log("[Backfill] Step 9/9: Recalculating full historical snapshots...");
-    await metrics.recalculateHistory(integrationId, { fullHistory: true });
+    await progressTracker.startStep("snapshots");
+    const snapshotResult = await metrics.recalculateHistory(integrationId, {
+      fullHistory: true,
+      onProgress: ({ daysProcessed }) =>
+        progressTracker.updateCount("snapshots", daysProcessed),
+    });
+    stats.snapshots = snapshotResult.daysProcessed;
+    await progressTracker.completeStep("snapshots", stats.snapshots);
     await refreshSyncCursorFromData(integrationId);
+    await progressTracker.finalize(stats);
 
     // Update integration and sync job
     await withDbRetry("set integration success", () =>
@@ -275,12 +447,13 @@ async function startBackfill(integrationId, options = {}) {
         `${stats.customers} customers, ${stats.subscriptions} subscriptions, ` +
         `${stats.invoices} invoices, ${stats.invoiceMovements} invoice movements, ` +
         `${stats.churnMovements} churn movements, ` +
-        `${stats.charges} charges`
+        `${stats.charges} charges, ${stats.snapshots} snapshots`
     );
 
     return stats;
   } catch (error) {
     console.error(`[Backfill] Failed for integration ${integrationId}:`, error);
+    await progressTracker.fail(error);
 
     try {
       await withDbRetry("mark integration failed", () =>
@@ -322,7 +495,7 @@ async function startBackfill(integrationId, options = {}) {
  * Sync all products from Stripe
  * Products represent the plans (Pro, Ultra, etc.)
  */
-async function syncProducts(integrationId, accessToken) {
+async function syncProducts(integrationId, accessToken, options = {}) {
   let hasMore = true;
   let startingAfter = undefined;
   let totalSynced = 0;
@@ -358,6 +531,7 @@ async function syncProducts(integrationId, accessToken) {
         },
       });
       totalSynced++;
+      await emitProgress(options, totalSynced);
     }
 
     hasMore = products.has_more;
@@ -371,6 +545,7 @@ async function syncProducts(integrationId, accessToken) {
     }
   }
 
+  await emitProgress(options, totalSynced, true);
   console.log(`[Backfill] Synced ${totalSynced} products`);
   return totalSynced;
 }
@@ -379,7 +554,7 @@ async function syncProducts(integrationId, accessToken) {
  * Sync all prices from Stripe
  * Prices are the specific pricing options (Pro Monthly $10, Pro Yearly $100)
  */
-async function syncPrices(integrationId, accessToken) {
+async function syncPrices(integrationId, accessToken, options = {}) {
   let hasMore = true;
   let startingAfter = undefined;
   let totalSynced = 0;
@@ -450,6 +625,7 @@ async function syncPrices(integrationId, accessToken) {
         },
       });
       totalSynced++;
+      await emitProgress(options, totalSynced);
     }
 
     hasMore = prices.has_more;
@@ -463,6 +639,7 @@ async function syncPrices(integrationId, accessToken) {
     }
   }
 
+  await emitProgress(options, totalSynced, true);
   console.log(`[Backfill] Synced ${totalSynced} prices`);
   return totalSynced;
 }
@@ -471,7 +648,7 @@ async function syncPrices(integrationId, accessToken) {
  * Sync all customers from Stripe
  * Customers are the foundation - subscriptions and charges reference them
  */
-async function syncCustomers(integrationId, accessToken) {
+async function syncCustomers(integrationId, accessToken, options = {}) {
   let hasMore = true;
   let startingAfter = undefined;
   let totalSynced = 0;
@@ -508,6 +685,7 @@ async function syncCustomers(integrationId, accessToken) {
         },
       });
       totalSynced++;
+      await emitProgress(options, totalSynced);
     }
 
     hasMore = customers.has_more;
@@ -521,6 +699,7 @@ async function syncCustomers(integrationId, accessToken) {
     }
   }
 
+  await emitProgress(options, totalSynced, true);
   console.log(`[Backfill] Synced ${totalSynced} customers`);
   return totalSynced;
 }
@@ -540,7 +719,7 @@ async function syncCustomers(integrationId, accessToken) {
  * - No duplicate movements
  * - Correct priceId tracking from invoice line items
  */
-async function syncSubscriptions(integrationId, accessToken) {
+async function syncSubscriptions(integrationId, accessToken, options = {}) {
   let hasMore = true;
   let startingAfter = undefined;
   let totalSynced = 0;
@@ -582,6 +761,7 @@ async function syncSubscriptions(integrationId, accessToken) {
         if (result.customerStubCreated) stubCustomersCreated++;
         if (result.usedStubCustomer) subscriptionsRecoveredFromStubs++;
         totalSynced++;
+        await emitProgress(options, totalSynced);
       } catch (error) {
         hardFailures++;
         if (hardFailureSamples.length < 5) {
@@ -607,6 +787,7 @@ async function syncSubscriptions(integrationId, accessToken) {
     }
   }
 
+  await emitProgress(options, totalSynced, true);
   if (hardFailures > 0) {
     console.warn(
       `[Backfill] Subscription sync hard failures: ${hardFailures}. Samples: ${hardFailureSamples.join(
@@ -651,7 +832,7 @@ async function syncSubscriptionEvents(integrationId, accessToken) {
  * - Handles refunds as well
  * - Now linked to Price for plan-based revenue analytics
  */
-async function syncCharges(integrationId, accessToken) {
+async function syncCharges(integrationId, accessToken, options = {}) {
   let hasMore = true;
   let startingAfter = undefined;
   let totalSynced = 0;
@@ -770,6 +951,7 @@ async function syncCharges(integrationId, accessToken) {
         },
       });
       totalSynced++;
+      await emitProgress(options, totalSynced);
 
       // Handle refunds separately (if any)
       if (charge.refunds && charge.refunds.data.length > 0) {
@@ -804,6 +986,7 @@ async function syncCharges(integrationId, accessToken) {
             },
           });
           totalSynced++;
+          await emitProgress(options, totalSynced);
         }
       }
     }
@@ -819,6 +1002,7 @@ async function syncCharges(integrationId, accessToken) {
     }
   }
 
+  await emitProgress(options, totalSynced, true);
   console.log(`[Backfill] Synced ${totalSynced} charges (including refunds)`);
   return totalSynced;
 }
@@ -870,7 +1054,7 @@ async function updateCustomerLifecycle(customerId, charge) {
  * KEY: Line items contain the actual price/plan information needed for
  * accurate previousPriceId/newPriceId tracking in MRR movements.
  */
-async function syncInvoices(integrationId, accessToken) {
+async function syncInvoices(integrationId, accessToken, options = {}) {
   let hasMore = true;
   let startingAfter = undefined;
   let totalInvoices = 0;
@@ -892,7 +1076,10 @@ async function syncInvoices(integrationId, accessToken) {
         stripeSubscriptionHint:
           typeof invoice.subscription === "object" ? invoice.subscription : null,
       });
-      if (dbInvoice) totalInvoices++;
+      if (dbInvoice) {
+        totalInvoices++;
+        await emitProgress(options, totalInvoices);
+      }
     }
 
     hasMore = invoices.has_more;
@@ -906,6 +1093,7 @@ async function syncInvoices(integrationId, accessToken) {
     }
   }
 
+  await emitProgress(options, totalInvoices, true);
   console.log(`[Backfill] Synced ${totalInvoices} invoices with normalized line items`);
   return totalInvoices;
 }
@@ -926,8 +1114,8 @@ async function syncInvoices(integrationId, accessToken) {
  * @param {string} integrationId - Integration ID
  * @returns {Promise<number>} Number of movements created
  */
-async function createMovementsFromInvoices(integrationId) {
-  return createMovementsFromInvoicesWithOptions(integrationId, {});
+async function createMovementsFromInvoices(integrationId, options = {}) {
+  return createMovementsFromInvoicesWithOptions(integrationId, options);
 }
 
 function getDateValue(value) {
@@ -990,9 +1178,13 @@ async function createMovementsFromInvoicesWithOptions(
     const movement = await createMovementFromInvoice(invoice, integrationId, {
       dbClient,
     });
-    if (movement) totalMovements++;
+    if (movement) {
+      totalMovements++;
+      await emitProgress(options, totalMovements);
+    }
   }
 
+  await emitProgress(options, totalMovements, true);
   console.log(
     `[Backfill] Created ${totalMovements} MRR movements from invoices`
   );
@@ -1068,9 +1260,11 @@ async function createChurnMovements(integrationId, options = {}) {
 
     if (churnMovement) {
       totalChurns++;
+      await emitProgress(options, totalChurns);
     }
   }
 
+  await emitProgress(options, totalChurns, true);
   console.log(`[Backfill] Created ${totalChurns} CHURN movements`);
   return totalChurns;
 }
@@ -1207,9 +1401,12 @@ async function startRestate(integrationId, options = {}) {
         type: "restate",
         status: "running",
         integrationId,
+        totalSteps: getStepDefinitions("restate").length,
+        progressJson: createInitialProgress("restate"),
       },
     })
   );
+  const progressTracker = buildProgressTracker(syncJob.id, "restate");
 
   await withDbRetry("set integration in_progress for restate", () =>
     prisma.integration.update({
@@ -1258,6 +1455,9 @@ async function startRestate(integrationId, options = {}) {
           data: {
             status: "completed",
             endedAt: new Date(),
+            resultJson: {
+              summary: simulatedAfter,
+            },
           },
         })
       );
@@ -1280,24 +1480,95 @@ async function startRestate(integrationId, options = {}) {
     }
 
     // Ensure local Stripe data is refreshed before restating movements.
-    await syncProducts(integrationId, integration.accessToken);
-    await syncPrices(integrationId, integration.accessToken);
-    await syncCustomers(integrationId, integration.accessToken);
+    await progressTracker.startStep("products");
+    const productCount = await syncProducts(integrationId, integration.accessToken, {
+      onProgress: (count) => progressTracker.updateCount("products", count),
+    });
+    await progressTracker.completeStep("products", productCount);
+
+    await progressTracker.startStep("prices");
+    const priceCount = await syncPrices(integrationId, integration.accessToken, {
+      onProgress: (count) => progressTracker.updateCount("prices", count),
+    });
+    await progressTracker.completeStep("prices", priceCount);
+
+    await progressTracker.startStep("customers");
+    const customerCount = await syncCustomers(
+      integrationId,
+      integration.accessToken,
+      {
+        onProgress: (count) => progressTracker.updateCount("customers", count),
+      }
+    );
+    await progressTracker.completeStep("customers", customerCount);
+
     await prisma.subscriptionStatusHistory.deleteMany({ where: { integrationId } });
-    await syncSubscriptions(integrationId, integration.accessToken);
-    await syncInvoices(integrationId, integration.accessToken);
-    await syncCharges(integrationId, integration.accessToken);
+    await progressTracker.startStep("subscriptions");
+    const subscriptionCount = await syncSubscriptions(
+      integrationId,
+      integration.accessToken,
+      {
+        onProgress: (count) =>
+          progressTracker.updateCount("subscriptions", count),
+      }
+    );
+    await progressTracker.completeStep("subscriptions", subscriptionCount);
+
+    await progressTracker.startStep("invoices");
+    const invoiceCount = await syncInvoices(integrationId, integration.accessToken, {
+      onProgress: (count) => progressTracker.updateCount("invoices", count),
+      reportEvery: 10,
+    });
+    await progressTracker.completeStep("invoices", invoiceCount);
+
+    await progressTracker.startStep("charges");
+    const chargeCount = await syncCharges(integrationId, integration.accessToken, {
+      onProgress: (count) => progressTracker.updateCount("charges", count),
+      reportEvery: 10,
+    });
+    await progressTracker.completeStep("charges", chargeCount);
 
     await prisma.mrrMovement.deleteMany({ where: { integrationId } });
     await prisma.dailySnapshot.deleteMany({ where: { integrationId } });
 
-    const movementCount = await createMovementsFromInvoices(integrationId);
-    const churnCount = await createChurnMovements(integrationId);
+    await progressTracker.startStep("invoice_movements");
+    const movementCount = await createMovementsFromInvoices(integrationId, {
+      onProgress: (count) =>
+        progressTracker.updateCount("invoice_movements", count),
+      reportEvery: 20,
+    });
+    await progressTracker.completeStep("invoice_movements", movementCount);
 
-    await metrics.recalculateHistory(integrationId, { fullHistory: true });
+    await progressTracker.startStep("churn_completion");
+    const churnCount = await createChurnMovements(integrationId, {
+      onProgress: (count) =>
+        progressTracker.updateCount("churn_completion", count),
+      reportEvery: 20,
+    });
+    await progressTracker.completeStep("churn_completion", churnCount);
+
+    await progressTracker.startStep("snapshots");
+    const snapshotResult = await metrics.recalculateHistory(integrationId, {
+      fullHistory: true,
+      onProgress: ({ daysProcessed }) =>
+        progressTracker.updateCount("snapshots", daysProcessed),
+    });
+    await progressTracker.completeStep("snapshots", snapshotResult.daysProcessed);
     await refreshSyncCursorFromData(integrationId);
 
     const after = await getIntegrationAggregateSummary(integrationId);
+    const rebuiltSummary = {
+      products: productCount,
+      prices: priceCount,
+      customers: customerCount,
+      subscriptions: subscriptionCount,
+      invoices: invoiceCount,
+      invoiceMovements: movementCount,
+      churnMovements: churnCount,
+      charges: chargeCount,
+      snapshots: snapshotResult.daysProcessed,
+    };
+    await progressTracker.finalize(rebuiltSummary);
 
     await withDbRetry("complete restate sync job", () =>
       prisma.syncJob.update({
@@ -1305,8 +1576,9 @@ async function startRestate(integrationId, options = {}) {
         data: {
           status: "completed",
           endedAt: new Date(),
-          chargesProcessed: 0,
-          subscriptionsProcessed: 0,
+          chargesProcessed: chargeCount,
+          subscriptionsProcessed: subscriptionCount,
+          customersProcessed: customerCount,
         },
       })
     );
@@ -1328,6 +1600,7 @@ async function startRestate(integrationId, options = {}) {
       },
     };
   } catch (error) {
+    await progressTracker.fail(error);
     try {
       await withDbRetry("mark restate sync job failed", () =>
         prisma.syncJob.update({

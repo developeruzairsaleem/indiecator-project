@@ -2,7 +2,11 @@
 
 import { useEffect, useState, useCallback, useRef } from 'react'
 import { createClient } from '@/lib/supabase/client'
-import { getIntegrationStatus, type BackfillStatus } from '@/lib/api'
+import {
+  getIntegrationStatus,
+  getProjectIntegrationStatuses,
+  type BackfillStatus,
+} from '@/lib/api'
 
 interface UseBackfillStatusReturn {
   status: BackfillStatus | null
@@ -14,16 +18,31 @@ interface UseBackfillStatusReturn {
   isPolling: boolean
 }
 
-const POLL_INTERVAL = 3000 // 3 seconds for responsive UI
+interface UseProjectIntegrationStatusesReturn {
+  statuses: BackfillStatus[]
+  isLoading: boolean
+  error: Error | null
+  refresh: () => Promise<void>
+  isPolling: boolean
+}
+
+const POLL_INTERVAL = 3000
+
+function isTerminalStatus(status: BackfillStatus | null) {
+  return status?.status === 'completed' || status?.status === 'failed'
+}
+
+function hasRunningJob(status: BackfillStatus | null) {
+  return status?.status === 'running' || status?.status === 'pending'
+}
 
 export function useBackfillStatus(integrationId: string | null): UseBackfillStatusReturn {
   const [status, setStatus] = useState<BackfillStatus | null>(null)
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<Error | null>(null)
   const [isPolling, setIsPolling] = useState(false)
-  
+
   const intervalRef = useRef<NodeJS.Timeout | null>(null)
-  const hasAutoStartedPolling = useRef(false)
   const supabase = createClient()
 
   const fetchStatus = useCallback(async () => {
@@ -37,7 +56,6 @@ export function useBackfillStatus(integrationId: string | null): UseBackfillStat
       setError(null)
 
       const { data: { session } } = await supabase.auth.getSession()
-      
       if (!session?.access_token) {
         setStatus(null)
         return
@@ -45,23 +63,13 @@ export function useBackfillStatus(integrationId: string | null): UseBackfillStat
 
       const data = await getIntegrationStatus(session.access_token, integrationId)
       setStatus(data)
-
-      // Auto-start polling if status is pending or running (on initial fetch)
-      if (!hasAutoStartedPolling.current && (data.status === 'pending' || data.status === 'running')) {
-        hasAutoStartedPolling.current = true
-        setIsPolling(true)
-      }
-
-      // Auto-stop polling if completed or failed
-      if (data.status === 'completed' || data.status === 'failed') {
-        setIsPolling(false)
-      }
+      setIsPolling(hasRunningJob(data))
     } catch (err) {
       setError(err instanceof Error ? err : new Error('Failed to fetch status'))
     } finally {
       setIsLoading(false)
     }
-  }, [supabase.auth, integrationId])
+  }, [integrationId, supabase.auth])
 
   const startPolling = useCallback(() => {
     setIsPolling(true)
@@ -71,40 +79,34 @@ export function useBackfillStatus(integrationId: string | null): UseBackfillStat
     setIsPolling(false)
   }, [])
 
-  // Handle polling
   useEffect(() => {
-    if (isPolling && integrationId) {
-      // Fetch immediately
-      fetchStatus()
-
-      // Set up interval
-      intervalRef.current = setInterval(fetchStatus, POLL_INTERVAL)
-
-      return () => {
-        if (intervalRef.current) {
-          clearInterval(intervalRef.current)
-          intervalRef.current = null
-        }
-      }
-    }
-  }, [isPolling, fetchStatus, integrationId])
-
-  // Initial fetch
-  useEffect(() => {
-    if (integrationId) {
-      hasAutoStartedPolling.current = false // Reset on integrationId change
-      fetchStatus()
-    }
+    if (!integrationId) return
+    fetchStatus()
   }, [integrationId, fetchStatus])
 
-  // Cleanup on unmount
   useEffect(() => {
+    if (!isPolling || !integrationId) {
+      if (intervalRef.current) {
+        clearInterval(intervalRef.current)
+        intervalRef.current = null
+      }
+      return
+    }
+
+    intervalRef.current = setInterval(fetchStatus, POLL_INTERVAL)
     return () => {
       if (intervalRef.current) {
         clearInterval(intervalRef.current)
+        intervalRef.current = null
       }
     }
-  }, [])
+  }, [fetchStatus, integrationId, isPolling])
+
+  useEffect(() => {
+    if (isTerminalStatus(status)) {
+      setIsPolling(false)
+    }
+  }, [status])
 
   return {
     status,
@@ -113,6 +115,72 @@ export function useBackfillStatus(integrationId: string | null): UseBackfillStat
     refresh: fetchStatus,
     startPolling,
     stopPolling,
+    isPolling,
+  }
+}
+
+export function useProjectIntegrationStatuses(projectId: string | null): UseProjectIntegrationStatusesReturn {
+  const [statuses, setStatuses] = useState<BackfillStatus[]>([])
+  const [isLoading, setIsLoading] = useState(false)
+  const [error, setError] = useState<Error | null>(null)
+  const [isPolling, setIsPolling] = useState(false)
+  const intervalRef = useRef<NodeJS.Timeout | null>(null)
+  const supabase = createClient()
+
+  const fetchStatuses = useCallback(async () => {
+    if (!projectId) {
+      setStatuses([])
+      return
+    }
+
+    try {
+      setIsLoading(true)
+      setError(null)
+
+      const { data: { session } } = await supabase.auth.getSession()
+      if (!session?.access_token) {
+        setStatuses([])
+        return
+      }
+
+      const data = await getProjectIntegrationStatuses(session.access_token, projectId)
+      setStatuses(data)
+      setIsPolling(data.some(hasRunningJob))
+    } catch (err) {
+      setError(err instanceof Error ? err : new Error('Failed to fetch integration statuses'))
+    } finally {
+      setIsLoading(false)
+    }
+  }, [projectId, supabase.auth])
+
+  useEffect(() => {
+    if (!projectId) return
+    fetchStatuses()
+  }, [projectId, fetchStatuses])
+
+  useEffect(() => {
+    if (!isPolling || !projectId) {
+      if (intervalRef.current) {
+        clearInterval(intervalRef.current)
+        intervalRef.current = null
+      }
+      return
+    }
+
+    intervalRef.current = setInterval(fetchStatuses, POLL_INTERVAL)
+    return () => {
+      if (intervalRef.current) {
+        clearInterval(intervalRef.current)
+        intervalRef.current = null
+      }
+    }
+  }, [fetchStatuses, isPolling, projectId])
+
+  return {
+    statuses,
+    isLoading,
+    error,
+    refresh: fetchStatuses,
     isPolling,
   }
 }

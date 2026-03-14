@@ -47,6 +47,7 @@ async function processInvoiceLineItems(invoice, integrationId) {
   const lineItemsData = [];
   let primaryPriceId = null;
   let calculatedMrr = 0;
+  const isCommittedRecurringInvoice = (invoice.total || 0) > 0;
 
   if (!invoice.lines?.data) {
     return { lineItemsData, primaryPriceId, calculatedMrr };
@@ -82,7 +83,12 @@ async function processInvoiceLineItems(invoice, integrationId) {
     }
 
     let lineItemMrr = 0;
-    if (isSubscription && !isProration && price?.recurring) {
+    if (
+      isCommittedRecurringInvoice &&
+      isSubscription &&
+      !isProration &&
+      price?.recurring
+    ) {
       lineItemMrr = calculateMrr(unitAmount, interval, intervalCount, quantity);
       calculatedMrr += lineItemMrr;
 
@@ -110,7 +116,7 @@ async function processInvoiceLineItems(invoice, integrationId) {
   }
 
   // Trial and fully discounted invoices do not represent committed recurring MRR.
-  if ((invoice.total || 0) <= 0) {
+  if (!isCommittedRecurringInvoice) {
     calculatedMrr = 0;
   }
 

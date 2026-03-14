@@ -14,6 +14,7 @@ generator client {
 datasource db {
   provider = "postgresql"
   url      = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
 }
 
 // ============================================================================
@@ -51,7 +52,7 @@ model User {
   currentPeriodEnd     DateTime? // When current billing period ends
 
   createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  updatedAt DateTime @default(now()) @updatedAt
 
   // A user can have multiple projects (different products/businesses)
   projects Project[]
@@ -700,6 +701,13 @@ model SyncJob {
   startedAt DateTime  @default(now())
   endedAt   DateTime?
   error     String? // Error message if failed
+  currentStepKey   String?
+  currentStepLabel String?
+  currentStepOrder Int?
+  totalSteps       Int?
+  lastHeartbeatAt  DateTime?
+  progressJson     Json?
+  resultJson       Json?
 
   // Stats about what was synced
   customersProcessed     Int @default(0)
@@ -709,4 +717,7 @@ model SyncJob {
   integrationId String
 
   createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([integrationId, status, type, startedAt])
 }

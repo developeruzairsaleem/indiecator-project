@@ -95,6 +95,10 @@ export async function getProject(token: string, projectId: string): Promise<Proj
   return fetchAPI<Project>(`/api/projects/${projectId}`, { token })
 }
 
+export async function getProjectIntegrations(token: string, projectId: string): Promise<Integration[]> {
+  return fetchAPI<Integration[]>(`/api/projects/${projectId}/integrations`, { token })
+}
+
 export async function createProject(token: string, data: { name: string }): Promise<Project> {
   return fetchAPI<Project>('/api/projects', {
     method: 'POST',
@@ -130,27 +134,78 @@ export async function getStripeConnectUrl(token: string, projectId: string): Pro
   })
 }
 
+export interface SyncJobStep {
+  key: string
+  label: string
+  order: number
+  unit: string | null
+  status: 'pending' | 'running' | 'completed' | 'failed'
+  count: number
+  startedAt: string | null
+  endedAt: string | null
+  error: string | null
+}
+
+export interface SyncJobSummary {
+  products?: number
+  prices?: number
+  customers?: number
+  subscriptions?: number
+  invoices?: number
+  invoiceMovements?: number
+  churnMovements?: number
+  charges?: number
+  snapshots?: number
+}
+
 export interface BackfillStatus {
   status: 'pending' | 'running' | 'completed' | 'failed'
-  progress?: {
-    step: string
-    current: number
-    total: number
-    percentage: number
+  jobType: 'backfill' | 'restate' | 'daily'
+  currentStep: {
+    key: string
+    label: string
+    order: number
+    count: number
+    unit: string | null
+  } | null
+  steps: SyncJobStep[]
+  summary: SyncJobSummary
+  startedAt: string | null
+  updatedAt: string | null
+  lastHeartbeatAt: string | null
+  lastSyncAt: string | null
+  error?: string | null
+  integration?: {
+    id: string
+    provider: string
+    platformId: string | null
+    isActive: boolean
   }
-  stats?: {
-    products: number
-    prices: number
-    customers: number
-    subscriptions: number
-    invoices: number
-    charges: number
-  }
-  error?: string
+  lastInvoiceCursorAt?: string | null
+  lastChargeCursorAt?: string | null
+  cursorLagHours?: number | null
 }
 
 export async function getIntegrationStatus(token: string, integrationId: string): Promise<BackfillStatus> {
   return fetchAPI<BackfillStatus>(`/api/integrations/${integrationId}/status`, { token })
+}
+
+export async function getProjectIntegrationStatuses(token: string, projectId: string): Promise<BackfillStatus[]> {
+  return fetchAPI<BackfillStatus[]>(`/api/projects/${projectId}/integrations/statuses`, { token })
+}
+
+export async function startIntegrationBackfill(token: string, integrationId: string): Promise<{ message: string; integrationId: string }> {
+  return fetchAPI<{ message: string; integrationId: string }>(`/api/integrations/${integrationId}/backfill`, {
+    method: 'POST',
+    token,
+  })
+}
+
+export async function startIntegrationSync(token: string, integrationId: string): Promise<{ message: string; integrationId: string }> {
+  return fetchAPI<{ message: string; integrationId: string }>(`/api/integrations/${integrationId}/sync`, {
+    method: 'POST',
+    token,
+  })
 }
 
 export async function disconnectIntegration(token: string, integrationId: string): Promise<void> {

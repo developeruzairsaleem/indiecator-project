@@ -28,7 +28,7 @@ export default function SignupPage() {
     setIsLoading(true)
     setError(null)
 
-    const { error } = await supabase.auth.signUp({
+    const { data, error } = await supabase.auth.signUp({
       email,
       password,
       options: {
@@ -42,6 +42,11 @@ export default function SignupPage() {
     if (error) {
       setError(error.message)
       setIsLoading(false)
+      return
+    }
+
+    if (data.session) {
+      router.push('/dashboard')
       return
     }
 

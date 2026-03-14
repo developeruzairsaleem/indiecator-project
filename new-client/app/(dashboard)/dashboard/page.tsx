@@ -218,7 +218,7 @@ export default function DashboardPage() {
           description="Link your Stripe account to start seeing your revenue metrics."
           action={{
             label: 'Connect Stripe',
-            href: `/dashboard/projects/${projects[0]?.id}`,
+            href: `/dashboard/projects/${projects[0]?.id}/integrations/connect`,
           }}
         />
       ) : (

@@ -27,7 +27,7 @@ export default function NewProjectPage() {
 
       <CreateProjectCard
         onSuccess={(projectId) => {
-          router.push(`/dashboard/projects/${projectId}`)
+          router.push(`/dashboard/projects/${projectId}/integrations/connect`)
         }}
       />
     </div>

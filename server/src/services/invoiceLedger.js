@@ -34,6 +34,10 @@ function getInvoiceRecurringLineItems(dbInvoice) {
 }
 
 function getCurrentInvoiceMrr(dbInvoice) {
+  if ((Number(dbInvoice?.total) || 0) <= 0) {
+    return 0;
+  }
+
   const recurringLines = getInvoiceRecurringLineItems(dbInvoice);
   if (recurringLines.length > 0) {
     return recurringLines.reduce(

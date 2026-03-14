@@ -2,17 +2,6 @@
  * Integrations Routes
  *
  * Handles connecting payment providers (Stripe) via OAuth.
- *
- * STRIPE CONNECT FLOW:
- * 1. User clicks "Connect Stripe" -> We generate OAuth URL
- * 2. User authorizes on Stripe -> Stripe redirects back with auth code
- * 3. We exchange code for access token -> Save integration
- * 4. Trigger backfill to sync historical data
- *
- * WEBHOOK SETUP (Manual step required!):
- * After connecting, you need to configure webhooks in your Stripe dashboard
- * to point to your webhook endpoint. For Connect, configure to receive
- * events from connected accounts.
  */
 
 const express = require("express");
@@ -21,14 +10,113 @@ const stripe = require("../lib/stripe");
 const prisma = require("../lib/prisma");
 const backfill = require("../services/backfill");
 const dailySync = require("../services/dailySync");
+const { buildSyncStatusPayload } = require("../services/syncJobState");
 
-/**
- * POST /api/integrations/stripe/connect
- *
- * Generates the OAuth link for the user to connect their Stripe account.
- * Body: { projectId: string }
- */
-router.post("/stripe/connect", async (req, res) => {
+async function resolveSupabaseUserFromToken(token) {
+  const supabaseUrl = process.env.SUPABASE_URL;
+  const supabaseApiKey =
+    process.env.SUPABASE_ANON_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+  if (!supabaseUrl || !supabaseApiKey) {
+    throw new Error(
+      "Supabase auth config missing. Set SUPABASE_URL and SUPABASE_ANON_KEY/SUPABASE_SERVICE_ROLE_KEY."
+    );
+  }
+
+  const response = await fetch(`${supabaseUrl}/auth/v1/user`, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      apikey: supabaseApiKey,
+    },
+  });
+
+  if (!response.ok) {
+    return null;
+  }
+
+  return response.json();
+}
+
+async function authMiddleware(req, res, next) {
+  const token = req.headers.authorization?.replace("Bearer ", "");
+
+  if (!token) {
+    return res.status(401).json({ error: "No token provided" });
+  }
+
+  let supabaseUser = null;
+  try {
+    supabaseUser = await resolveSupabaseUserFromToken(token);
+  } catch (error) {
+    console.error("[Integrations] Failed to validate Supabase token:", error.message);
+    return res.status(500).json({ error: "Auth configuration error" });
+  }
+
+  if (!supabaseUser?.id) {
+    return res.status(401).json({ error: "Invalid token" });
+  }
+
+  const user = await prisma.user.findUnique({
+    where: { supabaseId: supabaseUser.id },
+  });
+
+  if (!user) {
+    return res.status(404).json({ error: "User not found" });
+  }
+
+  req.user = user;
+  next();
+}
+
+async function loadOwnedProject(projectId, userId) {
+  return prisma.project.findFirst({
+    where: { id: projectId, userId },
+    select: { id: true, userId: true, name: true },
+  });
+}
+
+async function loadOwnedIntegration(integrationId, userId) {
+  const integration = await prisma.integration.findUnique({
+    where: { id: integrationId },
+    include: {
+      project: {
+        select: { id: true, userId: true, name: true },
+      },
+    },
+  });
+
+  if (!integration || integration.project.userId !== userId) {
+    return null;
+  }
+
+  return integration;
+}
+
+async function getLatestSyncJob(integrationId) {
+  const activeJob = await prisma.syncJob.findFirst({
+    where: {
+      integrationId,
+      type: { in: ["backfill", "restate", "daily"] },
+      status: "running",
+    },
+    orderBy: { startedAt: "desc" },
+  });
+
+  if (activeJob) {
+    return activeJob;
+  }
+
+  return prisma.syncJob.findFirst({
+    where: {
+      integrationId,
+      type: { in: ["backfill", "restate", "daily"] },
+    },
+    orderBy: { startedAt: "desc" },
+  });
+}
+
+router.post("/stripe/connect", authMiddleware, async (req, res) => {
   const { projectId } = req.body;
 
   if (!projectId) {
@@ -36,22 +124,17 @@ router.post("/stripe/connect", async (req, res) => {
   }
 
   try {
-    // Verify project exists
-    const project = await prisma.project.findUnique({
-      where: { id: projectId },
-    });
+    const project = await loadOwnedProject(projectId, req.user.id);
 
     if (!project) {
       return res.status(404).json({ error: "Project not found" });
     }
 
-    // Use projectId as state (in production, sign/encrypt this!)
     const state = projectId;
-
     const url = stripe.oauth.authorizeUrl({
       response_type: "code",
-      scope: "read_write", // We only need read access for metrics
-      state: state,
+      scope: "read_write",
+      state,
       client_id: process.env.STRIPE_CLIENT_ID,
       redirect_uri: process.env.STRIPE_REDIRECT_URI,
     });
@@ -63,20 +146,14 @@ router.post("/stripe/connect", async (req, res) => {
   }
 });
 
-/**
- * GET /api/integrations/stripe/callback
- *
- * Handles the redirect from Stripe after user authorizes.
- * Creates the integration and triggers backfill.
- */
 router.get("/stripe/callback", async (req, res) => {
   const { code, state, error: stripeError } = req.query;
+  const projectId = String(state || "");
+  const projectRoute = `${process.env.FRONTEND_URL}/dashboard/projects/${projectId}/integrations`;
 
   if (stripeError) {
     console.error("[API] Stripe OAuth error:", stripeError);
-    return res.redirect(
-      `${process.env.FRONTEND_URL}/dashboard?error=${stripeError}`
-    );
+    return res.redirect(`${projectRoute}/connect?error=${stripeError}`);
   }
 
   if (!code || !state) {
@@ -85,10 +162,7 @@ router.get("/stripe/callback", async (req, res) => {
     );
   }
 
-  const projectId = state;
-
   try {
-    // 1. Exchange code for access token
     const response = await stripe.oauth.token({
       grant_type: "authorization_code",
       code,
@@ -96,7 +170,6 @@ router.get("/stripe/callback", async (req, res) => {
 
     const { stripe_user_id, access_token, refresh_token } = response;
 
-    // 2. Check if this Stripe account is already connected to this project
     const existingIntegration = await prisma.integration.findFirst({
       where: {
         platformId: stripe_user_id,
@@ -105,32 +178,29 @@ router.get("/stripe/callback", async (req, res) => {
     });
 
     if (existingIntegration) {
-      // Update existing integration
       await prisma.integration.update({
         where: { id: existingIntegration.id },
         data: {
           accessToken: access_token,
           refreshToken: refresh_token,
           isActive: true,
+          lastSyncStatus: "pending",
         },
       });
 
       console.log(
         `[API] Updated existing integration for Stripe account ${stripe_user_id}`
       );
-      return res.redirect(
-        `${process.env.FRONTEND_URL}/dashboard?success=reconnected`
-      );
+      return res.redirect(`${projectRoute}?success=reconnected`);
     }
 
-    // 3. Create new Integration
     const integration = await prisma.integration.create({
       data: {
         provider: "stripe",
         platformId: stripe_user_id,
-        accessToken: access_token, // ENCRYPT IN PRODUCTION!
+        accessToken: access_token,
         refreshToken: refresh_token,
-        projectId: projectId,
+        projectId,
         isActive: true,
         lastSyncStatus: "pending",
       },
@@ -140,32 +210,28 @@ router.get("/stripe/callback", async (req, res) => {
       `[API] Created integration ${integration.id} for project ${projectId}`
     );
 
-    // 4. Trigger Backfill (async - don't wait)
     backfill.startBackfill(integration.id).catch((err) => {
       console.error("[API] Backfill trigger failed:", err);
     });
 
-    // Redirect to frontend success page
-    res.redirect(
-      `${process.env.FRONTEND_URL}/dashboard?success=true&integration=${integration.id}`
+    return res.redirect(
+      `${process.env.FRONTEND_URL}/dashboard/projects/${projectId}/integrations/${integration.id}?success=connected`
     );
   } catch (err) {
     console.error("[API] Error in Stripe callback:", err);
-    res.redirect(
-      `${process.env.FRONTEND_URL}/dashboard?error=connection_failed`
-    );
+    return res.redirect(`${projectRoute}/connect?error=connection_failed`);
   }
 });
 
-/**
- * GET /api/integrations/:projectId
- *
- * List all integrations for a project
- */
-router.get("/:projectId", async (req, res) => {
+router.get("/:projectId", authMiddleware, async (req, res) => {
   const { projectId } = req.params;
 
   try {
+    const project = await loadOwnedProject(projectId, req.user.id);
+    if (!project) {
+      return res.status(404).json({ error: "Project not found" });
+    }
+
     const integrations = await prisma.integration.findMany({
       where: { projectId },
       select: {
@@ -187,20 +253,11 @@ router.get("/:projectId", async (req, res) => {
   }
 });
 
-/**
- * POST /api/integrations/:integrationId/sync
- *
- * Manually trigger a sync for an integration
- * Useful for refreshing data or after webhook issues
- */
-router.post("/:integrationId/sync", async (req, res) => {
+router.post("/:integrationId/sync", authMiddleware, async (req, res) => {
   const { integrationId } = req.params;
 
   try {
-    // Verify integration exists
-    const integration = await prisma.integration.findUnique({
-      where: { id: integrationId },
-    });
+    const integration = await loadOwnedIntegration(integrationId, req.user.id);
 
     if (!integration) {
       return res.status(404).json({ error: "Integration not found" });
@@ -210,57 +267,47 @@ router.post("/:integrationId/sync", async (req, res) => {
       return res.status(400).json({ error: "Integration is not active" });
     }
 
-    // Trigger sync (async)
     dailySync.syncSingleIntegration(integrationId).catch((err) => {
       console.error("[API] Manual sync failed:", err);
     });
 
-    res.json({ message: "Sync started", integrationId });
+    res.status(202).json({ message: "Sync started", integrationId });
   } catch (error) {
     console.error("[API] Error triggering sync:", error);
     res.status(500).json({ error: "Failed to trigger sync" });
   }
 });
 
-/**
- * POST /api/integrations/:integrationId/backfill
- *
- * Trigger a full backfill (re-sync all historical data)
- * Use sparingly - this is expensive
- */
-router.post("/:integrationId/backfill", async (req, res) => {
+router.post("/:integrationId/backfill", authMiddleware, async (req, res) => {
   const { integrationId } = req.params;
 
   try {
-    const integration = await prisma.integration.findUnique({
-      where: { id: integrationId },
-    });
+    const integration = await loadOwnedIntegration(integrationId, req.user.id);
 
     if (!integration) {
       return res.status(404).json({ error: "Integration not found" });
     }
 
-    // Trigger backfill (async)
     backfill.startBackfill(integrationId).catch((err) => {
       console.error("[API] Backfill failed:", err);
     });
 
-    res.json({ message: "Backfill started", integrationId });
+    res.status(202).json({ message: "Backfill started", integrationId });
   } catch (error) {
     console.error("[API] Error triggering backfill:", error);
     res.status(500).json({ error: "Failed to trigger backfill" });
   }
 });
 
-/**
- * DELETE /api/integrations/:integrationId
- *
- * Disconnect an integration (soft delete - marks as inactive)
- */
-router.delete("/:integrationId", async (req, res) => {
+router.delete("/:integrationId", authMiddleware, async (req, res) => {
   const { integrationId } = req.params;
 
   try {
+    const integration = await loadOwnedIntegration(integrationId, req.user.id);
+    if (!integration) {
+      return res.status(404).json({ error: "Integration not found" });
+    }
+
     await prisma.integration.update({
       where: { id: integrationId },
       data: { isActive: false },
@@ -273,63 +320,18 @@ router.delete("/:integrationId", async (req, res) => {
   }
 });
 
-/**
- * GET /api/integrations/:integrationId/status
- *
- * Get sync status and stats for an integration
- * Returns format expected by frontend BackfillStatus interface
- */
-router.get("/:integrationId/status", async (req, res) => {
+router.get("/:integrationId/status", authMiddleware, async (req, res) => {
   const { integrationId } = req.params;
 
   try {
-    const integration = await prisma.integration.findUnique({
-      where: { id: integrationId },
-      select: {
-        id: true,
-        provider: true,
-        isActive: true,
-        lastSyncAt: true,
-        lastSyncStatus: true,
-      },
-    });
+    const integration = await loadOwnedIntegration(integrationId, req.user.id);
 
     if (!integration) {
       return res.status(404).json({ error: "Integration not found" });
     }
 
-    // Check for active backfill jobs (running status)
-    const activeJob = await prisma.syncJob.findFirst({
-      where: {
-        integrationId,
-        type: "backfill",
-        status: "running",
-      },
-      orderBy: { startedAt: "desc" },
-    });
-
-    // Get most recent completed/failed job for error info
-    const lastJob = await prisma.syncJob.findFirst({
-      where: { integrationId },
-      orderBy: { startedAt: "desc" },
-    });
-
-    // Get data counts for stats and progress estimation
-    const [
-      productCount,
-      priceCount,
-      customerCount,
-      subscriptionCount,
-      invoiceCount,
-      chargeCount,
-      syncCursor,
-    ] = await Promise.all([
-      prisma.product.count({ where: { integrationId } }),
-      prisma.price.count({ where: { integrationId } }),
-      prisma.customer.count({ where: { integrationId } }),
-      prisma.subscription.count({ where: { integrationId } }),
-      prisma.invoice.count({ where: { integrationId } }),
-      prisma.charge.count({ where: { integrationId } }),
+    const [syncJob, syncCursor] = await Promise.all([
+      getLatestSyncJob(integrationId),
       prisma.syncCursor.findUnique({
         where: { integrationId },
         select: {
@@ -340,76 +342,13 @@ router.get("/:integrationId/status", async (req, res) => {
       }),
     ]);
 
-    // Map lastSyncStatus to frontend expected status
-    // Backend uses: "pending", "in_progress", "success", "failed"
-    // Frontend expects: "pending", "running", "completed", "failed"
-    let status = "pending";
-    if (activeJob) {
-      status = "running";
-    } else if (integration.lastSyncStatus === "success") {
-      status = "completed";
-    } else if (integration.lastSyncStatus === "failed") {
-      status = "failed";
-    } else if (integration.lastSyncStatus === "in_progress") {
-      status = "running";
-    } else if (integration.lastSyncStatus === "pending") {
-      status = "pending";
-    }
-
-    // Build progress info when running
-    let progress = undefined;
-    if (status === "running") {
-      // Estimate progress based on what data has been synced
-      // Backfill steps: products, prices, customers, subscriptions, invoices, movements, churn, charges
-      const totalSteps = 8;
-      let currentStep = 0;
-      let stepName = "Starting...";
-
-      if (productCount > 0) {
-        currentStep = 1;
-        stepName = "Syncing prices...";
-      }
-      if (priceCount > 0) {
-        currentStep = 2;
-        stepName = "Syncing customers...";
-      }
-      if (customerCount > 0) {
-        currentStep = 3;
-        stepName = "Syncing subscriptions...";
-      }
-      if (subscriptionCount > 0) {
-        currentStep = 4;
-        stepName = "Syncing invoices...";
-      }
-      if (invoiceCount > 0) {
-        currentStep = 5;
-        stepName = "Creating MRR movements...";
-      }
-      // Steps 6-7 (movements, churn) don't have direct counts easily available
-      if (chargeCount > 0) {
-        currentStep = 7;
-        stepName = "Calculating snapshots...";
-      }
-
-      progress = {
-        step: stepName,
-        current: currentStep,
-        total: totalSteps,
-        percentage: Math.round((currentStep / totalSteps) * 100),
-      };
-    }
-
-    // Build response matching BackfillStatus interface
     const response = {
-      status,
-      progress,
-      stats: {
-        products: productCount,
-        prices: priceCount,
-        customers: customerCount,
-        subscriptions: subscriptionCount,
-        invoices: invoiceCount,
-        charges: chargeCount,
+      ...buildSyncStatusPayload(integration, syncJob),
+      integration: {
+        id: integration.id,
+        provider: integration.provider,
+        platformId: integration.platformId,
+        isActive: integration.isActive,
       },
       lastInvoiceCursorAt: syncCursor?.lastInvoiceCreatedAt || null,
       lastChargeCursorAt: syncCursor?.lastChargeCreatedAt || null,
@@ -423,11 +362,6 @@ router.get("/:integrationId/status", async (req, res) => {
             )
           : null,
     };
-
-    // Add error if failed
-    if (status === "failed" && lastJob?.error) {
-      response.error = lastJob.error;
-    }
 
     res.json(response);
   } catch (error) {

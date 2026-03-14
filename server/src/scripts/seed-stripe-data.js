@@ -13,15 +13,19 @@
  * auto-delete after 30 days. So we create real Stripe objects for going-forward
  * webhooks, and seed the DB directly for historical dashboard data.
  *
- * AFTER RUNNING:
- * - Dashboard shows 12 months of realistic metrics immediately
- * - Running backfill from UI later is safe (idempotent, won't corrupt data)
+ * IMPORTANT:
+ * - Stripe history is immutable. A reused test account will keep old
+ *   subscriptions/invoices in Dashboard analytics even after cleanup.
+ * - This script now refuses to seed a Stripe account that already has
+ *   subscription history unless you pass --allow-dirty.
+ * - Use a brand-new Stripe test account if you want deterministic reruns.
  *
- * Usage: cd server && node src/scripts/seed-stripe-data.js
+ * Usage:
+ *   cd server && node src/scripts/seed-stripe-data.js
+ *   cd server && node src/scripts/seed-stripe-data.js --allow-dirty
  */
 
 require('dotenv').config();
-const Stripe = require('stripe');
 const prisma = require('../lib/prisma');
 const {
   calculateMrr,
@@ -31,12 +35,39 @@ const {
 } = require('../services/backfill');
 const { createMrrMovement } = require('../services/mrrMovement');
 const { recalculateHistory } = require('../services/metrics');
+const {
+  assertFreshStripeSandbox,
+  buildSeedMetadata,
+  createSeedStripeClient,
+  formatStripeSandboxSummary,
+  inspectStripeSandbox,
+  resetStripeSandbox,
+} = require('./lib/stripe-sandbox');
 
-// ─── CONFIG ────────────────────────────────────────────────────────────────────
-const ACCESS_TOKEN =
-  'sk_test_REDACTED';
+const args = new Set(process.argv.slice(2));
+const ALLOW_DIRTY_ACCOUNT = args.has('--allow-dirty');
+const SKIP_STRIPE_RESET = args.has('--skip-stripe-reset');
+const SEED_RUN_ID =
+  process.env.SEED_RUN_ID ||
+  `indiecator_seed_${new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14)}`;
 
-const stripe = new Stripe(ACCESS_TOKEN, { apiVersion: '2023-10-16' });
+const stripe = createSeedStripeClient();
+
+if (args.has('--help')) {
+  console.log(
+    [
+      'Usage:',
+      '  node src/scripts/seed-stripe-data.js',
+      '  node src/scripts/seed-stripe-data.js --allow-dirty',
+      '  node src/scripts/seed-stripe-data.js --skip-stripe-reset',
+      '',
+      'Flags:',
+      '  --allow-dirty       Seed even when Stripe already has immutable history',
+      '  --skip-stripe-reset Skip the mutable-object reset step',
+    ].join('\n')
+  );
+  process.exit(0);
+}
 
 // ─── HELPERS ───────────────────────────────────────────────────────────────────
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -220,52 +251,35 @@ async function main() {
   console.log('\n══════════════════════════════════════════════════');
   console.log('  STRIPE + DB SEED (Hybrid Option B)');
   console.log('══════════════════════════════════════════════════\n');
+  log('SEED', `Run ID: ${SEED_RUN_ID}`);
 
   // ════════════════════════════════════════════════════════════════════════════
-  // PHASE 1: CLEAN STRIPE
+  // PHASE 1: PREFLIGHT + CLEAN MUTABLE STRIPE OBJECTS
   // ════════════════════════════════════════════════════════════════════════════
-  log('CLEAN', 'Deleting all test clocks...');
-  let hasMore = true;
-  while (hasMore) {
-    const page = await stripe.testHelpers.testClocks.list({ limit: 100 });
-    if (page.data.length === 0) break;
-    for (const clock of page.data) {
-      try {
-        await stripe.testHelpers.testClocks.del(clock.id);
-      } catch (e) {
-        log('CLEAN', `  Could not delete clock ${clock.id}: ${e.message}`);
-      }
-    }
-    hasMore = page.has_more;
+  const preflightSummary = await inspectStripeSandbox(stripe);
+  log('PREFLIGHT', formatStripeSandboxSummary(preflightSummary));
+
+  if (!ALLOW_DIRTY_ACCOUNT) {
+    assertFreshStripeSandbox(preflightSummary, { allowDirtyHint: true });
+  } else if (preflightSummary.totalSubscriptions > 0) {
+    log(
+      'WARN',
+      'Proceeding in dirty-account mode. Stripe Dashboard history will remain contaminated by prior runs.'
+    );
   }
 
-  log('CLEAN', 'Deleting all customers...');
-  let deletedCust = 0;
-  hasMore = true;
-  while (hasMore) {
-    const page = await stripe.customers.list({ limit: 100 });
-    if (page.data.length === 0) break;
-    for (const c of page.data) {
-      await stripe.customers.del(c.id);
-      deletedCust++;
-    }
-    hasMore = page.has_more;
-  }
-  log('CLEAN', `  Deleted ${deletedCust} customers`);
+  if (SKIP_STRIPE_RESET) {
+    log('CLEAN', 'Skipping mutable Stripe reset (--skip-stripe-reset)');
+  } else {
+    const resetResult = await resetStripeSandbox(stripe, { logger: console });
+    log('CLEAN', `Post-reset: ${formatStripeSandboxSummary(resetResult.postSummary)}`);
 
-  log('CLEAN', 'Archiving all products...');
-  let archivedProd = 0;
-  hasMore = true;
-  while (hasMore) {
-    const page = await stripe.products.list({ limit: 100, active: true });
-    if (page.data.length === 0) break;
-    for (const p of page.data) {
-      await stripe.products.update(p.id, { active: false });
-      archivedProd++;
+    if (resetResult.postSummary.activeSubscriptionCount > 0) {
+      throw new Error(
+        `Stripe reset left ${resetResult.postSummary.activeSubscriptionCount} active subscriptions behind. Aborting seed.`
+      );
     }
-    hasMore = page.has_more;
   }
-  log('CLEAN', `  Archived ${archivedProd} products`);
 
   // ════════════════════════════════════════════════════════════════════════════
   // PHASE 2: CREATE PRODUCTS + PRICES IN STRIPE (monthly + annual)
@@ -275,6 +289,10 @@ async function main() {
     const product = await stripe.products.create({
       name: TIER_NAMES[t],
       description: `${TIER_NAMES[t]} plan for SaaS businesses`,
+      metadata: buildSeedMetadata(SEED_RUN_ID, {
+        indiecator_seed_entity: 'product',
+        indiecator_seed_tier: TIER_NAMES[t],
+      }),
     });
 
     const monthlyPrice = await stripe.prices.create({
@@ -283,6 +301,11 @@ async function main() {
       currency: 'usd',
       recurring: { interval: 'month' },
       nickname: `${TIER_NAMES[t]} Monthly`,
+      metadata: buildSeedMetadata(SEED_RUN_ID, {
+        indiecator_seed_entity: 'price',
+        indiecator_seed_interval: 'month',
+        indiecator_seed_tier: TIER_NAMES[t],
+      }),
     });
 
     const annualPrice = await stripe.prices.create({
@@ -291,6 +314,11 @@ async function main() {
       currency: 'usd',
       recurring: { interval: 'year' },
       nickname: `${TIER_NAMES[t]} Annual`,
+      metadata: buildSeedMetadata(SEED_RUN_ID, {
+        indiecator_seed_entity: 'price',
+        indiecator_seed_interval: 'year',
+        indiecator_seed_tier: TIER_NAMES[t],
+      }),
     });
 
     stripeProducts[t] = product;
@@ -324,12 +352,22 @@ async function main() {
         email: info.email,
         payment_method: pm.id,
         invoice_settings: { default_payment_method: pm.id },
+        metadata: buildSeedMetadata(SEED_RUN_ID, {
+          indiecator_seed_entity: 'customer',
+          indiecator_seed_customer_name: info.name,
+        }),
       });
 
       const priceObj = interval === 'year' ? stripeAnnualPrices[tierIdx] : stripePrices[tierIdx];
       const sub = await stripe.subscriptions.create({
         customer: customer.id,
         items: [{ price: priceObj.id }],
+        metadata: buildSeedMetadata(SEED_RUN_ID, {
+          indiecator_seed_entity: 'subscription',
+          indiecator_seed_interval: interval,
+          indiecator_seed_tier: TIER_NAMES[tierIdx],
+          indiecator_seed_start_month: String(month),
+        }),
       });
 
       const custIdx = allCustomers.length;
@@ -432,6 +470,13 @@ async function main() {
       const sub = await stripe.subscriptions.create({
         customer: cust.stripeCustomerId,
         items: [{ price: priceObj.id }],
+        metadata: buildSeedMetadata(SEED_RUN_ID, {
+          indiecator_seed_entity: 'subscription',
+          indiecator_seed_interval: reactivateInterval,
+          indiecator_seed_tier: TIER_NAMES[reactiveTier],
+          indiecator_seed_start_month: String(month),
+          indiecator_seed_reactivation: 'true',
+        }),
       });
 
       const newSubIdx = cust.subs.length;
@@ -964,6 +1009,9 @@ async function main() {
 
 main().catch(async (err) => {
   console.error('\n[FATAL]', err);
+  if (err?.code === 'DIRTY_STRIPE_SANDBOX') {
+    console.error('No Stripe writes were attempted.');
+  }
   await prisma.$disconnect();
   process.exit(1);
 });

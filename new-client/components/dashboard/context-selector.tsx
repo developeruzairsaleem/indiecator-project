@@ -210,8 +210,19 @@ export function ContextSelector({ className }: ContextSelectorProps) {
               )}
             </div>
 
-            {/* Create Project */}
             <div className="p-2 border-t border-border">
+              {selectedProjectId && (
+                <button
+                  onClick={() => {
+                    router.push(`/dashboard/projects/${selectedProjectId}/integrations`)
+                    setIsOpen(false)
+                  }}
+                  className="mb-1 w-full flex items-center gap-3 px-3 py-2.5 text-sm rounded-lg hover:bg-muted transition-colors"
+                >
+                  <Plug className="h-4 w-4" />
+                  <span className="font-medium">Manage Integrations</span>
+                </button>
+              )}
               <button
                 onClick={() => {
                   router.push('/dashboard/projects/new')

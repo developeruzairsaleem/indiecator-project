@@ -8,6 +8,7 @@
 const express = require('express');
 const router = express.Router();
 const prisma = require('../lib/prisma');
+const { buildSyncStatusPayload } = require('../services/syncJobState');
 
 /**
  * Middleware to verify auth and get user
@@ -69,6 +70,20 @@ async function authMiddleware(req, res, next) {
   next();
 }
 
+async function loadOwnedProject(projectId, userId) {
+  return prisma.project.findFirst({
+    where: {
+      id: projectId,
+      userId,
+    },
+    select: {
+      id: true,
+      name: true,
+      userId: true,
+    },
+  });
+}
+
 /**
  * GET /api/projects
  * 
@@ -98,6 +113,99 @@ router.get('/', authMiddleware, async (req, res) => {
   } catch (error) {
     console.error('[Projects] Get all error:', error);
     res.status(500).json({ error: 'Failed to get projects' });
+  }
+});
+
+router.get('/:id/integrations', authMiddleware, async (req, res) => {
+  try {
+    const project = await loadOwnedProject(req.params.id, req.user.id);
+    if (!project) {
+      return res.status(404).json({ error: 'Project not found' });
+    }
+
+    const integrations = await prisma.integration.findMany({
+      where: { projectId: project.id },
+      select: {
+        id: true,
+        provider: true,
+        platformId: true,
+        isActive: true,
+        lastSyncAt: true,
+        lastSyncStatus: true,
+        createdAt: true,
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    res.json(integrations);
+  } catch (error) {
+    console.error('[Projects] Get integrations error:', error);
+    res.status(500).json({ error: 'Failed to get project integrations' });
+  }
+});
+
+router.get('/:id/integrations/statuses', authMiddleware, async (req, res) => {
+  try {
+    const project = await loadOwnedProject(req.params.id, req.user.id);
+    if (!project) {
+      return res.status(404).json({ error: 'Project not found' });
+    }
+
+    const integrations = await prisma.integration.findMany({
+      where: { projectId: project.id },
+      select: {
+        id: true,
+        provider: true,
+        platformId: true,
+        isActive: true,
+        lastSyncAt: true,
+        lastSyncStatus: true,
+        createdAt: true,
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    const integrationIds = integrations.map((integration) => integration.id);
+    const syncJobs = integrationIds.length
+      ? await prisma.syncJob.findMany({
+          where: {
+            integrationId: { in: integrationIds },
+            type: { in: ['backfill', 'restate', 'daily'] },
+          },
+          orderBy: [{ integrationId: 'asc' }, { startedAt: 'desc' }],
+        })
+      : [];
+
+    const latestJobByIntegration = new Map();
+    for (const job of syncJobs) {
+      if (!latestJobByIntegration.has(job.integrationId)) {
+        latestJobByIntegration.set(job.integrationId, job);
+      } else {
+        const existing = latestJobByIntegration.get(job.integrationId);
+        if (existing.status !== 'running' && job.status === 'running') {
+          latestJobByIntegration.set(job.integrationId, job);
+        }
+      }
+    }
+
+    const statuses = integrations.map((integration) => ({
+      integration: {
+        id: integration.id,
+        provider: integration.provider,
+        platformId: integration.platformId,
+        isActive: integration.isActive,
+        createdAt: integration.createdAt,
+      },
+      ...buildSyncStatusPayload(
+        integration,
+        latestJobByIntegration.get(integration.id) || null
+      ),
+    }));
+
+    res.json(statuses);
+  } catch (error) {
+    console.error('[Projects] Get integration statuses error:', error);
+    res.status(500).json({ error: 'Failed to get project integration statuses' });
   }
 });
 
