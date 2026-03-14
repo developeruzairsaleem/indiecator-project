@@ -6,7 +6,7 @@ import { createCheckoutSession, createBillingPortalSession } from '@/lib/api'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
-import { Separator } from '@/components/ui/separator'
+import { formatUtcDate } from '@/lib/date-format'
 import { 
   Loader2, 
   CreditCard, 
@@ -17,7 +17,7 @@ import {
 } from 'lucide-react'
 
 export default function BillingPage() {
-  const { user, isLoading, trialDaysRemaining, isSubscriptionActive } = useUser()
+  const { user, isLoading, trialDaysRemaining } = useUser()
   const [billingPeriod, setBillingPeriod] = useState<'monthly' | 'yearly'>('monthly')
   const [isCheckoutLoading, setIsCheckoutLoading] = useState(false)
   const [isPortalLoading, setIsPortalLoading] = useState(false)
@@ -127,7 +127,7 @@ export default function BillingPage() {
                 </p>
               </div>
               <p className="font-mono font-bold">
-                {new Date(user.currentPeriodEnd).toLocaleDateString('en-US', {
+                {formatUtcDate(user.currentPeriodEnd, {
                   month: 'long',
                   day: 'numeric',
                   year: 'numeric',

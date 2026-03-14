@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import { useProject } from '@/lib/hooks/use-projects'
 import { deleteProject } from '@/lib/api'
 import { createClient } from '@/lib/supabase/client'
+import { formatUtcDate } from '@/lib/date-format'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -13,7 +14,7 @@ import { Loader2, Trash2, AlertCircle } from 'lucide-react'
 export default function ProjectSettingsPage({ params }: { params: Promise<{ projectId: string }> }) {
   const { projectId } = use(params)
   const router = useRouter()
-  const { project, isLoading: projectLoading, refresh } = useProject(projectId)
+  const { project, isLoading: projectLoading } = useProject(projectId)
   const [isDeleting, setIsDeleting] = useState(false)
   const [deleteConfirm, setDeleteConfirm] = useState('')
   const supabase = createClient()
@@ -78,7 +79,14 @@ export default function ProjectSettingsPage({ params }: { params: Promise<{ proj
         
         <div className="space-y-2">
           <Label>Created</Label>
-          <Input value={new Date(project.createdAt).toLocaleDateString()} disabled />
+          <Input
+            value={formatUtcDate(project.createdAt, {
+              month: 'short',
+              day: 'numeric',
+              year: 'numeric',
+            })}
+            disabled
+          />
         </div>
       </div>
 

@@ -3,6 +3,7 @@
 import { useMemo } from 'react'
 import { cn } from '@/lib/utils'
 import type { DailySnapshot } from '@/lib/api'
+import { formatUtcDate, formatUtcMonth } from '@/lib/date-format'
 
 interface MrrBreakdownTableProps {
   data: DailySnapshot[]
@@ -31,8 +32,7 @@ function formatCurrency(amount: number): string {
 }
 
 function formatMonth(dateStr: string): string {
-  const date = new Date(dateStr)
-  return date.toLocaleDateString('en-US', { month: 'short', year: '2-digit' }).toUpperCase()
+  return formatUtcMonth(dateStr)
 }
 
 interface MonthlyData {
@@ -235,9 +235,9 @@ export function DailyBreakdownTable({ data, limit = 10, className }: DailyBreakd
               return (
                 <tr key={day.date} className="hover:bg-muted/30">
                   <td className="px-4 py-3 text-sm font-mono">
-                    {new Date(day.date).toLocaleDateString('en-US', { 
-                      month: 'short', 
-                      day: 'numeric' 
+                    {formatUtcDate(day.date, {
+                      month: 'short',
+                      day: 'numeric',
                     })}
                   </td>
                   <td className="px-4 py-3 text-sm font-mono text-right">
