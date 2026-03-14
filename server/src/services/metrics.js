@@ -80,7 +80,7 @@ function getUtcEndOfDay(date) {
 }
 
 async function resolveHistoryStartDate(integrationId, options = {}) {
-  const { startDate = null, daysBack = null, fullHistory = false } = options;
+  const { startDate = null, daysBack = null } = options;
 
   if (startDate) {
     return getUtcStartOfDay(startDate);
@@ -90,35 +90,53 @@ async function resolveHistoryStartDate(integrationId, options = {}) {
     return getUtcStartOfDay(subDays(new Date(), daysBack));
   }
 
-  if (!fullHistory) {
-    // Backwards-compatible fallback if explicitly requested without full-history.
-    return getUtcStartOfDay(subDays(new Date(), 365));
-  }
-
-  const [movement, invoice, charge] = await Promise.all([
-    prisma.mrrMovement.findFirst({
+  const [movement, invoice, charge, statusHistory, subscription] = await Promise.all([
+    prisma.mrrMovement.aggregate({
       where: { integrationId },
-      orderBy: { date: "asc" },
-      select: { date: true },
+      _min: { date: true },
     }),
-    prisma.invoice.findFirst({
+    prisma.invoice.aggregate({
       where: { integrationId },
-      orderBy: [{ platformCreatedAt: "asc" }, { invoiceDate: "asc" }],
-      select: { platformCreatedAt: true, invoiceDate: true, createdAt: true },
+      _min: {
+        periodStart: true,
+        paidAt: true,
+        platformCreatedAt: true,
+        invoiceDate: true,
+        createdAt: true,
+      },
     }),
-    prisma.charge.findFirst({
+    prisma.charge.aggregate({
       where: { integrationId },
-      orderBy: { chargeDate: "asc" },
-      select: { chargeDate: true },
+      _min: { chargeDate: true },
+    }),
+    prisma.subscriptionStatusHistory.aggregate({
+      where: { integrationId },
+      _min: { effectiveAt: true },
+    }),
+    prisma.subscription.aggregate({
+      where: { integrationId },
+      _min: {
+        trialStart: true,
+        startedAt: true,
+        currentPeriodStart: true,
+        createdAt: true,
+      },
     }),
   ]);
 
   const candidates = [
-    movement?.date || null,
-    invoice?.platformCreatedAt || null,
-    invoice?.invoiceDate || null,
-    invoice?.createdAt || null,
-    charge?.chargeDate || null,
+    movement?._min?.date || null,
+    invoice?._min?.periodStart || null,
+    invoice?._min?.paidAt || null,
+    invoice?._min?.platformCreatedAt || null,
+    invoice?._min?.invoiceDate || null,
+    invoice?._min?.createdAt || null,
+    charge?._min?.chargeDate || null,
+    statusHistory?._min?.effectiveAt || null,
+    subscription?._min?.trialStart || null,
+    subscription?._min?.startedAt || null,
+    subscription?._min?.currentPeriodStart || null,
+    subscription?._min?.createdAt || null,
   ].filter(Boolean);
 
   if (candidates.length === 0) {
@@ -145,12 +163,8 @@ async function resolveHistoryStartDate(integrationId, options = {}) {
 async function recalculateHistory(integrationId, options = {}) {
   const normalizedOptions =
     typeof options === "number"
-      ? { daysBack: options, fullHistory: false }
+      ? { daysBack: options }
       : {
-          fullHistory:
-            options.fullHistory !== undefined
-              ? options.fullHistory
-              : !options.startDate && options.daysBack === undefined,
           ...options,
         };
   const onProgress =

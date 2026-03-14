@@ -961,7 +961,7 @@ async function main() {
   // PHASE 14: CALCULATE DAILY SNAPSHOTS
   // ════════════════════════════════════════════════════════════════════════════
   log('SNAPSHOTS', 'Calculating daily snapshots (this takes a minute)...');
-  await recalculateHistory(integrationId, 400);
+  await recalculateHistory(integrationId, { fullHistory: true });
   log('SNAPSHOTS', '  Done');
 
   // ════════════════════════════════════════════════════════════════════════════
