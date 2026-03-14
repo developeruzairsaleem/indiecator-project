@@ -31,26 +31,56 @@ const { getLtvAnalytics } = require("../services/ltvAnalytics");
 
 /** Parse period string to number of days */
 function parsePeriodDays(period) {
-  return period === '7d' ? 7 : period === '90d' ? 90 : period === '1y' ? 365 : period === 'all' ? 3650 : 30;
+  return period === '7d' ? 7 : period === '90d' ? 90 : period === '1y' ? 365 : 30;
+}
+
+async function getEarliestSnapshotDate(integrationIds = null) {
+  const where = Array.isArray(integrationIds)
+    ? integrationIds.length > 0
+      ? { integrationId: { in: integrationIds } }
+      : { integrationId: { in: [] } }
+    : {};
+
+  const result = await prisma.dailySnapshot.aggregate({
+    where,
+    _min: { date: true },
+  });
+
+  return result?._min?.date || null;
 }
 
 /** Get UTC start/end date range from a period string */
-function getDateRange(period) {
-  const days = parsePeriodDays(period);
+async function getDateRange(period, integrationIds = null) {
   const end = new Date();
   end.setUTCHours(23, 59, 59, 999);
+
+  if (period === 'all') {
+    const earliestSnapshotDate = await getEarliestSnapshotDate(integrationIds);
+    const start = earliestSnapshotDate ? new Date(earliestSnapshotDate) : new Date(end);
+    start.setUTCHours(0, 0, 0, 0);
+    return { start, end };
+  }
+
+  const days = parsePeriodDays(period);
   const start = subDays(end, days);
   start.setUTCHours(0, 0, 0, 0);
   return { start, end };
 }
 
 /** Previous period range with same day-span as current period */
-function getPreviousDateRange(period) {
-  const days = parsePeriodDays(period);
-  const { start: currentStart } = getDateRange(period);
+async function getPreviousDateRange(period, integrationIds = null) {
+  const { start: currentStart, end: currentEnd } = await getDateRange(
+    period,
+    integrationIds
+  );
+  const spanDays =
+    Math.max(
+      1,
+      Math.floor((currentEnd.getTime() - currentStart.getTime()) / 86400000) + 1
+    );
   const end = new Date(currentStart.getTime() - 1);
   end.setUTCHours(23, 59, 59, 999);
-  const start = subDays(end, days);
+  const start = subDays(end, spanDays - 1);
   start.setUTCHours(0, 0, 0, 0);
   return { start, end };
 }
@@ -389,12 +419,13 @@ async function authMiddleware(req, res, next) {
 router.get("/portfolio", authMiddleware, async (req, res) => {
   try {
     const { period = '30d' } = req.query;
-    const { start, end } = getDateRange(period);
     const integrationIds = await getUserIntegrationIds(req.user.id);
 
     if (integrationIds.length === 0) {
       return res.json(emptyMetricsResponse());
     }
+
+    const { start, end } = await getDateRange(period, integrationIds);
 
     // Get latest snapshots for summary (one per integration)
     const latestSnapshots = await prisma.dailySnapshot.findMany({
@@ -457,8 +488,8 @@ router.get("/portfolio/arpu", authMiddleware, async (req, res) => {
       return res.json(emptyArpuResponse());
     }
 
-    const { start, end } = getDateRange(period);
-    const previous = getPreviousDateRange(period);
+    const { start, end } = await getDateRange(period, integrationIds);
+    const previous = await getPreviousDateRange(period, integrationIds);
 
     const [currentData, previousData] = await Promise.all([
       getArpuAnalytics({ integrationIds, start, end }, prisma),
@@ -487,7 +518,7 @@ router.get("/portfolio/ltv", authMiddleware, async (req, res) => {
   try {
     const { period = "30d", bucket = "month", page = "1", limit = "20" } = req.query;
     const integrationIds = await getUserIntegrationIds(req.user.id);
-    const { start, end } = getDateRange(period);
+    const { start, end } = await getDateRange(period, integrationIds);
 
     const result = await getLtvAnalytics(
       {
@@ -720,8 +751,8 @@ router.get("/project/:projectId/arpu", authMiddleware, async (req, res) => {
       return res.json(emptyArpuResponse());
     }
 
-    const { start, end } = getDateRange(period);
-    const previous = getPreviousDateRange(period);
+    const { start, end } = await getDateRange(period, integrationIds);
+    const previous = await getPreviousDateRange(period, integrationIds);
 
     const [currentData, previousData] = await Promise.all([
       getArpuAnalytics({ integrationIds, start, end }, prisma),
@@ -760,8 +791,8 @@ router.get("/integration/:integrationId/arpu", authMiddleware, async (req, res) 
       return res.status(404).json({ error: "Integration not found" });
     }
 
-    const { start, end } = getDateRange(period);
-    const previous = getPreviousDateRange(period);
+    const { start, end } = await getDateRange(period, [integrationId]);
+    const previous = await getPreviousDateRange(period, [integrationId]);
 
     const [currentData, previousData] = await Promise.all([
       getArpuAnalytics({ integrationIds: [integrationId], start, end }, prisma),
@@ -806,8 +837,8 @@ router.get("/plan/:priceId/arpu", authMiddleware, async (req, res) => {
       return res.status(404).json({ error: "Plan not found" });
     }
 
-    const { start, end } = getDateRange(period);
-    const previous = getPreviousDateRange(period);
+    const { start, end } = await getDateRange(period, integrationIds);
+    const previous = await getPreviousDateRange(period, integrationIds);
     const integrationIds = [price.integrationId];
 
     const [currentData, previousData] = await Promise.all([
@@ -864,7 +895,7 @@ router.get("/project/:projectId/ltv", authMiddleware, async (req, res) => {
     }
 
     const integrationIds = project.integrations.map((integration) => integration.id);
-    const { start, end } = getDateRange(period);
+    const { start, end } = await getDateRange(period, integrationIds);
 
     const result = await getLtvAnalytics(
       {
@@ -899,7 +930,7 @@ router.get("/integration/:integrationId/ltv", authMiddleware, async (req, res) =
       return res.status(404).json({ error: "Integration not found" });
     }
 
-    const { start, end } = getDateRange(period);
+    const { start, end } = await getDateRange(period, [integrationId]);
 
     const result = await getLtvAnalytics(
       {
@@ -946,7 +977,7 @@ router.get("/plan/:priceId/ltv", authMiddleware, async (req, res) => {
       return res.status(404).json({ error: "Plan not found" });
     }
 
-    const { start, end } = getDateRange(period);
+    const { start, end } = await getDateRange(period, [price.integrationId]);
     const result = await getLtvAnalytics(
       {
         integrationIds: [price.integrationId],
@@ -1524,7 +1555,7 @@ router.get("/project/:projectId", authMiddleware, async (req, res) => {
     }
 
     const integrationIds = project.integrations.map(i => i.id);
-    const { start, end } = getDateRange(period);
+    const { start, end } = await getDateRange(period, integrationIds);
 
     if (integrationIds.length === 0) {
       return res.json(emptyMetricsResponse());
@@ -1605,7 +1636,7 @@ router.get("/integration/:integrationId", authMiddleware, async (req, res) => {
       return res.status(404).json({ error: 'Integration not found' });
     }
 
-    const { start, end } = getDateRange(period);
+    const { start, end } = await getDateRange(period, [integrationId]);
 
     // Get latest snapshot for summary
     const latestSnapshot = await prisma.dailySnapshot.findFirst({
@@ -1714,7 +1745,7 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
       return res.status(404).json({ error: 'Plan not found' });
     }
 
-    const { start, end } = getDateRange(period);
+    const { start, end } = await getDateRange(period, [price.integrationId]);
 
     // Get all subscriptions for this price (to get their IDs for movement queries)
     const subscriptions = await prisma.subscription.findMany({
