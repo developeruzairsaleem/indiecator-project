@@ -22,9 +22,11 @@ const {
   processAndSyncInvoice,
   createMovementFromInvoice,
   detectAndCreateChurnMovement,
+  isRecurringMrrPrice,
 } = require("./invoiceMovements");
 const { getInvoiceEffectiveDate } = require("./invoiceLedger");
 const { upsertSubscriptionFromStripe } = require("./stripeEntityResolver");
+const { rebuildMrrLedger } = require("./mrrLedger");
 const { createInitialProgress, getStepDefinitions } = require("./syncJobState");
 
 const RETRYABLE_DB_ERROR_CODES = new Set(["P1001", "P1017", "P2024"]);
@@ -234,7 +236,7 @@ function calculateInvoiceMrr(invoice) {
 
     // Get price info
     const price = line.price;
-    if (!price?.recurring) continue;
+    if (!isRecurringMrrPrice(price)) continue;
 
     // Use unit_amount (full price) not line.amount (may be discounted)
     const amount = price.unit_amount || 0;
@@ -364,28 +366,30 @@ async function startBackfill(integrationId, options = {}) {
       await prisma.dailySnapshot.deleteMany({ where: { integrationId } });
     }
 
-    // 6. Create committed movements from invoices first.
-    // This is the canonical source for NEW/EXPANSION/CONTRACTION/REACTIVATION.
-    console.log("[Backfill] Step 6/9: Creating MRR movements from invoices...");
+    // 6. Rebuild the canonical committed MRR ledger from paid invoices plus
+    // terminal lifecycle events.
+    console.log("[Backfill] Step 6/9: Rebuilding canonical MRR ledger...");
     await progressTracker.startStep("invoice_movements");
-    stats.invoiceMovements = await createMovementsFromInvoices(integrationId, {
-      onProgress: (count) =>
-        progressTracker.updateCount("invoice_movements", count),
-      reportEvery: 20,
-    });
+    const ledgerResult = await rebuildMrrLedger(integrationId);
+    stats.invoiceMovements =
+      ledgerResult.newCount +
+      ledgerResult.reactivationCount +
+      ledgerResult.expansionCount +
+      ledgerResult.contractionCount;
+    stats.churnMovements = ledgerResult.churnCount;
+    progressTracker.updateCount(
+      "invoice_movements",
+      ledgerResult.totalMovements
+    );
     await progressTracker.completeStep(
       "invoice_movements",
       stats.invoiceMovements
     );
 
-    // 7. Churn completion pass for ended subscriptions missing terminal churn.
-    console.log("[Backfill] Step 7/9: Completing missing CHURN movements...");
+    // 7. Terminal lifecycle movements are produced in the same ledger rebuild.
+    console.log("[Backfill] Step 7/9: Finalizing lifecycle movement counts...");
     await progressTracker.startStep("churn_completion");
-    stats.churnMovements = await createChurnMovements(integrationId, {
-      onProgress: (count) =>
-        progressTracker.updateCount("churn_completion", count),
-      reportEvery: 20,
-    });
+    progressTracker.updateCount("churn_completion", stats.churnMovements);
     await progressTracker.completeStep(
       "churn_completion",
       stats.churnMovements
@@ -1425,12 +1429,9 @@ async function startRestate(integrationId, options = {}) {
       try {
         await prisma.$transaction(
           async (tx) => {
-            await tx.mrrMovement.deleteMany({ where: { integrationId } });
-            await createMovementsFromInvoicesWithOptions(integrationId, {
+            await rebuildMrrLedger(integrationId, {
               dbClient: tx,
             });
-
-            await createChurnMovements(integrationId, { dbClient: tx });
             simulatedAfter = await getIntegrationAggregateSummary(
               integrationId,
               tx
@@ -1532,19 +1533,18 @@ async function startRestate(integrationId, options = {}) {
     await prisma.dailySnapshot.deleteMany({ where: { integrationId } });
 
     await progressTracker.startStep("invoice_movements");
-    const movementCount = await createMovementsFromInvoices(integrationId, {
-      onProgress: (count) =>
-        progressTracker.updateCount("invoice_movements", count),
-      reportEvery: 20,
-    });
+    const ledgerResult = await rebuildMrrLedger(integrationId);
+    const movementCount =
+      ledgerResult.newCount +
+      ledgerResult.reactivationCount +
+      ledgerResult.expansionCount +
+      ledgerResult.contractionCount;
+    progressTracker.updateCount("invoice_movements", ledgerResult.totalMovements);
     await progressTracker.completeStep("invoice_movements", movementCount);
 
     await progressTracker.startStep("churn_completion");
-    const churnCount = await createChurnMovements(integrationId, {
-      onProgress: (count) =>
-        progressTracker.updateCount("churn_completion", count),
-      reportEvery: 20,
-    });
+    const churnCount = ledgerResult.churnCount;
+    progressTracker.updateCount("churn_completion", churnCount);
     await progressTracker.completeStep("churn_completion", churnCount);
 
     await progressTracker.startStep("snapshots");

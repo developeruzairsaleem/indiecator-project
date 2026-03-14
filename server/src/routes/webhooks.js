@@ -21,9 +21,8 @@ const prisma = require("../lib/prisma");
 const metrics = require("../services/metrics");
 const {
   processAndSyncInvoice,
-  createMovementFromInvoice,
-  detectAndCreateChurnMovement,
 } = require("../services/invoiceMovements");
+const { getInvoiceEffectiveDate } = require("../services/invoiceLedger");
 const {
   ensureCustomer,
   upsertSubscriptionFromStripe,
@@ -31,7 +30,47 @@ const {
 const {
   recordSubscriptionStatusTransition,
 } = require("../services/subscriptionStatusHistory");
+const {
+  rebuildMrrLedger,
+  TERMINAL_MRR_ZERO_STATUSES,
+} = require("../services/mrrLedger");
 const PENDING_CHURN_TTL_DAYS = 7;
+
+function startOfUtcDay(date) {
+  const d = new Date(date);
+  d.setUTCHours(0, 0, 0, 0);
+  return d;
+}
+
+function resolveStatusEffectiveAt(sub, fallback = null) {
+  if (!sub) return fallback || new Date();
+  return (
+    (sub.ended_at && new Date(sub.ended_at * 1000)) ||
+    (sub.canceled_at && new Date(sub.canceled_at * 1000)) ||
+    (sub.current_period_end && new Date(sub.current_period_end * 1000)) ||
+    (sub.current_period_start && new Date(sub.current_period_start * 1000)) ||
+    fallback ||
+    new Date()
+  );
+}
+
+async function rebuildLedgerAndMetrics(integrationId, effectiveAt = null) {
+  const startDate = effectiveAt ? new Date(effectiveAt) : null;
+  const ledgerResult = await rebuildMrrLedger(integrationId, {
+    startDate,
+  });
+  const historyStart =
+    ledgerResult.earliestImpactedDate || startDate;
+
+  if (historyStart) {
+    await metrics.recalculateHistory(integrationId, {
+      startDate: startOfUtcDay(historyStart),
+    });
+    return;
+  }
+
+  await metrics.calculateTodayMetrics(integrationId);
+}
 
 /**
  * POST /api/webhooks/stripe
@@ -492,7 +531,15 @@ async function handleSubscriptionUpdate(
     return;
   }
 
-  // Update today's metrics
+  const effectiveAt = resolveStatusEffectiveAt(sub, eventEffectiveAt);
+  if (
+    result.statusHistoryRowsCreated > 0 &&
+    TERMINAL_MRR_ZERO_STATUSES.has(result.subscription.status)
+  ) {
+    await rebuildLedgerAndMetrics(integration.id, effectiveAt);
+    return;
+  }
+
   await metrics.calculateTodayMetrics(integration.id);
 }
 
@@ -520,12 +567,9 @@ async function handleSubscriptionDeleted(
   });
 
   if (existingSub) {
-    // Check if this subscription was marked for involuntary churn (payment failed)
-    const pendingChurnReason = await getPendingChurnReason(existingSub.id);
-
-    // Capture MRR before setting to 0 — needed for accurate churn amount
-    // (subscription.mrr reflects mid-cycle upgrades that may not have a full invoice yet)
-    const mrrBeforeChurn = existingSub.mrr;
+    // Clear any pending involuntary churn marker now that Stripe has emitted
+    // the terminal subscription deletion.
+    await getPendingChurnReason(existingSub.id);
 
     // Update subscription status
     await prisma.subscription.update({
@@ -563,27 +607,14 @@ async function handleSubscriptionDeleted(
       dbClient: prisma,
     });
 
-    // Create CHURN movement — pass pre-cancel MRR so mid-cycle upgrades are captured
-    await detectAndCreateChurnMovement(
-      updatedSub,
-      integration.id,
-      pendingChurnReason || "voluntary",
-      mrrBeforeChurn,
-      {
-        source: "event_churn",
-        sourcePlatformId: eventId || sub.id,
-        dedupeKey: eventId
-          ? `event_churn:${integration.id}:${eventId}`
-          : undefined,
-      }
-    );
-
     // Update customer churn status
     await updateCustomerChurnStatus(existingSub.customerId);
   }
 
-  // Update today's metrics
-  await metrics.calculateTodayMetrics(integration.id);
+  await rebuildLedgerAndMetrics(
+    integration.id,
+    eventCreated ? new Date(eventCreated * 1000) : new Date()
+  );
 }
 
 // === CHARGE EVENT HANDLERS ===
@@ -928,17 +959,15 @@ async function handleInvoicePaid(invoice, connectedAccountId) {
     throw new Error(`Invoice sync returned null for ${invoice.id}`);
   }
 
-  // Create MRR movement from invoice (NEW, EXPANSION, CONTRACTION, or none for renewal)
-  const movement = await createMovementFromInvoice(dbInvoice, integration.id);
+  const effectiveDate = getInvoiceEffectiveDate(dbInvoice);
 
   console.log(
     `[Webhook] Invoice ${invoice.id} synced (MRR: $${(
       dbInvoice.calculatedMrr / 100
-    ).toFixed(2)}, movement: ${movement ? movement.type : "none"})`
+    ).toFixed(2)}, effective: ${effectiveDate.toISOString()})`
   );
 
-  // Update today's metrics
-  await metrics.calculateTodayMetrics(integration.id);
+  await rebuildLedgerAndMetrics(integration.id, effectiveDate);
 }
 
 /**

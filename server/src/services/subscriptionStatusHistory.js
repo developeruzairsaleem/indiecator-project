@@ -117,6 +117,17 @@ function buildBackfillSeedEvents(subscription) {
   const trialEnd = toDate(subscription.trialEnd);
   const canceledAt = toDate(subscription.canceledAt);
   const endedAt = toDate(subscription.endedAt);
+  const currentPeriodStart = toDate(subscription.currentPeriodStart);
+  const currentPeriodEnd = toDate(subscription.currentPeriodEnd);
+  const updatedAt = toDate(subscription.updatedAt);
+
+  const statusAnchor =
+    endedAt ||
+    canceledAt ||
+    currentPeriodEnd ||
+    currentPeriodStart ||
+    updatedAt ||
+    new Date();
 
   if (trialStart) {
     events.push({ status: "trialing", effectiveAt: trialStart });
@@ -125,29 +136,38 @@ function buildBackfillSeedEvents(subscription) {
   }
 
   if (trialEnd && subscription.status !== "trialing") {
-    const nextStatus = subscription.status === "past_due" ? "past_due" : "active";
-    events.push({ status: nextStatus, effectiveAt: trialEnd });
+    events.push({ status: "active", effectiveAt: trialEnd });
   }
 
-  if (
-    ["active", "past_due", "canceled", "unpaid", "incomplete", "incomplete_expired"].includes(subscription.status) &&
-    startedAt
+  if (!trialStart && startedAt) {
+    const initialStatus =
+      subscription.status === "incomplete" ||
+      subscription.status === "incomplete_expired"
+        ? "incomplete"
+        : "active";
+    events.push({ status: initialStatus, effectiveAt: startedAt });
+  }
+
+  if (subscription.status === "past_due") {
+    events.push({ status: "past_due", effectiveAt: statusAnchor });
+  } else if (subscription.status === "unpaid") {
+    events.push({ status: "unpaid", effectiveAt: statusAnchor });
+  } else if (subscription.status === "incomplete_expired") {
+    events.push({ status: "incomplete_expired", effectiveAt: statusAnchor });
+  } else if (subscription.status === "canceled") {
+    events.push({ status: "canceled", effectiveAt: endedAt || canceledAt || statusAnchor });
+  } else if (
+    subscription.status === "active" &&
+    statusAnchor &&
+    (!startedAt || statusAnchor.getTime() !== startedAt.getTime())
   ) {
-    events.push({ status: subscription.status, effectiveAt: startedAt });
-  }
-
-  if (endedAt) {
-    events.push({ status: "canceled", effectiveAt: endedAt });
-  } else if (canceledAt) {
-    events.push({ status: "canceled", effectiveAt: canceledAt });
-  }
-
-  if (["active", "past_due", "trialing"].includes(subscription.status)) {
-    const anchor =
-      toDate(subscription.currentPeriodEnd) ||
-      toDate(subscription.updatedAt) ||
-      new Date();
-    events.push({ status: subscription.status, effectiveAt: anchor });
+    events.push({ status: "active", effectiveAt: statusAnchor });
+  } else if (
+    subscription.status === "trialing" &&
+    statusAnchor &&
+    (!trialStart || statusAnchor.getTime() !== trialStart.getTime())
+  ) {
+    events.push({ status: "trialing", effectiveAt: statusAnchor });
   }
 
   events.sort((a, b) => a.effectiveAt.getTime() - b.effectiveAt.getTime());

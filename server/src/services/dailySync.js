@@ -10,14 +10,14 @@ const metrics = require("./metrics");
 const { calculateMrr, isActiveMrrStatus } = require("./backfill");
 const {
   processAndSyncInvoice,
-  createMovementFromInvoice,
-  detectAndCreateChurnMovement,
   resolveSubscriptionPlatformId,
 } = require("./invoiceMovements");
-const { ensureSubscription } = require("./stripeEntityResolver");
+const { getInvoiceEffectiveDate } = require("./invoiceLedger");
+const { ensureSubscription, isRecurringMrrItem } = require("./stripeEntityResolver");
 const {
   recordSubscriptionStatusTransition,
 } = require("./subscriptionStatusHistory");
+const { rebuildMrrLedger, TERMINAL_MRR_ZERO_STATUSES } = require("./mrrLedger");
 
 const DEFAULT_OVERLAP_HOURS = Number(process.env.SYNC_OVERLAP_HOURS || 72);
 
@@ -106,6 +106,8 @@ async function syncIntegration(integration) {
       create: { integrationId: integration.id },
     });
 
+    // Legacy column name, but the cursor now tracks the latest invoice.paid
+    // event timestamp seen by daily sync.
     const invoiceWindowStart = new Date(
       (cursor.lastInvoiceCreatedAt || now).getTime() - overlapMs
     );
@@ -148,19 +150,28 @@ async function syncIntegration(integration) {
       chargeResult.earliestImpactedAt
     );
 
-    // 3) Refresh subscription state only (no committed movement writes)
-    stats.subscriptions = await syncSubscriptionData(
+    // 3) Refresh subscription state only.
+    const subscriptionResult = await syncSubscriptionData(
       integration.id,
       integration.accessToken
     );
+    stats.subscriptions = subscriptionResult.updated;
 
-    // 4) Churn completion fallback for ended subscriptions
-    const churnResult = await detectChurnedSubscriptions(integration.id);
-    stats.churns = churnResult.count;
-    earliestImpactedAt = minDate(
-      earliestImpactedAt,
-      churnResult.earliestImpactedAt
+    // 4) Rebuild canonical movements from the earliest impacted event.
+    const ledgerStartDate = minDate(
+      invoiceResult.earliestImpactedAt,
+      subscriptionResult.earliestTerminalStatusAt
     );
+    if (ledgerStartDate) {
+      const ledgerResult = await rebuildMrrLedger(integration.id, {
+        startDate: ledgerStartDate,
+      });
+      stats.churns = ledgerResult.churnCount;
+      earliestImpactedAt = minDate(
+        earliestImpactedAt,
+        ledgerResult.earliestImpactedDate || ledgerStartDate
+      );
+    }
 
     // 5) Rebuild affected snapshots (or just today if no changes)
     if (earliestImpactedAt) {
@@ -171,7 +182,8 @@ async function syncIntegration(integration) {
       await metrics.calculateTodayMetrics(integration.id);
     }
 
-    // 6) Advance cursor only after full successful integration run
+    // 6) Advance cursor only after full successful integration run.
+    // lastInvoiceCreatedAt now stores the latest invoice.paid event time.
     await prisma.syncCursor.update({
       where: { integrationId: integration.id },
       data: {
@@ -396,7 +408,8 @@ async function syncRecentCharges(integrationId, accessToken, windowStart) {
 }
 
 /**
- * Sync invoices in overlap window and run canonical invoice-ledger movement creation.
+ * Sync invoices using recent invoice.paid events so late-paid invoices are not
+ * missed when their invoice.created timestamp falls outside the overlap window.
  */
 async function syncRecentInvoices(integrationId, accessToken, windowStart) {
   let hasMore = true;
@@ -404,54 +417,71 @@ async function syncRecentInvoices(integrationId, accessToken, windowStart) {
   let processed = 0;
   let maxCreatedAt = null;
   let earliestImpactedAt = null;
-  const invoicesToProcess = [];
+  const invoicesById = new Map();
   const referencedSubscriptionIds = new Set();
 
   const createdAfter = Math.floor(windowStart.getTime() / 1000);
 
   while (hasMore) {
-    const invoices = await stripe.invoices.list(
+    const events = await stripe.events.list(
       {
         limit: 100,
         created: { gte: createdAfter },
-        status: "paid",
+        types: ["invoice.paid"],
         starting_after: startingAfter,
-        expand: ["data.lines.data.price", "data.subscription"],
       },
       { apiKey: accessToken }
     );
 
-    for (const invoice of invoices.data) {
-      invoicesToProcess.push(invoice);
-      const subscriptionPlatformId = resolveSubscriptionPlatformId(invoice);
-      if (subscriptionPlatformId) {
-        referencedSubscriptionIds.add(subscriptionPlatformId);
-      }
+    for (const event of events.data) {
+      const invoice = event.data?.object;
+      if (!invoice?.id) continue;
 
-      const invoiceCreatedAt = invoice.created
-        ? new Date(invoice.created * 1000)
+      const invoiceCreatedAt = event.created
+        ? new Date(event.created * 1000)
         : null;
       maxCreatedAt =
         invoiceCreatedAt && (!maxCreatedAt || invoiceCreatedAt > maxCreatedAt)
           ? invoiceCreatedAt
           : maxCreatedAt;
+
+      const fullInvoice = await stripe.invoices.retrieve(invoice.id, {
+        expand: ["lines.data.price", "subscription"],
+        apiKey: accessToken,
+      });
+
+      invoicesById.set(fullInvoice.id, fullInvoice);
+
+      const subscriptionPlatformId = resolveSubscriptionPlatformId(fullInvoice);
+      if (subscriptionPlatformId) {
+        referencedSubscriptionIds.add(subscriptionPlatformId);
+      }
     }
 
-    hasMore = invoices.has_more;
-    if (hasMore && invoices.data.length > 0) {
-      startingAfter = invoices.data[invoices.data.length - 1].id;
+    hasMore = events.has_more;
+    if (hasMore && events.data.length > 0) {
+      startingAfter = events.data[events.data.length - 1].id;
     } else if (hasMore) {
       console.warn(
-        "[DailySync] Invoices pagination returned has_more with empty page, stopping to avoid loop"
+        "[DailySync] invoice.paid events pagination returned has_more with empty page, stopping to avoid loop"
       );
       break;
     }
   }
 
-  invoicesToProcess.sort((a, b) => {
+  const invoicesToProcess = Array.from(invoicesById.values()).sort((a, b) => {
+    const effectiveDiff =
+      getInvoiceEffectiveDate(a).getTime() - getInvoiceEffectiveDate(b).getTime();
+    if (effectiveDiff !== 0) return effectiveDiff;
+
+    const aPaidAt = Number(a.status_transitions?.paid_at || 0);
+    const bPaidAt = Number(b.status_transitions?.paid_at || 0);
+    if (aPaidAt !== bPaidAt) return aPaidAt - bPaidAt;
+
     const aCreated = Number(a.created || 0);
     const bCreated = Number(b.created || 0);
     if (aCreated !== bCreated) return aCreated - bCreated;
+
     return String(a.id || "").localeCompare(String(b.id || ""));
   });
 
@@ -463,14 +493,10 @@ async function syncRecentInvoices(integrationId, accessToken, windowStart) {
     });
     if (!dbInvoice) continue;
 
-    const movementResult = await createMovementFromInvoice(dbInvoice, integrationId, {
-      returnResult: true,
-    });
-
     processed++;
     earliestImpactedAt = minDate(
       earliestImpactedAt,
-      movementResult?.earliestImpactedDate || null
+      getInvoiceEffectiveDate(dbInvoice)
     );
   }
 
@@ -532,6 +558,7 @@ async function syncSubscriptionData(integrationId, accessToken) {
   });
 
   let updated = 0;
+  let earliestTerminalStatusAt = null;
 
   for (const ourSub of ourSubs) {
     try {
@@ -539,9 +566,7 @@ async function syncSubscriptionData(integrationId, accessToken) {
         apiKey: accessToken,
       });
 
-      const recurringItems = (stripeSub.items?.data || []).filter(
-        (item) => item.price?.recurring
-      );
+      const recurringItems = (stripeSub.items?.data || []).filter(isRecurringMrrItem);
 
       if (recurringItems.length === 0) {
         continue;
@@ -634,6 +659,13 @@ async function syncSubscriptionData(integrationId, accessToken) {
             sourceId: `${ourSub.platformId}:${Math.floor(effectiveAt.getTime() / 1000)}`,
             dbClient: prisma,
           });
+
+          if (TERMINAL_MRR_ZERO_STATUSES.has(stripeSub.status)) {
+            earliestTerminalStatusAt = minDate(
+              earliestTerminalStatusAt,
+              effectiveAt
+            );
+          }
         }
 
         updated++;
@@ -660,6 +692,10 @@ async function syncSubscriptionData(integrationId, accessToken) {
           )}`,
           dbClient: prisma,
         });
+        earliestTerminalStatusAt = minDate(
+          earliestTerminalStatusAt,
+          effectiveAt
+        );
         updated++;
       } else {
         console.error(
@@ -670,7 +706,10 @@ async function syncSubscriptionData(integrationId, accessToken) {
     }
   }
 
-  return updated;
+  return {
+    updated,
+    earliestTerminalStatusAt,
+  };
 }
 
 /**

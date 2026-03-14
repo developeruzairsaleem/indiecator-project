@@ -27,6 +27,10 @@ function calculateMrr(amount, interval, intervalCount = 1, quantity = 1) {
   return Math.round(totalAmount * multiplier);
 }
 
+function isRecurringMrrPrice(price) {
+  return !!price?.recurring && price.recurring.usage_type !== "metered";
+}
+
 function resolveSubscriptionPlatformId(stripeInvoice) {
   return (
     (typeof stripeInvoice.subscription === "object"
@@ -87,7 +91,7 @@ async function processInvoiceLineItems(invoice, integrationId) {
       isCommittedRecurringInvoice &&
       isSubscription &&
       !isProration &&
-      price?.recurring
+      isRecurringMrrPrice(price)
     ) {
       lineItemMrr = calculateMrr(unitAmount, interval, intervalCount, quantity);
       calculatedMrr += lineItemMrr;
@@ -406,6 +410,7 @@ async function detectAndCreateChurnMovement(
 
 module.exports = {
   calculateMrr,
+  isRecurringMrrPrice,
   resolveSubscriptionPlatformId,
   processInvoiceLineItems,
   processAndSyncInvoice,

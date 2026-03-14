@@ -29,12 +29,10 @@ require('dotenv').config();
 const prisma = require('../lib/prisma');
 const {
   calculateMrr,
-  createMovementsFromInvoices,
-  createChurnMovements,
-  createMissingNewMovements,
 } = require('../services/backfill');
 const { createMrrMovement } = require('../services/mrrMovement');
 const { recalculateHistory } = require('../services/metrics');
+const { rebuildMrrLedger } = require('../services/mrrLedger');
 const {
   assertFreshStripeSandbox,
   buildSeedMetadata,
@@ -948,17 +946,16 @@ async function main() {
   // ════════════════════════════════════════════════════════════════════════════
   // PHASE 13: CREATE MRR MOVEMENTS
   // ════════════════════════════════════════════════════════════════════════════
-  log('MOVEMENTS', 'Creating MRR movements from invoices...');
-  const invoiceMovements = await createMovementsFromInvoices(integrationId);
-  log('MOVEMENTS', `  Created ${invoiceMovements} invoice-based movements`);
-
-  log('MOVEMENTS', 'Creating CHURN movements...');
-  const churnMovements = await createChurnMovements(integrationId);
+  log('MOVEMENTS', 'Rebuilding canonical MRR ledger...');
+  const ledgerResult = await rebuildMrrLedger(integrationId);
+  const invoiceMovements =
+    ledgerResult.newCount +
+    ledgerResult.reactivationCount +
+    ledgerResult.expansionCount +
+    ledgerResult.contractionCount;
+  const churnMovements = ledgerResult.churnCount;
+  log('MOVEMENTS', `  Created ${invoiceMovements} non-churn movements`);
   log('MOVEMENTS', `  Created ${churnMovements} churn movements`);
-
-  log('MOVEMENTS', 'Creating missing NEW movements...');
-  const missingNew = await createMissingNewMovements(integrationId);
-  log('MOVEMENTS', `  Created ${missingNew} missing NEW movements`);
 
   // ════════════════════════════════════════════════════════════════════════════
   // PHASE 14: CALCULATE DAILY SNAPSHOTS

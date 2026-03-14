@@ -39,6 +39,13 @@ function calculateMrr(amount, interval, intervalCount = 1, quantity = 1) {
   return Math.round(totalAmount * multiplier);
 }
 
+function isRecurringMrrItem(item) {
+  return (
+    !!item?.price?.recurring &&
+    item.price.recurring.usage_type !== "metered"
+  );
+}
+
 function isActiveMrrStatus(status) {
   return ["active", "past_due"].includes(status);
 }
@@ -299,9 +306,7 @@ async function upsertSubscriptionFromStripe(
     };
   }
 
-  const recurringItems = (stripeSub.items?.data || []).filter(
-    (item) => item.price?.recurring
-  );
+  const recurringItems = (stripeSub.items?.data || []).filter(isRecurringMrrItem);
 
   if (recurringItems.length === 0) {
     return {
@@ -596,4 +601,5 @@ module.exports = {
   upsertSubscriptionFromStripe,
   isActiveMrrStatus,
   calculateMrr,
+  isRecurringMrrItem,
 };

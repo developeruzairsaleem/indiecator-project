@@ -219,6 +219,8 @@ function getReasonText(type, churnReason = null) {
  * @param {string|null} [params.sourcePlatformId] - invoice/event platform id
  * @param {string|null} [params.dedupeKey] - deterministic idempotency key
  * @param {Date} [params.detectedAt] - processing timestamp
+ * @param {number|null} [params.amountOverride] - explicit movement delta, used for customer-level classification
+ * @param {string|null} [params.reasonOverride] - explicit reason text
  * @returns {Promise<Object|null>} Created MrrMovement or null if no change
  */
 async function createMrrMovement(params) {
@@ -238,6 +240,8 @@ async function createMrrMovement(params) {
     sourcePlatformId = null,
     dedupeKey = null,
     detectedAt = new Date(),
+    amountOverride = null,
+    reasonOverride = null,
     dbClient = prisma,
   } = params;
 
@@ -303,7 +307,8 @@ async function createMrrMovement(params) {
   }
 
   // Calculate amount (positive for gains, negative for losses)
-  const amount = newMrr - previousMrr;
+  const amount =
+    typeof amountOverride === "number" ? amountOverride : newMrr - previousMrr;
 
   // Calculate fees
   let estimatedFeeRate = DEFAULT_FEE_RATE;
@@ -323,7 +328,7 @@ async function createMrrMovement(params) {
   const netAmount = amount > 0 ? amount - estimatedFee : amount + estimatedFee;
 
   // Get reason text
-  const reason = getReasonText(type, churnReason);
+  const reason = reasonOverride || getReasonText(type, churnReason);
 
   // Determine price IDs based on movement type:
   // - NEW: previousPriceId=null (no prior plan), newPriceId=the new plan

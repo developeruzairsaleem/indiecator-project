@@ -226,5 +226,6 @@ module.exports = {
   createCommittedMovementFromInvoice,
   getInvoiceEffectiveDate,
   getCurrentInvoiceMrr,
+  getCurrentInvoicePriceId,
   buildInvoiceMovementDedupeKey,
 };

@@ -305,21 +305,22 @@ async function getCustomerStateAsOf(integrationId, asOf) {
     subscriptionCustomerMap.set(subscription.id, subscription.customerId);
   }
 
+  const latestMovementBySubscription = new Map();
+  for (const row of mrrData) {
+    latestMovementBySubscription.set(row.subscriptionId, row);
+  }
+
+  const nonPayingStatuses = new Set([
+    "canceled",
+    "unpaid",
+    "incomplete",
+    "incomplete_expired",
+    "paused",
+  ]);
+
   let mrr = 0;
   const payingSubscriptionIds = new Set();
   const payingCustomerIds = new Set();
-  for (const row of mrrData) {
-    if (Number(row.newMrr || 0) > 0) {
-      mrr += Number(row.newMrr || 0);
-      payingSubscriptionIds.add(row.subscriptionId);
-      if (row.customerId) {
-        payingCustomerIds.add(row.customerId);
-      }
-      if (!subscriptionCustomerMap.has(row.subscriptionId) && row.customerId) {
-        subscriptionCustomerMap.set(row.subscriptionId, row.customerId);
-      }
-    }
-  }
 
   const atRiskSubscriptionIds = new Set();
   const trialingSubscriptionIds = new Set();
@@ -330,6 +331,22 @@ async function getCustomerStateAsOf(integrationId, asOf) {
 
     if (resolvedStatus === "past_due") {
       atRiskSubscriptionIds.add(subscription.id);
+    }
+
+    const latestMovement = latestMovementBySubscription.get(subscription.id);
+    const movementMrr = Number(latestMovement?.newMrr || 0);
+    if (
+      movementMrr > 0 &&
+      !nonPayingStatuses.has(resolvedStatus)
+    ) {
+      mrr += movementMrr;
+      payingSubscriptionIds.add(subscription.id);
+      if (subscription.customerId) {
+        payingCustomerIds.add(subscription.customerId);
+      }
+      if (!subscriptionCustomerMap.has(subscription.id) && subscription.customerId) {
+        subscriptionCustomerMap.set(subscription.id, subscription.customerId);
+      }
     }
 
     if (resolvedStatus === "trialing" && !payingSubscriptionIds.has(subscription.id)) {
