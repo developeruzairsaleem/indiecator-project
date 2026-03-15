@@ -36,8 +36,8 @@ export function CustomerSummary({
     {
       label: 'Paying Customers',
       value: payingCustomers.toString(),
-      color: 'bg-blue-500',
-      textColor: 'text-blue-600 dark:text-blue-400',
+      color: 'bg-emerald-500',
+      textColor: 'text-emerald-600 dark:text-emerald-400',
     },
     {
       label: 'Trialing Customers',
@@ -66,8 +66,8 @@ export function CustomerSummary({
     {
       label: 'ARPU',
       value: formatCurrency(arpu),
-      color: 'bg-blue-500',
-      textColor: 'text-blue-600 dark:text-blue-400',
+      color: 'bg-sky-500',
+      textColor: 'text-sky-600 dark:text-sky-400',
     },
     {
       label: 'Churn Rate',
@@ -93,6 +93,9 @@ export function CustomerSummary({
           </span>
         </div>
       ))}
+      <p className="pt-2 text-xs text-muted-foreground">
+        At-risk customers are still paying customers. They are called out separately because at least one subscription is currently past due.
+      </p>
     </div>
   )
 }

@@ -517,6 +517,14 @@ export interface Customer {
   status: 'active' | 'churned'
 }
 
+export type CustomerStateFilter =
+  | 'all'
+  | 'paying'
+  | 'trialing'
+  | 'at_risk'
+  | 'churned'
+  | 'needs_review'
+
 export interface CustomerSubscription {
   id: string
   platformId: string
@@ -561,6 +569,7 @@ export interface CustomerMrrMovement {
   previousMrr: number
   newMrr: number
   reason: string | null
+  source?: string | null
   planName: string | null
   subscriptionId: string
   previousPlanName: string | null
@@ -591,6 +600,8 @@ export interface CustomerInvoiceLineItem {
   amount: number
   isProration: boolean
   isSubscription: boolean
+  periodStart: string | null
+  periodEnd: string | null
   planName: string | null
 }
 
@@ -613,6 +624,7 @@ type CustomerListOptions = {
   limit?: number
   search?: string
   status?: 'active' | 'churned' | 'all'
+  state?: CustomerStateFilter
   paying?: boolean
   trialing?: boolean
   atRisk?: boolean
@@ -633,6 +645,7 @@ function buildCustomerParams(options?: CustomerListOptions): URLSearchParams {
   if (options?.limit) params.set('limit', options.limit.toString())
   if (options?.search) params.set('search', options.search)
   if (options?.status) params.set('status', options.status)
+  if (options?.state) params.set('state', options.state)
   if (options?.paying !== undefined) params.set('paying', String(options.paying))
   if (options?.trialing !== undefined) params.set('trialing', String(options.trialing))
   if (options?.atRisk !== undefined) params.set('atRisk', String(options.atRisk))

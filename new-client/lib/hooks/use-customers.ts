@@ -8,6 +8,7 @@ import {
   getIntegrationCustomers,
   getPlanCustomers,
   type Customer,
+  type CustomerStateFilter,
 } from '@/lib/api'
 import type { MetricsScope } from '@/lib/context/metrics-context'
 
@@ -20,6 +21,7 @@ interface UseCustomersParams {
   limit?: number
   search?: string
   status?: 'active' | 'churned' | 'all'
+  state?: CustomerStateFilter
   paying?: boolean
   trialing?: boolean
   atRisk?: boolean
@@ -49,6 +51,7 @@ export function useCustomers({
   limit = 20,
   search,
   status = 'all',
+  state = 'all',
   paying,
   trialing,
   atRisk,
@@ -90,6 +93,7 @@ export function useCustomers({
         limit,
         search,
         status,
+        state,
         paying,
         trialing,
         atRisk,
@@ -148,6 +152,7 @@ export function useCustomers({
     limit,
     search,
     status,
+    state,
     paying,
     trialing,
     atRisk,

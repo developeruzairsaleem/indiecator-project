@@ -6,14 +6,15 @@ import { Loader2, Info, Search, Users, ChevronLeft, ChevronRight } from 'lucide-
 import { useMetricsContext } from '@/lib/context/metrics-context'
 import { useContextMetrics } from '@/lib/hooks/use-metrics'
 import { useCustomers } from '@/lib/hooks/use-customers'
+import type { CustomerStateFilter } from '@/lib/api'
 import { MetricHero } from '@/components/dashboard/metric-hero'
 import { CustomerSummary } from '@/components/dashboard/customer-summary'
+import { CustomerStateBadges } from '@/components/dashboard/customer-state-badges'
 import { ActiveCustomersLineChart } from '@/components/charts/active-customers-line-chart'
 import { CustomerMovementChart } from '@/components/charts/customer-movement-chart'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { cn } from '@/lib/utils'
 
 function formatCurrency(amount: number): string {
   return new Intl.NumberFormat('en-US', {
@@ -58,10 +59,7 @@ export default function CustomersPage() {
   // Customer table state
   const [page, setPage] = useState(1)
   const [searchQuery, setSearchQuery] = useState('')
-  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'churned'>('all')
-  const [payingOnly, setPayingOnly] = useState(false)
-  const [trialingOnly, setTrialingOnly] = useState(false)
-  const [atRiskOnly, setAtRiskOnly] = useState(false)
+  const [stateFilter, setStateFilter] = useState<CustomerStateFilter>('all')
   const [sortBy, setSortBy] = useState<'mrr_desc' | 'ltv_desc' | 'recent_desc'>('mrr_desc')
   const [searchInput, setSearchInput] = useState('')
 
@@ -73,10 +71,7 @@ export default function CustomersPage() {
     page,
     limit: 20,
     search: searchQuery || undefined,
-    status: statusFilter,
-    paying: payingOnly ? true : undefined,
-    trialing: trialingOnly ? true : undefined,
-    atRisk: atRiskOnly ? true : undefined,
+    state: stateFilter,
     sort: sortBy,
   })
 
@@ -105,10 +100,18 @@ export default function CustomersPage() {
     }
   }
 
-  const handleStatusChange = (status: 'all' | 'active' | 'churned') => {
-    setStatusFilter(status)
+  const handleStateChange = (nextState: CustomerStateFilter) => {
+    setStateFilter(nextState)
     setPage(1)
   }
+
+  const lifecycleOptions: Array<{ value: CustomerStateFilter; label: string }> = [
+    { value: 'all', label: 'All' },
+    { value: 'paying', label: 'Paying' },
+    { value: 'trialing', label: 'Trialing' },
+    { value: 'at_risk', label: 'At Risk' },
+    { value: 'churned', label: 'Churned' },
+  ]
 
   const totalPages = Math.ceil(total / 20)
 
@@ -152,10 +155,10 @@ export default function CustomersPage() {
               />
 
               {/* Mini stats */}
-              <div className="mt-6 pt-6 border-t border-border grid grid-cols-4 gap-4">
+              <div className="mt-6 pt-6 border-t border-border grid gap-4 grid-cols-2 md:grid-cols-5">
                 <div>
                   <p className="text-xs text-muted-foreground uppercase tracking-wider">Paying</p>
-                  <p className="text-xl font-bold text-blue-600 dark:text-blue-400">
+                  <p className="text-xl font-bold text-emerald-600 dark:text-emerald-400">
                     {metrics.summary.payingCustomers.toLocaleString()}
                   </p>
                   <p className="text-xs text-muted-foreground">active + past_due</p>
@@ -166,6 +169,13 @@ export default function CustomersPage() {
                     {metrics.summary.trialingCustomers.toLocaleString()}
                   </p>
                   <p className="text-xs text-muted-foreground">non-paying trials</p>
+                </div>
+                <div>
+                  <p className="text-xs text-muted-foreground uppercase tracking-wider">At Risk</p>
+                  <p className="text-xl font-bold text-orange-600 dark:text-orange-400">
+                    {metrics.summary.atRiskCustomers.toLocaleString()}
+                  </p>
+                  <p className="text-xs text-muted-foreground">subset of paying</p>
                 </div>
                 <div>
                   <p className="text-xs text-muted-foreground uppercase tracking-wider">New</p>
@@ -218,11 +228,17 @@ export default function CustomersPage() {
           {/* Customer Table */}
           <div className="border border-border bg-card rounded-lg overflow-hidden">
             <div className="p-6 border-b border-border">
-              <div className="flex items-center justify-between gap-4">
-                <h3 className="font-bold">Customer List</h3>
+              <div className="space-y-4">
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <h3 className="font-bold">Customer List</h3>
+                    <p className="text-sm text-muted-foreground mt-1">
+                      {stateFilter === 'all'
+                        ? 'Showing all customers with subscriptions in this context.'
+                        : `Filtered to ${lifecycleOptions.find((option) => option.value === stateFilter)?.label?.toLowerCase()} customers.`}
+                    </p>
+                  </div>
 
-                <div className="flex items-center gap-4">
-                  {/* Search */}
                   <div className="relative">
                     <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                     <Input
@@ -234,56 +250,21 @@ export default function CustomersPage() {
                       className="pl-9 w-64 h-9"
                     />
                   </div>
+                </div>
 
-                  {/* Status Filter */}
+                <div className="flex flex-wrap items-center gap-3">
                   <div className="flex items-center gap-1 bg-muted/50 p-1 rounded-lg">
-                    {(['all', 'active', 'churned'] as const).map((status) => (
+                    {lifecycleOptions.map((option) => (
                       <Button
-                        key={status}
-                        variant={statusFilter === status ? 'default' : 'ghost'}
+                        key={option.value}
+                        variant={stateFilter === option.value ? 'default' : 'ghost'}
                         size="sm"
-                        className="h-7 text-xs capitalize"
-                        onClick={() => handleStatusChange(status)}
+                        className="h-7 text-xs"
+                        onClick={() => handleStateChange(option.value)}
                       >
-                        {status}
+                        {option.label}
                       </Button>
                     ))}
-                  </div>
-
-                  <div className="flex items-center gap-1 bg-muted/50 p-1 rounded-lg">
-                    <Button
-                      variant={payingOnly ? 'default' : 'ghost'}
-                      size="sm"
-                      className="h-7 text-xs"
-                      onClick={() => {
-                        setPayingOnly(!payingOnly)
-                        setPage(1)
-                      }}
-                    >
-                      Paying
-                    </Button>
-                    <Button
-                      variant={trialingOnly ? 'default' : 'ghost'}
-                      size="sm"
-                      className="h-7 text-xs"
-                      onClick={() => {
-                        setTrialingOnly(!trialingOnly)
-                        setPage(1)
-                      }}
-                    >
-                      Trialing
-                    </Button>
-                    <Button
-                      variant={atRiskOnly ? 'default' : 'ghost'}
-                      size="sm"
-                      className="h-7 text-xs"
-                      onClick={() => {
-                        setAtRiskOnly(!atRiskOnly)
-                        setPage(1)
-                      }}
-                    >
-                      At Risk
-                    </Button>
                   </div>
 
                   <div className="flex items-center gap-1 bg-muted/50 p-1 rounded-lg">
@@ -306,6 +287,10 @@ export default function CustomersPage() {
                       </Button>
                     ))}
                   </div>
+
+                  <p className="text-xs text-muted-foreground">
+                    Lifecycle reflects current customer state. At-risk customers are still paying customers.
+                  </p>
                 </div>
               </div>
             </div>
@@ -318,6 +303,9 @@ export default function CustomersPage() {
                     <th className="px-6 py-3 text-left text-xs font-mono uppercase tracking-wider text-muted-foreground">
                       Customer
                     </th>
+                    <th className="px-6 py-3 text-left text-xs font-mono uppercase tracking-wider text-muted-foreground">
+                      Lifecycle
+                    </th>
                     <th className="px-6 py-3 text-right text-xs font-mono uppercase tracking-wider text-muted-foreground">
                       MRR
                     </th>
@@ -325,13 +313,10 @@ export default function CustomersPage() {
                       LTV
                     </th>
                     <th className="px-6 py-3 text-left text-xs font-mono uppercase tracking-wider text-muted-foreground">
-                      Plan
-                    </th>
-                    <th className="px-6 py-3 text-center text-xs font-mono uppercase tracking-wider text-muted-foreground">
-                      Status
+                      Subscriptions
                     </th>
                     <th className="px-6 py-3 text-right text-xs font-mono uppercase tracking-wider text-muted-foreground">
-                      First Charge
+                      Last Charge
                     </th>
                   </tr>
                 </thead>
@@ -368,8 +353,15 @@ export default function CustomersPage() {
                               <p className="text-xs text-muted-foreground">
                                 {customer.email || customer.platformId}
                               </p>
+                              <p className="text-xs text-muted-foreground mt-0.5">
+                                {customer.planName || 'No dominant plan'}
+                                {customer.country ? ` · ${customer.country}` : ''}
+                              </p>
                             </div>
                           </div>
+                        </td>
+                        <td className="px-6 py-4">
+                          <CustomerStateBadges customer={customer} />
                         </td>
                         <td className="px-6 py-4 text-right">
                           <span className="text-sm font-mono font-medium">
@@ -382,25 +374,20 @@ export default function CustomersPage() {
                           </span>
                         </td>
                         <td className="px-6 py-4">
-                          <span className="text-sm">
-                            {customer.planName || '—'}
-                          </span>
-                        </td>
-                        <td className="px-6 py-4 text-center">
-                          <Badge
-                            variant={customer.status === 'active' ? 'default' : 'secondary'}
-                            className={cn(
-                              "text-xs",
-                              customer.status === 'active' && "bg-green-500/10 text-green-600 dark:text-green-400 border-green-500/20",
-                              customer.status === 'churned' && "bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/20"
-                            )}
-                          >
-                            {customer.status}
-                          </Badge>
+                          <div className="text-sm">
+                            <p className="font-medium">{customer.subscriptionCount} total</p>
+                            <p className="text-xs text-muted-foreground mt-0.5">
+                              {customer.payingSubscriptionCount || 0} paying
+                              {' · '}
+                              {customer.trialingSubscriptionCount || 0} trialing
+                              {' · '}
+                              {customer.atRiskSubscriptionCount || 0} at risk
+                            </p>
+                          </div>
                         </td>
                         <td className="px-6 py-4 text-right">
                           <span className="text-sm text-muted-foreground">
-                            {formatDate(customer.firstChargeAt)}
+                            {formatDate(customer.lastChargeAt || customer.firstChargeAt)}
                           </span>
                         </td>
                       </tr>

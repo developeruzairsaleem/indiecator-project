@@ -23,6 +23,7 @@ import {
 } from 'lucide-react'
 import { useCustomerDetail } from '@/lib/hooks/use-customer-detail'
 import { MetricCard } from '@/components/dashboard/metric-hero'
+import { CustomerStateBadges, SubscriptionStatusBadge } from '@/components/dashboard/customer-state-badges'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -74,6 +75,38 @@ function isSameDay(dateA: string | null | undefined, dateB: string | null | unde
   const a = new Date(dateA)
   const b = new Date(dateB)
   return Math.abs(a.getTime() - b.getTime()) < 24 * 60 * 60 * 1000
+}
+
+function getInvoiceDisplayPeriod(invoice: CustomerInvoice): { start: string | null; end: string | null } {
+  const periodBounds = invoice.lineItems
+    .filter((lineItem) => lineItem.isSubscription && !lineItem.isProration)
+    .reduce<{ start: number | null; end: number | null }>((acc, lineItem) => {
+      const startTime = lineItem.periodStart ? new Date(lineItem.periodStart).getTime() : null
+      const endTime = lineItem.periodEnd ? new Date(lineItem.periodEnd).getTime() : null
+
+      return {
+        start:
+          startTime !== null && !Number.isNaN(startTime)
+            ? acc.start === null ? startTime : Math.min(acc.start, startTime)
+            : acc.start,
+        end:
+          endTime !== null && !Number.isNaN(endTime)
+            ? acc.end === null ? endTime : Math.max(acc.end, endTime)
+            : acc.end,
+      }
+    }, { start: null, end: null })
+
+  if (periodBounds.start !== null || periodBounds.end !== null) {
+    return {
+      start: periodBounds.start !== null ? new Date(periodBounds.start).toISOString() : null,
+      end: periodBounds.end !== null ? new Date(periodBounds.end).toISOString() : null,
+    }
+  }
+
+  return {
+    start: invoice.periodStart,
+    end: invoice.periodEnd,
+  }
 }
 
 // ============================================================================
@@ -153,7 +186,13 @@ function buildGroupedTimeline(
     const matchingMovement = movements.find(m => {
       if (consumedMovementIds.has(m.id)) return false
       const movSubPlatformId = subIdToPlatformId.get(m.subscriptionId)
-      return movSubPlatformId === inv.subscriptionPlatformId && isSameDay(m.date, inv.invoiceDate)
+      if (movSubPlatformId !== inv.subscriptionPlatformId || !isSameDay(m.date, inv.invoiceDate)) {
+        return false
+      }
+
+      // Lifecycle drops like CHURN/status-side CONTRACTION should remain standalone timeline events,
+      // even if they happen on the same day as an invoice.
+      return m.source !== 'status' && m.type !== 'CHURN'
     })
 
     if (matchingCharge) consumedChargeIds.add(matchingCharge.id)
@@ -313,6 +352,7 @@ function GroupedEventCard({ event }: { event: GroupedEvent }) {
   const config = eventConfig[event.eventType]
   const Icon = config.icon
   const { invoice, charge, movement } = event
+  const invoiceDisplayPeriod = invoice ? getInvoiceDisplayPeriod(invoice) : null
 
   const isFailed = charge?.status === 'failed'
   const isRefund = charge?.type === 'refund'
@@ -399,9 +439,9 @@ function GroupedEventCard({ event }: { event: GroupedEvent }) {
         )}
 
         {/* Billing period */}
-        {invoice?.periodStart && invoice?.periodEnd && (
+        {invoiceDisplayPeriod?.start && invoiceDisplayPeriod?.end && (
           <p className="text-xs text-muted-foreground mt-0.5">
-            Period: {formatDate(invoice.periodStart)} – {formatDate(invoice.periodEnd)}
+            Period: {formatDate(invoiceDisplayPeriod.start)} – {formatDate(invoiceDisplayPeriod.end)}
           </p>
         )}
 
@@ -441,8 +481,6 @@ function SubscriptionCard({
   subscription: CustomerSubscription
   movements: CustomerMrrMovement[]
 }) {
-  const isActive = ['active', 'trialing', 'past_due'].includes(subscription.status)
-
   // Find the most recent plan change for this subscription
   const subMovements = movements.filter(m => m.subscriptionId === subscription.id)
   const lastPlanChange = subMovements.find(m =>
@@ -453,15 +491,7 @@ function SubscriptionCard({
     <div className="p-3 border border-border rounded-lg">
       <div className="flex items-center justify-between mb-2">
         <span className="text-sm font-medium">{subscription.planName || 'Unknown Plan'}</span>
-        <Badge
-          variant="secondary"
-          className={cn(
-            "text-xs",
-            isActive ? "bg-green-500/10 text-green-600 dark:text-green-400" : "bg-zinc-500/10 text-zinc-600 dark:text-zinc-400"
-          )}
-        >
-          {subscription.status}
-        </Badge>
+        <SubscriptionStatusBadge status={subscription.status} />
       </div>
       <div className="space-y-1">
         <div className="flex justify-between text-xs">
@@ -486,6 +516,12 @@ function SubscriptionCard({
           <div className="flex justify-between text-xs">
             <span className="text-muted-foreground">Billing period</span>
             <span>{formatDate(subscription.currentPeriodStart)} – {formatDate(subscription.currentPeriodEnd)}</span>
+          </div>
+        )}
+        {subscription.trialEnd && subscription.status === 'trialing' && (
+          <div className="flex justify-between text-xs">
+            <span className="text-muted-foreground">Trial ends</span>
+            <span>{formatDate(subscription.trialEnd)}</span>
           </div>
         )}
         {subscription.canceledAt && (
@@ -595,41 +631,24 @@ export default function CustomerDetailPage() {
             {(customer.name || customer.email || '?').charAt(0).toUpperCase()}
           </div>
           <div>
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-3 flex-wrap">
               <h1 className="text-2xl font-bold tracking-tight">
                 {customer.name || customer.email || 'Unknown Customer'}
               </h1>
-              <Badge
-                variant="secondary"
-                className={cn(
-                  "text-xs",
-                  customer.status === 'active' && "bg-green-500/10 text-green-600 dark:text-green-400 border-green-500/20",
-                  customer.status === 'churned' && "bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/20"
-                )}
-              >
-                {customer.status}
-              </Badge>
             </div>
-            <div className="flex items-center gap-2 mt-1">
-              {customer.isPaying && (
-                <Badge variant="outline" className="text-xs border-blue-500/30 text-blue-600 dark:text-blue-400">
-                  Paying
-                </Badge>
-              )}
-              {customer.isTrialing && (
-                <Badge variant="outline" className="text-xs border-amber-500/30 text-amber-600 dark:text-amber-400">
-                  Trialing
-                </Badge>
-              )}
-              {customer.isAtRisk && (
-                <Badge variant="outline" className="text-xs border-orange-500/30 text-orange-600 dark:text-orange-400">
-                  At Risk
-                </Badge>
-              )}
-            </div>
+            <CustomerStateBadges customer={customer} className="mt-2" />
             {customer.name && customer.email && (
               <p className="text-sm text-muted-foreground mt-0.5">{customer.email}</p>
             )}
+            <p className="text-xs text-muted-foreground mt-1">
+              {customer.payingSubscriptionCount || 0} paying
+              {' · '}
+              {customer.trialingSubscriptionCount || 0} trialing
+              {' · '}
+              {customer.atRiskSubscriptionCount || 0} at risk
+              {' · '}
+              {customer.subscriptionCount} total subscriptions
+            </p>
             <p className="text-xs text-muted-foreground mt-0.5 font-mono">{customer.platformId}</p>
           </div>
         </div>
@@ -642,7 +661,7 @@ export default function CustomerDetailPage() {
       )}
 
       {/* Metric Cards */}
-      <div className="grid gap-4 md:grid-cols-4">
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-6">
         <MetricCard
           title="Current MRR"
           value={formatCurrency(customer.totalMrr ?? customer.mrr)}
@@ -652,12 +671,20 @@ export default function CustomerDetailPage() {
           value={formatCurrency(customer.ltv)}
         />
         <MetricCard
-          title="Subscriptions"
-          value={customer.subscriptionCount}
+          title="Paying Subs"
+          value={customer.payingSubscriptionCount || 0}
         />
         <MetricCard
-          title="Customer Since"
-          value={formatRelativeDate(customerSince)}
+          title="Trialing Subs"
+          value={customer.trialingSubscriptionCount || 0}
+        />
+        <MetricCard
+          title="At-Risk Subs"
+          value={customer.atRiskSubscriptionCount || 0}
+        />
+        <MetricCard
+          title="Total Subs"
+          value={customer.subscriptionCount}
         />
       </div>
 
@@ -682,6 +709,34 @@ export default function CustomerDetailPage() {
 
         {/* Right: Sidebar */}
         <div className="space-y-6">
+          <div className="p-6 bg-card border border-border rounded-lg">
+            <h3 className="text-sm font-medium text-muted-foreground uppercase tracking-wider mb-4">
+              Lifecycle
+            </h3>
+            <CustomerStateBadges customer={customer} />
+            <div className="mt-4 space-y-2 text-sm">
+              <div className="flex items-center justify-between">
+                <span className="text-muted-foreground">Primary revenue state</span>
+                <span className="font-medium">
+                  {customer.isAtRisk ? 'At risk' : customer.isPaying ? 'Paying' : customer.isTrialing ? 'Trialing' : 'Churned'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-muted-foreground">Customer since</span>
+                <span className="font-medium">{formatRelativeDate(customerSince)}</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-muted-foreground">Ledger health</span>
+                <span className={cn(
+                  'font-medium',
+                  customer.hasLedgerGap ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'
+                )}>
+                  {customer.hasLedgerGap ? 'Needs review' : 'In sync'}
+                </span>
+              </div>
+            </div>
+          </div>
+
           {/* Customer Info */}
           <div className="p-6 bg-card border border-border rounded-lg">
             <h3 className="text-sm font-medium text-muted-foreground uppercase tracking-wider mb-4">

@@ -40,6 +40,20 @@ function normalizeSort(sort) {
   }
 }
 
+function normalizeCustomerStateFilter(state) {
+  switch (state) {
+    case "paying":
+    case "trialing":
+    case "at_risk":
+    case "churned":
+    case "needs_review":
+      return state;
+    case "all":
+    default:
+      return "all";
+  }
+}
+
 function buildOrderBySql(sort) {
   switch (normalizeSort(sort)) {
     case "mrr_asc":
@@ -290,12 +304,24 @@ async function projectCustomers(options = {}, dbClient = prisma) {
   const payingFilter = parseBooleanFilter(options.paying);
   const trialingFilter = parseBooleanFilter(options.trialing);
   const atRiskFilter = parseBooleanFilter(options.atRisk);
+  const stateFilter = normalizeCustomerStateFilter(options.state);
   const minMrr = toFiniteNumber(options.minMrr);
   const maxMrr = toFiniteNumber(options.maxMrr);
   const minLtv = toFiniteNumber(options.minLtv);
   const maxLtv = toFiniteNumber(options.maxLtv);
 
   const filterClauses = [];
+  if (stateFilter === "paying") {
+    filterClauses.push(Prisma.sql`"isPaying" = true`);
+  } else if (stateFilter === "trialing") {
+    filterClauses.push(Prisma.sql`"isTrialing" = true`);
+  } else if (stateFilter === "at_risk") {
+    filterClauses.push(Prisma.sql`"isAtRisk" = true`);
+  } else if (stateFilter === "churned") {
+    filterClauses.push(Prisma.sql`status = 'churned'`);
+  } else if (stateFilter === "needs_review") {
+    filterClauses.push(Prisma.sql`"hasLedgerGap" = true`);
+  }
   if (status !== "all") {
     filterClauses.push(Prisma.sql`status = ${status}`);
   }
