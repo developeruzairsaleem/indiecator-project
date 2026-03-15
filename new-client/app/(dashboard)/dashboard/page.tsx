@@ -98,29 +98,21 @@ export default function DashboardPage() {
             <MetricsCard
               title="Monthly Recurring Revenue"
               value={formatCurrency(metrics.summary.mrr)}
-              change={8.3}
-              changeLabel="vs last month"
               loading={metricsLoading}
             />
             <MetricsCard
               title="Annual Run Rate"
               value={formatCurrency(metrics.summary.arr)}
-              change={8.3}
-              changeLabel="vs last month"
               loading={metricsLoading}
             />
             <MetricsCard
               title="Active Customers"
               value={metrics.summary.activeCustomers}
-              change={5.2}
-              changeLabel="vs last month"
               loading={metricsLoading}
             />
             <MetricsCard
-              title="Churn Rate"
+              title="MRR Churn Rate"
               value={`${metrics.summary.churnRate.toFixed(1)}%`}
-              change={-0.3}
-              changeLabel="vs last month"
               loading={metricsLoading}
             />
           </div>

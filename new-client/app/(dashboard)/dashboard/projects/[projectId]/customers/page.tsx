@@ -63,7 +63,7 @@ export default function ProjectCustomersPage({ params }: { params: Promise<{ pro
             loading={metricsLoading}
           />
           <MetricsCard
-            title="Churn Rate"
+            title="MRR Churn Rate"
             value={`${(metrics.summary.churnRate || 0).toFixed(1)}%`}
             loading={metricsLoading}
           />

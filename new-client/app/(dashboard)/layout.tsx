@@ -294,10 +294,10 @@ function DashboardLayoutContent({
       {/* Main Content */}
       <div className="lg:pl-56">
         {/* Top Bar */}
-        <header className="sticky top-0 z-30 h-14 border-b border-border bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60">
-          <div className="flex h-full items-center justify-between px-4 lg:px-6 gap-4">
+        <header className="sticky top-0 z-30 border-b border-border bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60">
+          <div className="flex min-h-14 flex-wrap items-center justify-between gap-3 px-4 py-2 lg:px-6">
             {/* Left side - Mobile Menu + Context Selector */}
-            <div className="flex items-center gap-3">
+            <div className="flex min-w-0 flex-1 items-center gap-3">
               <Button
                 variant="ghost"
                 size="icon"
@@ -312,7 +312,7 @@ function DashboardLayoutContent({
             </div>
 
             {/* Right side - Time Period + Actions */}
-            <div className="flex items-center gap-3">
+            <div className="ml-auto flex shrink-0 items-center gap-3">
               {/* Time Period Selector */}
               <TimePeriodSelector className="shrink-0" />
 

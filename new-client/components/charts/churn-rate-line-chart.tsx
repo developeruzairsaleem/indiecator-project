@@ -25,6 +25,18 @@ interface AggregatedData {
   periodLabel: string
 }
 
+function getStartingMrrForSnapshot(snapshot: DailySnapshot): number {
+  return Math.max(
+    0,
+    (snapshot.mrr || 0) -
+      (snapshot.newMrr || 0) -
+      (snapshot.expansionMrr || 0) -
+      (snapshot.reactivationMrr || 0) +
+      (snapshot.contractionMrr || 0) +
+      (snapshot.churnedMrr || 0)
+  )
+}
+
 function aggregateData(data: DailySnapshot[], granularity: TimeGranularity): AggregatedData[] {
   if (!data || data.length === 0) return []
 
@@ -57,9 +69,9 @@ function aggregateData(data: DailySnapshot[], granularity: TimeGranularity): Agg
   }
 
   return Object.entries(groups).map(([key, snapshots]) => {
-    // Average the rates (not sum) for weekly/monthly aggregation
-    const total = snapshots.reduce((sum, s) => sum + (s.mrrChurnRate || 0), 0)
-    const mrrChurnRate = snapshots.length > 0 ? total / snapshots.length : 0
+    const startingMrr = snapshots.length > 0 ? getStartingMrrForSnapshot(snapshots[0]) : 0
+    const churnedMrr = snapshots.reduce((sum, s) => sum + (s.churnedMrr || 0), 0)
+    const mrrChurnRate = startingMrr > 0 ? (churnedMrr / startingMrr) * 100 : 0
 
     return {
       date: key,

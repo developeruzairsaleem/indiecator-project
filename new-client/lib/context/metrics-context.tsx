@@ -31,6 +31,8 @@ interface MetricsContextState {
   
   selectedPlanId: string | null
   setSelectedPlanId: (id: string | null) => void
+  selectedPlanName: string | null
+  setSelectedPlanName: (name: string | null) => void
   
   // Time period
   period: TimePeriod
@@ -70,6 +72,7 @@ export function MetricsProvider({ children }: MetricsProviderProps) {
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null)
   const [selectedIntegrationId, setSelectedIntegrationId] = useState<string | null>(null)
   const [selectedPlanId, setSelectedPlanId] = useState<string | null>(null)
+  const [selectedPlanName, setSelectedPlanName] = useState<string | null>(null)
   const [dateRange, setDateRange] = useState<MetricsDateRange>(() =>
     createPresetDateRange('1y')
   )
@@ -129,11 +132,14 @@ export function MetricsProvider({ children }: MetricsProviderProps) {
         }
         return 'Select Integration'
       case 'plan':
-        return selectedPlanId ? `Plan: ${selectedPlanId}` : 'Select Plan'
+        if (selectedPlanName && selectedIntegration) {
+          return `${selectedProject?.name} / ${selectedIntegration.provider.charAt(0).toUpperCase() + selectedIntegration.provider.slice(1)} / ${selectedPlanName}`
+        }
+        return selectedPlanName || 'Select Plan'
       default:
         return 'Portfolio'
     }
-  }, [scope, selectedProject, selectedIntegration, selectedPlanId])
+  }, [scope, selectedProject, selectedIntegration, selectedPlanName])
   
   // Helper to select context
   const selectContext = useCallback((
@@ -141,15 +147,12 @@ export function MetricsProvider({ children }: MetricsProviderProps) {
     ids?: { projectId?: string; integrationId?: string; planId?: string }
   ) => {
     setScope(newScope)
-    
-    if (ids?.projectId) {
-      setSelectedProjectId(ids.projectId)
-    }
-    if (ids?.integrationId) {
-      setSelectedIntegrationId(ids.integrationId)
-    }
-    if (ids?.planId) {
-      setSelectedPlanId(ids.planId)
+
+    setSelectedProjectId(ids?.projectId || null)
+    setSelectedIntegrationId(ids?.integrationId || null)
+    setSelectedPlanId(ids?.planId || null)
+    if (!ids?.planId) {
+      setSelectedPlanName(null)
     }
   }, [])
   
@@ -162,6 +165,8 @@ export function MetricsProvider({ children }: MetricsProviderProps) {
     setSelectedIntegrationId,
     selectedPlanId,
     setSelectedPlanId,
+    selectedPlanName,
+    setSelectedPlanName,
     period,
     dateRange,
     setPeriod,

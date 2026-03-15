@@ -797,6 +797,28 @@ export interface Plan {
   interval: string
   mrr: number
   subscriptionCount: number
+  isActive?: boolean
+  integrationId?: string
+  integrationProvider?: string
+  projectId?: string
+  projectName?: string
+}
+
+export interface PlanLookupOptions {
+  projectId?: string | null
+  integrationId?: string | null
+}
+
+function buildPlanLookupParams(options?: PlanLookupOptions): string {
+  const params = new URLSearchParams()
+  if (options?.projectId) params.set('projectId', options.projectId)
+  if (options?.integrationId) params.set('integrationId', options.integrationId)
+  const query = params.toString()
+  return query ? `?${query}` : ''
+}
+
+export async function getAvailablePlans(token: string, options?: PlanLookupOptions): Promise<{ plans: Plan[] }> {
+  return fetchAPI<{ plans: Plan[] }>(`/api/metrics/plans${buildPlanLookupParams(options)}`, { token })
 }
 
 export async function getIntegrationPlans(token: string, integrationId: string): Promise<{ plans: Plan[] }> {

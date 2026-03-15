@@ -23,6 +23,7 @@
 const prisma = require("../lib/prisma");
 const { subDays } = require("date-fns");
 const { aggregateMovements } = require("./mrrMovement");
+const { calculateChurnedMrrRateForRange } = require("./grossChurn");
 
 const RETRYABLE_PRISMA_ERROR_CODES = new Set(["P1001", "P1017", "P2024"]);
 
@@ -487,23 +488,42 @@ async function calculateDailySnapshot(integrationId, date) {
   const reactivationMrrNet = movements.reactivationMrrNet;
 
   // === 4. CALCULATE CUSTOMER CHANGES ===
-  // New/churned based on day-over-day active customer set.
-  const yesterdayCustomerIds = stateYesterday.activeCustomerIds;
+  // Use gross customer movements from the canonical ledger so same-day new/churn
+  // customers are preserved in history instead of disappearing in net day-end sets.
+  const customerMovementRows = await prisma.mrrMovement.findMany({
+    where: {
+      integrationId,
+      date: { gte: dayStart, lte: dayEnd },
+      type: { in: ["NEW", "CHURN"] },
+    },
+    select: {
+      type: true,
+      subscription: {
+        select: {
+          customerId: true,
+        },
+      },
+    },
+  });
 
-  let newCustomers = 0;
-  let churnedCustomers = 0;
+  const newCustomerIds = new Set();
+  const churnedCustomerIds = new Set();
 
-  for (const customerId of activeCustomerIds) {
-    if (!yesterdayCustomerIds.has(customerId)) {
-      newCustomers++;
+  for (const row of customerMovementRows) {
+    const customerId = row.subscription?.customerId;
+    if (!customerId) continue;
+
+    if (row.type === "NEW") {
+      newCustomerIds.add(customerId);
+    }
+
+    if (row.type === "CHURN") {
+      churnedCustomerIds.add(customerId);
     }
   }
 
-  for (const customerId of yesterdayCustomerIds) {
-    if (!activeCustomerIds.has(customerId)) {
-      churnedCustomers++;
-    }
-  }
+  const newCustomers = newCustomerIds.size;
+  const churnedCustomers = churnedCustomerIds.size;
 
   // === 5. CALCULATE NEW & CHURNED SUBSCRIPTIONS ===
   // Count NEW MrrMovement records for this day
@@ -552,15 +572,14 @@ async function calculateDailySnapshot(integrationId, date) {
   });
 
   // === 6. CALCULATE RATES ===
-  const yesterdayActiveCustomers = stateYesterday.activeCustomerIds.size;
   const yesterdayMrr = stateYesterday.mrr;
 
-  const churnRate =
-    yesterdayActiveCustomers > 0
-      ? (churnedCustomers / yesterdayActiveCustomers) * 100
-      : 0;
-
-  const mrrChurnRate = yesterdayMrr > 0 ? (churnedMrr / yesterdayMrr) * 100 : 0;
+  const { churnRate, mrrChurnRate } = await calculateChurnedMrrRateForRange(
+    [integrationId],
+    dayStart,
+    dayEnd,
+    prisma
+  );
 
   const arpu = activeCustomers > 0 ? Math.round(mrr / activeCustomers) : 0;
 
@@ -719,6 +738,8 @@ async function getProjectMetrics(projectId, startDate, endDate) {
         expansionSubscriptions: 0,
         contractionSubscriptions: 0,
         reactivationSubscriptions: 0,
+        __startingMrrBase: 0,
+        __grossLostMrr: 0,
       });
     }
 
@@ -743,19 +764,29 @@ async function getProjectMetrics(projectId, startDate, endDate) {
     agg.expansionSubscriptions += snapshot.expansionSubscriptions;
     agg.contractionSubscriptions += snapshot.contractionSubscriptions;
     agg.reactivationSubscriptions += snapshot.reactivationSubscriptions;
+    const previousMrr =
+      snapshot.mrr -
+      snapshot.newMrr -
+      snapshot.expansionMrr -
+      snapshot.reactivationMrr +
+      snapshot.contractionMrr +
+      snapshot.churnedMrr;
+    agg.__startingMrrBase += Math.max(0, previousMrr);
+    agg.__grossLostMrr +=
+      Math.max(0, previousMrr) * (Number(snapshot.mrrChurnRate || 0) / 100);
   }
 
   // Calculate derived metrics and convert to array
   return Array.from(byDate.values()).map((agg) => {
-    // Derive previous day's values by reversing today's movements
-    const previousMrr = agg.mrr - agg.newMrr - agg.expansionMrr - agg.reactivationMrr + agg.contractionMrr + agg.churnedMrr;
-    const previousCustomers = agg.activeCustomers + agg.churnedCustomers - agg.newCustomers;
+    const derivedMrrChurnRate =
+      agg.__startingMrrBase > 0
+        ? (agg.__grossLostMrr / agg.__startingMrrBase) * 100
+        : 0;
+    const { __startingMrrBase, __grossLostMrr, ...rest } = agg;
     return {
-      ...agg,
-      churnRate: previousCustomers > 0
-        ? (agg.churnedCustomers / previousCustomers) * 100
-        : 0,
-      mrrChurnRate: previousMrr > 0 ? (agg.churnedMrr / previousMrr) * 100 : 0,
+      ...rest,
+      churnRate: derivedMrrChurnRate,
+      mrrChurnRate: derivedMrrChurnRate,
       arpu: agg.activeCustomers > 0 ? Math.round(agg.mrr / agg.activeCustomers) : 0,
     };
   });

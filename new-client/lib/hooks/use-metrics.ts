@@ -8,6 +8,7 @@ import {
   getProjectMetrics,
   getIntegrationMetrics,
   getPlanMetrics,
+  getAvailablePlans,
   getIntegrationPlans,
   type MetricsSummary,
   type MrrMovementSummary,
@@ -297,6 +298,57 @@ export function useIntegrationPlans(integrationId: string): UseIntegrationPlansR
       fetchingRef.current = false
     }
   }, [integrationId])
+
+  useEffect(() => {
+    fetchPlans()
+  }, [fetchPlans])
+
+  return {
+    plans,
+    isLoading,
+    error,
+    refresh: fetchPlans,
+  }
+}
+
+interface UseAvailablePlansReturn {
+  plans: Plan[]
+  isLoading: boolean
+  error: Error | null
+  refresh: () => Promise<void>
+}
+
+export function useAvailablePlans(): UseAvailablePlansReturn {
+  const [plans, setPlans] = useState<Plan[]>([])
+  const [isLoading, setIsLoading] = useState(true)
+  const [error, setError] = useState<Error | null>(null)
+  const fetchingRef = useRef(false)
+
+  const fetchPlans = useCallback(async () => {
+    if (fetchingRef.current) return
+    fetchingRef.current = true
+
+    try {
+      setIsLoading(true)
+      setError(null)
+
+      const supabase = createClient()
+      const { data: { session } } = await supabase.auth.getSession()
+
+      if (!session?.access_token) {
+        setPlans([])
+        return
+      }
+
+      const result = await getAvailablePlans(session.access_token)
+      setPlans(result.plans)
+    } catch (err) {
+      setError(err instanceof Error ? err : new Error('Failed to fetch plans'))
+    } finally {
+      setIsLoading(false)
+      fetchingRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
     fetchPlans()

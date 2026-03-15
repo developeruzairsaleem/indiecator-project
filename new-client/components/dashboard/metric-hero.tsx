@@ -1,13 +1,11 @@
 'use client'
 
-import { TrendingUp, TrendingDown, Info } from 'lucide-react'
+import { Info } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 interface MetricHeroProps {
   title: string
   value: string | number
-  change?: number
-  changeLabel?: string
   subtitle?: string
   info?: string
   className?: string
@@ -17,15 +15,11 @@ interface MetricHeroProps {
 export function MetricHero({
   title,
   value,
-  change,
-  changeLabel = 'vs last period',
   subtitle,
   info,
   className,
   valueClassName,
 }: MetricHeroProps) {
-  const isPositive = change !== undefined && change >= 0
-  
   return (
     <div className={cn("relative", className)}>
       {/* Title */}
@@ -51,26 +45,6 @@ export function MetricHero({
         {value}
       </p>
       
-      {/* Change Indicator */}
-      {change !== undefined && (
-        <div className="flex items-center gap-2 mt-3">
-          <div className={cn(
-            "flex items-center gap-1 px-2 py-1 rounded-md text-sm font-medium",
-            isPositive 
-              ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400" 
-              : "bg-destructive/10 text-destructive"
-          )}>
-            {isPositive ? (
-              <TrendingUp className="h-4 w-4" />
-            ) : (
-              <TrendingDown className="h-4 w-4" />
-            )}
-            {isPositive ? '+' : ''}{change.toFixed(1)}%
-          </div>
-          <span className="text-sm text-muted-foreground">{changeLabel}</span>
-        </div>
-      )}
-      
       {/* Subtitle */}
       {subtitle && (
         <p className="text-sm text-muted-foreground mt-2">{subtitle}</p>
@@ -83,7 +57,6 @@ export function MetricHero({
 interface MetricCardProps {
   title: string
   value: string | number
-  change?: number
   icon?: React.ReactNode
   className?: string
 }
@@ -91,12 +64,9 @@ interface MetricCardProps {
 export function MetricCard({
   title,
   value,
-  change,
   icon,
   className,
 }: MetricCardProps) {
-  const isPositive = change !== undefined && change >= 0
-  
   return (
     <div className={cn(
       "p-4 bg-card border border-border rounded-lg",
@@ -111,14 +81,6 @@ export function MetricCard({
         )}
       </div>
       <p className="text-2xl font-bold">{value}</p>
-      {change !== undefined && (
-        <p className={cn(
-          "text-xs font-medium mt-1",
-          isPositive ? "text-emerald-600 dark:text-emerald-400" : "text-destructive"
-        )}>
-          {isPositive ? '+' : ''}{change.toFixed(1)}%
-        </p>
-      )}
     </div>
   )
 }

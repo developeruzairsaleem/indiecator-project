@@ -133,7 +133,7 @@ export default function ProjectPage({ params }: { params: Promise<{ projectId: s
             <MetricsCard title="Monthly Recurring Revenue" value={formatCurrency(summary.mrr)} loading={metricsLoading} />
             <MetricsCard title="Annual Run Rate" value={formatCurrency(summary.arr)} loading={metricsLoading} />
             <MetricsCard title="Active Customers" value={summary.activeCustomers} loading={metricsLoading} />
-            <MetricsCard title="Churn Rate" value={`${summary.churnRate.toFixed(1)}%`} loading={metricsLoading} />
+            <MetricsCard title="MRR Churn Rate" value={`${summary.churnRate.toFixed(1)}%`} loading={metricsLoading} />
           </div>
 
           <div className="rounded-lg border border-border bg-card p-6">

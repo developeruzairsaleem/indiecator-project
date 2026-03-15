@@ -72,8 +72,6 @@ export default function ArpuPage() {
                 title="ARPU"
                 value={formatCurrency(data.summary.arpu)}
                 subtitle="MRR / Active customers"
-                change={data.comparison.arpuDeltaPct}
-                changeLabel="vs previous period"
                 info="Average Revenue Per User uses active customers (paying + trialing) as denominator."
               />
             </div>
@@ -83,8 +81,6 @@ export default function ArpuPage() {
                 title="ARPPU"
                 value={formatCurrency(data.summary.arppu)}
                 subtitle="MRR / Paying customers"
-                change={data.comparison.arppuDeltaPct}
-                changeLabel="vs previous period"
                 info="Average Revenue Per Paying User isolates revenue efficiency among paying customers only."
               />
             </div>

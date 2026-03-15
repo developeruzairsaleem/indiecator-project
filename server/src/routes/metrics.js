@@ -24,6 +24,7 @@ const {
   buildComparison: buildArpuComparison,
 } = require("../services/arpuAnalytics");
 const { getLtvAnalytics } = require("../services/ltvAnalytics");
+const { calculateChurnedMrrRateForRange } = require("../services/grossChurn");
 
 // ============================================================================
 // Shared Helpers
@@ -293,6 +294,7 @@ function groupSnapshotsByDate(snapshots) {
         grossRevenue: 0, netRevenue: 0, fees: 0, refunds: 0,
         newMrr: 0, expansionMrr: 0, contractionMrr: 0, churnedMrr: 0, reactivationMrr: 0,
         newSubscriptions: 0, newCustomers: 0, churnedCustomers: 0, churnedSubscriptions: 0, expansionSubscriptions: 0, contractionSubscriptions: 0, reactivationSubscriptions: 0,
+        __startingMrrBase: 0, __grossLostMrr: 0,
       };
     }
     const d = byDate[dateKey];
@@ -322,35 +324,91 @@ function groupSnapshotsByDate(snapshots) {
     d.expansionSubscriptions += s.expansionSubscriptions || 0;
     d.contractionSubscriptions += s.contractionSubscriptions || 0;
     d.reactivationSubscriptions += s.reactivationSubscriptions || 0;
+    const previousMrr =
+      Number(s.mrr || 0) -
+      Number(s.newMrr || 0) -
+      Number(s.expansionMrr || 0) -
+      Number(s.reactivationMrr || 0) +
+      Number(s.contractionMrr || 0) +
+      Number(s.churnedMrr || 0);
+    const rate = Number(s.mrrChurnRate || s.churnRate || 0);
+    d.__startingMrrBase += Math.max(0, previousMrr);
+    d.__grossLostMrr += Math.max(0, previousMrr) * (rate / 100);
   }
 
-  // Derive mrrChurnRate per day from aggregated values (can't sum rates across integrations)
   const result = Object.values(byDate);
   for (const d of result) {
-    const previousMrr = d.mrr - d.newMrr - d.expansionMrr - d.reactivationMrr + d.contractionMrr + d.churnedMrr;
-    d.mrrChurnRate = previousMrr > 0 ? (d.churnedMrr / previousMrr) * 100 : 0;
+    d.mrrChurnRate =
+      d.__startingMrrBase > 0 ? (d.__grossLostMrr / d.__startingMrrBase) * 100 : 0;
+    d.churnRate = d.mrrChurnRate;
+    delete d.__startingMrrBase;
+    delete d.__grossLostMrr;
   }
   return result.sort((a, b) => a.date.localeCompare(b.date));
 }
 
-/** Calculate weighted churn rates from latest snapshots (for multi-integration routes) */
-function calculateWeightedChurnRates(latestSnapshots) {
-  const totalChurnedCustomers = latestSnapshots.reduce((sum, s) => sum + (s.churnedCustomers || 0), 0);
-  const totalYesterdayActive = latestSnapshots.reduce((sum, s) => {
-    return sum + (s.activeCustomers || 0) + (s.churnedCustomers || 0) - (s.newCustomers || 0);
-  }, 0);
-  const churnRate = totalYesterdayActive > 0
-    ? (totalChurnedCustomers / totalYesterdayActive) * 100 : 0;
+function calculatePreviousMrrBase(snapshot) {
+  return Math.max(
+    0,
+    Number(snapshot.mrr || 0) -
+      Number(snapshot.newMrr || 0) -
+      Number(snapshot.expansionMrr || 0) -
+      Number(snapshot.reactivationMrr || 0) +
+      Number(snapshot.contractionMrr || 0) +
+      Number(snapshot.churnedMrr || 0)
+  );
+}
 
-  const totalChurnedMrr = latestSnapshots.reduce((sum, s) => sum + (s.churnedMrr || 0), 0);
-  const totalPreviousMrr = latestSnapshots.reduce((sum, s) => {
-    return sum + (s.mrr || 0) - (s.newMrr || 0) - (s.expansionMrr || 0) - (s.reactivationMrr || 0)
-      + (s.contractionMrr || 0) + (s.churnedMrr || 0);
-  }, 0);
-  const mrrChurnRate = totalPreviousMrr > 0
-    ? (totalChurnedMrr / totalPreviousMrr) * 100 : 0;
+/** Calculate churn rates for the selected period. */
+function calculatePeriodChurnRates(snapshots) {
+  if (!snapshots || snapshots.length === 0) {
+    return { churnRate: 0, mrrChurnRate: 0 };
+  }
 
-  return { churnRate, mrrChurnRate };
+  const bySeries = new Map();
+  for (const snapshot of snapshots) {
+    const seriesKey = snapshot.integrationId || "__single__";
+    if (!bySeries.has(seriesKey)) {
+      bySeries.set(seriesKey, []);
+    }
+    bySeries.get(seriesKey).push(snapshot);
+  }
+
+  let totalLostMrr = 0;
+  let totalStartingMrr = 0;
+
+  for (const series of bySeries.values()) {
+    const sortedSeries = [...series].sort(
+      (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()
+    );
+
+    totalLostMrr += sortedSeries.reduce((sum, snapshot) => {
+      const previousMrr = calculatePreviousMrrBase(snapshot);
+      const rate = Number(snapshot.mrrChurnRate || snapshot.churnRate || 0);
+      return sum + previousMrr * (rate / 100);
+    }, 0);
+
+    const startingMrrBase = sortedSeries.length
+      ? calculatePreviousMrrBase(sortedSeries[0])
+      : 0;
+
+    totalStartingMrr += startingMrrBase || 0;
+  }
+
+  const derivedMrrChurnRate =
+    totalStartingMrr > 0 ? (totalLostMrr / totalStartingMrr) * 100 : 0;
+
+  return {
+    churnRate: derivedMrrChurnRate,
+    mrrChurnRate: derivedMrrChurnRate,
+  };
+}
+
+async function calculateSummaryChurnRatesForRange(integrationIds, start, end) {
+  if (!integrationIds?.length) {
+    return { churnRate: 0, mrrChurnRate: 0 };
+  }
+  return calculateChurnedMrrRateForRange(integrationIds, start, end, prisma);
 }
 
 /** Build a map of subscriptionPlatformId -> billing interval for cashflow routes */
@@ -521,7 +579,11 @@ router.get("/portfolio", authMiddleware, async (req, res) => {
 
     // Derived metrics
     summary.arpu = summary.activeCustomers > 0 ? Math.round(summary.mrr / summary.activeCustomers) : 0;
-    const { churnRate, mrrChurnRate } = calculateWeightedChurnRates(latestSnapshots);
+    const { churnRate, mrrChurnRate } = await calculateSummaryChurnRatesForRange(
+      integrationIds,
+      start,
+      end
+    );
     summary.churnRate = churnRate;
     summary.mrrChurnRate = mrrChurnRate;
     Object.assign(summary, sumPeriodRevenue(historySnapshots));
@@ -1653,7 +1715,11 @@ router.get("/project/:projectId", authMiddleware, async (req, res) => {
 
     // Derived metrics
     summary.arpu = summary.activeCustomers > 0 ? Math.round(summary.mrr / summary.activeCustomers) : 0;
-    const { churnRate, mrrChurnRate } = calculateWeightedChurnRates(latestSnapshots);
+    const { churnRate, mrrChurnRate } = await calculateSummaryChurnRatesForRange(
+      integrationIds,
+      start,
+      end
+    );
     summary.churnRate = churnRate;
     summary.mrrChurnRate = mrrChurnRate;
     Object.assign(summary, sumPeriodRevenue(historySnapshots));
@@ -1709,8 +1775,8 @@ router.get("/integration/:integrationId", authMiddleware, async (req, res) => {
       payingSubscriptions: latestSnapshot.payingSubscriptions || 0,
       trialingSubscriptions: latestSnapshot.trialingSubscriptions || 0,
       atRiskSubscriptions: latestSnapshot.atRiskSubscriptions || 0,
-      churnRate: latestSnapshot.churnRate || 0,
-      mrrChurnRate: latestSnapshot.mrrChurnRate || 0,
+      churnRate: 0,
+      mrrChurnRate: 0,
       arpu: latestSnapshot.activeCustomers > 0 ? Math.round(latestSnapshot.mrr / latestSnapshot.activeCustomers) : 0,
       netRevenue: 0, grossRevenue: 0, fees: 0, refunds: 0,
     } : {
@@ -1726,6 +1792,14 @@ router.get("/integration/:integrationId", authMiddleware, async (req, res) => {
       where: { integrationId, date: { gte: start, lte: end } },
       orderBy: { date: 'asc' },
     });
+
+    const { churnRate, mrrChurnRate } = await calculateSummaryChurnRatesForRange(
+      [integrationId],
+      start,
+      end
+    );
+    summary.churnRate = churnRate;
+    summary.mrrChurnRate = mrrChurnRate;
 
     // Revenue: sum across the period
     Object.assign(summary, sumPeriodRevenue(historySnapshots));
@@ -1979,11 +2053,6 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
     movement.netMrr = movement.newMrr + movement.expansionMrr + movement.reactivationMrr
       - movement.contractionMrr - movement.churnedMrr;
 
-    // Calculate churn rates based on movements
-    if (currentMrr > 0) {
-      summary.mrrChurnRate = (movement.churnedMrr / currentMrr) * 100;
-    }
-
     // Get historical charges for this price to populate cashflow data
     const historicalCharges = await prisma.charge.findMany({
       where: {
@@ -2190,7 +2259,7 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
       historyByDate[dateKey].mrr = Math.max(0, runningMrr);
       historyByDate[dateKey].arr = historyByDate[dateKey].mrr * 12;
 
-      // Derive mrrChurnRate from this day's values
+      // Derive cancellation MRR churn from this day's starting plan MRR.
       const d = historyByDate[dateKey];
       const previousMrr = d.mrr - d.newMrr - d.expansionMrr - d.reactivationMrr + d.contractionMrr + d.churnedMrr;
       d.mrrChurnRate = previousMrr > 0 ? (d.churnedMrr / previousMrr) * 100 : 0;
@@ -2475,6 +2544,10 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
       }));
     }
 
+    const { churnRate, mrrChurnRate } = calculatePeriodChurnRates(history);
+    summary.churnRate = churnRate;
+    summary.mrrChurnRate = mrrChurnRate;
+
     res.json({
       plan: {
         id: price.id,
@@ -2494,6 +2567,157 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
   }
 });
 
+async function buildPlanSelectorPayload(userId, filters = {}) {
+  const { projectId = null, integrationId = null } = filters;
+
+  const integrationWhere = {
+    project: { userId },
+    ...(projectId ? { projectId } : {}),
+    ...(integrationId ? { id: integrationId } : {}),
+  };
+
+  const integrations = await prisma.integration.findMany({
+    where: integrationWhere,
+    select: {
+      id: true,
+      provider: true,
+      projectId: true,
+      project: { select: { name: true } },
+    },
+  });
+
+  if (integrations.length === 0) {
+    return [];
+  }
+
+  const integrationIds = integrations.map((integration) => integration.id);
+  const integrationMeta = new Map(
+    integrations.map((integration) => [
+      integration.id,
+      {
+        integrationId: integration.id,
+        integrationProvider: integration.provider,
+        projectId: integration.projectId,
+        projectName: integration.project.name,
+      },
+    ])
+  );
+
+  const [prices, subscriptionStats] = await Promise.all([
+    prisma.price.findMany({
+      where: {
+        integrationId: { in: integrationIds },
+      },
+      include: {
+        product: {
+          select: { id: true, name: true },
+        },
+        _count: {
+          select: {
+            subscriptions: true,
+            invoices: true,
+            invoiceLineItems: true,
+          },
+        },
+      },
+      orderBy: [{ amount: "asc" }, { createdAt: "asc" }],
+    }),
+    prisma.subscription.groupBy({
+      by: ["priceId"],
+      where: {
+        integrationId: { in: integrationIds },
+        priceId: { not: null },
+        status: { in: ["active", "trialing"] },
+      },
+      _sum: { mrr: true },
+      _count: { _all: true },
+    }),
+  ]);
+
+  const statsByPriceId = new Map(
+    subscriptionStats
+      .filter((row) => row.priceId)
+      .map((row) => [
+        row.priceId,
+        {
+          mrr: row._sum.mrr || 0,
+          subscriptionCount: row._count._all || 0,
+        },
+      ])
+  );
+
+  return prices
+    .map((price) => {
+      const meta = integrationMeta.get(price.integrationId);
+      if (!meta) return null;
+
+      const liveStats = statsByPriceId.get(price.id) || {
+        mrr: 0,
+        subscriptionCount: 0,
+      };
+      const hasHistory =
+        price._count.subscriptions > 0 ||
+        price._count.invoices > 0 ||
+        price._count.invoiceLineItems > 0;
+
+      if (!price.isActive && !hasHistory && liveStats.subscriptionCount === 0) {
+        return null;
+      }
+
+      return {
+        id: price.id,
+        name:
+          price.nickname ||
+          price.product?.name ||
+          `${price.amount / 100}/${price.interval}`,
+        productName: price.product?.name || null,
+        amount: price.amount,
+        currency: price.currency,
+        interval: price.interval,
+        mrr: liveStats.mrr,
+        subscriptionCount: liveStats.subscriptionCount,
+        isActive: price.isActive,
+        integrationId: meta.integrationId,
+        integrationProvider: meta.integrationProvider,
+        projectId: meta.projectId,
+        projectName: meta.projectName,
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => {
+      if (b.mrr !== a.mrr) return b.mrr - a.mrr;
+      if (b.subscriptionCount !== a.subscriptionCount) {
+        return b.subscriptionCount - a.subscriptionCount;
+      }
+      return a.name.localeCompare(b.name);
+    });
+}
+
+/**
+ * GET /api/metrics/plans
+ *
+ * Returns plans across the user's accessible integrations.
+ * Optional query filters:
+ * - projectId
+ * - integrationId
+ */
+router.get("/plans", authMiddleware, async (req, res) => {
+  const projectId = getSingleQueryValue(req.query.projectId) || null;
+  const integrationId = getSingleQueryValue(req.query.integrationId) || null;
+
+  try {
+    const plans = await buildPlanSelectorPayload(req.user.id, {
+      projectId,
+      integrationId,
+    });
+
+    res.json({ plans });
+  } catch (error) {
+    console.error("[API] Error fetching plan selector options:", error);
+    res.status(500).json({ error: "Failed to fetch plans" });
+  }
+});
+
 /**
  * GET /api/metrics/plans/:integrationId
  *
@@ -2504,72 +2728,20 @@ router.get("/plans/:integrationId", authMiddleware, async (req, res) => {
   const { integrationId } = req.params;
 
   try {
-    // Verify user owns this integration
     const integration = await prisma.integration.findFirst({
-      where: { id: integrationId },
-      include: {
-        project: { select: { userId: true } },
+      where: {
+        id: integrationId,
+        project: { userId: req.user.id },
       },
+      select: { id: true },
     });
 
-    if (!integration || integration.project.userId !== req.user.id) {
+    if (!integration) {
       return res.status(404).json({ error: 'Integration not found' });
     }
 
-    // Get all prices with their products and subscription counts
-    const prices = await prisma.price.findMany({
-      where: {
-        integrationId,
-        isActive: true,
-      },
-      include: {
-        product: {
-          select: { id: true, name: true },
-        },
-      },
-      orderBy: { amount: 'asc' },
-    });
-
-    // Get subscription stats for each price
-    const plansWithStats = await Promise.all(
-      prices.map(async (price) => {
-        const stats = await prisma.subscription.aggregate({
-          where: {
-            priceId: price.id,
-            status: { in: ['active', 'trialing'] },
-          },
-          _sum: { mrr: true },
-          _count: { id: true },
-        });
-
-        return {
-          id: price.id,
-          name: price.nickname || price.product?.name || `${price.amount / 100}/${price.interval}`,
-          productName: price.product?.name,
-          amount: price.amount,
-          currency: price.currency,
-          interval: price.interval,
-          mrr: stats._sum.mrr || 0,
-          subscriptionCount: stats._count.id,
-        };
-      })
-    );
-
-    // Filter to only show plans with active subscriptions or recent activity
-    const activePlans = plansWithStats.filter(p => p.mrr > 0 || p.subscriptionCount > 0);
-
-    // Diagnostic: log if we have prices but no active plans (likely a data linking issue)
-    if (prices.length > 0 && activePlans.length === 0) {
-      const subsWithPrice = await prisma.subscription.count({
-        where: { integrationId, priceId: { not: null }, status: { in: ['active', 'trialing'] } },
-      });
-      const subsWithoutPrice = await prisma.subscription.count({
-        where: { integrationId, priceId: null, status: { in: ['active', 'trialing'] } },
-      });
-      console.warn(`[Plans] Integration ${integrationId}: ${prices.length} prices found, 0 active plans. Active subs with priceId: ${subsWithPrice}, without: ${subsWithoutPrice}`);
-    }
-
-    res.json({ plans: activePlans });
+    const plans = await buildPlanSelectorPayload(req.user.id, { integrationId });
+    res.json({ plans });
   } catch (error) {
     console.error("[API] Error fetching plans:", error);
     res.status(500).json({ error: "Failed to fetch plans" });

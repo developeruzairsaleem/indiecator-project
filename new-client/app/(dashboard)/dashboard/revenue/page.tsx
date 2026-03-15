@@ -52,8 +52,6 @@ export default function RevenuePage() {
             <MetricsCard
               title="Gross Revenue"
               value={formatCurrency(metrics.summary.grossRevenue)}
-              change={12.5}
-              changeLabel="vs last period"
               loading={isLoading}
             />
             <MetricsCard
@@ -69,8 +67,6 @@ export default function RevenuePage() {
             <MetricsCard
               title="Net Revenue"
               value={formatCurrency(metrics.summary.netRevenue)}
-              change={11.2}
-              changeLabel="vs last period"
               loading={isLoading}
             />
           </div>

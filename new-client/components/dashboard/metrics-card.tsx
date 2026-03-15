@@ -1,11 +1,8 @@
 import { cn } from '@/lib/utils'
-import { TrendingUp, TrendingDown, Minus } from 'lucide-react'
 
 interface MetricsCardProps {
   title: string
   value: string | number
-  change?: number
-  changeLabel?: string
   prefix?: string
   suffix?: string
   className?: string
@@ -15,8 +12,6 @@ interface MetricsCardProps {
 export function MetricsCard({
   title,
   value,
-  change,
-  changeLabel,
   prefix = '',
   suffix = '',
   className,
@@ -27,16 +22,6 @@ export function MetricsCard({
       return val.toLocaleString()
     }
     return val
-  }
-
-  const getTrendIcon = () => {
-    if (change === undefined || change === 0) return <Minus className="h-3 w-3" />
-    return change > 0 ? <TrendingUp className="h-3 w-3" /> : <TrendingDown className="h-3 w-3" />
-  }
-
-  const getTrendColor = () => {
-    if (change === undefined || change === 0) return 'text-muted-foreground bg-muted'
-    return change > 0 ? 'text-emerald-500 bg-emerald-500/10' : 'text-destructive bg-destructive/10'
   }
 
   return (
@@ -60,21 +45,6 @@ export function MetricsCard({
           <p className="text-3xl font-bold tracking-tight">
             {prefix}{formatValue(value)}{suffix}
           </p>
-        )}
-        
-        {change !== undefined && (
-          <div className="flex items-center gap-2">
-            <div className={cn(
-              "inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold",
-              getTrendColor()
-            )}>
-              {getTrendIcon()}
-              {change > 0 ? '+' : ''}{change}%
-            </div>
-            {changeLabel && (
-              <span className="text-xs text-muted-foreground">{changeLabel}</span>
-            )}
-          </div>
         )}
       </div>
     </div>

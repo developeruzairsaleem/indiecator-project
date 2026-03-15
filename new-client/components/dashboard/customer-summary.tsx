@@ -70,7 +70,7 @@ export function CustomerSummary({
       textColor: 'text-sky-600 dark:text-sky-400',
     },
     {
-      label: 'Churn Rate',
+      label: 'MRR Churn Rate',
       value: `${churnRate.toFixed(1)}%`,
       color: 'bg-zinc-500',
       textColor: 'text-zinc-600 dark:text-zinc-400',
