@@ -297,7 +297,15 @@ async function getCustomerStateAsOf(integrationId, asOf) {
     prisma.subscription.findMany({
       where: {
         integrationId,
-        createdAt: { lte: asOf },
+        OR: [
+          { createdAt: { lte: asOf } },
+          { startedAt: { lte: asOf } },
+          { currentPeriodStart: { lte: asOf } },
+          { trialStart: { lte: asOf } },
+          { trialEnd: { lte: asOf } },
+          { canceledAt: { lte: asOf } },
+          { endedAt: { lte: asOf } },
+        ],
       },
       select: {
         id: true,
@@ -305,6 +313,7 @@ async function getCustomerStateAsOf(integrationId, asOf) {
         status: true,
         createdAt: true,
         startedAt: true,
+        currentPeriodStart: true,
         trialStart: true,
         trialEnd: true,
         canceledAt: true,

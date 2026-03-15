@@ -58,7 +58,7 @@ export default function MrrPage() {
     [history]
   )
   const startingMrr = sortedHistory[0]?.mrr ?? 0
-  const endingMrr = sortedHistory[sortedHistory.length - 1]?.mrr ?? metrics?.summary?.mrr ?? 0
+  const endingMrr = metrics?.summary?.mrr ?? sortedHistory[sortedHistory.length - 1]?.mrr ?? 0
 
   const endingArr = endingMrr * 12
 

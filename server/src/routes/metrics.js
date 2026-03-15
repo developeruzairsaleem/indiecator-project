@@ -282,70 +282,145 @@ function sumPeriodRevenue(snapshots) {
   return { grossRevenue, netRevenue, fees, refunds };
 }
 
-/** Group snapshots by date and aggregate (for multi-integration routes) */
-function groupSnapshotsByDate(snapshots) {
-  const byDate = {};
-  for (const s of snapshots) {
-    const dateKey = s.date.toISOString().split('T')[0];
-    if (!byDate[dateKey]) {
-      byDate[dateKey] = {
-        date: dateKey, mrr: 0, arr: 0, activeCustomers: 0, activeSubscriptions: 0,
-        payingCustomers: 0, trialingCustomers: 0, atRiskCustomers: 0,
-        payingSubscriptions: 0, trialingSubscriptions: 0, atRiskSubscriptions: 0,
-        grossRevenue: 0, netRevenue: 0, fees: 0, refunds: 0,
-        newMrr: 0, expansionMrr: 0, contractionMrr: 0, churnedMrr: 0, reactivationMrr: 0,
-        newSubscriptions: 0, newCustomers: 0, churnedCustomers: 0, churnedSubscriptions: 0, expansionSubscriptions: 0, contractionSubscriptions: 0, reactivationSubscriptions: 0,
-        __startingMrrBase: 0, __grossLostMrr: 0,
-      };
-    }
-    const d = byDate[dateKey];
-    d.mrr += s.mrr || 0;
-    d.arr += s.arr || 0;
-    d.activeCustomers += s.activeCustomers || 0;
-    d.activeSubscriptions += s.activeSubscriptions || 0;
-    d.payingCustomers += s.payingCustomers || 0;
-    d.trialingCustomers += s.trialingCustomers || 0;
-    d.atRiskCustomers += s.atRiskCustomers || 0;
-    d.payingSubscriptions += s.payingSubscriptions || 0;
-    d.trialingSubscriptions += s.trialingSubscriptions || 0;
-    d.atRiskSubscriptions += s.atRiskSubscriptions || 0;
-    d.grossRevenue += s.grossRevenue || 0;
-    d.netRevenue += s.netRevenue || 0;
-    d.fees += s.fees || 0;
-    d.refunds += s.refunds || 0;
-    d.newMrr += s.newMrr || 0;
-    d.expansionMrr += s.expansionMrr || 0;
-    d.contractionMrr += s.contractionMrr || 0;
-    d.churnedMrr += s.churnedMrr || 0;
-    d.reactivationMrr += s.reactivationMrr || 0;
-    d.newSubscriptions += s.newSubscriptions || 0;
-    d.newCustomers += s.newCustomers || 0;
-    d.churnedCustomers += s.churnedCustomers || 0;
-    d.churnedSubscriptions += s.churnedSubscriptions || 0;
-    d.expansionSubscriptions += s.expansionSubscriptions || 0;
-    d.contractionSubscriptions += s.contractionSubscriptions || 0;
-    d.reactivationSubscriptions += s.reactivationSubscriptions || 0;
-    const previousMrr =
-      Number(s.mrr || 0) -
-      Number(s.newMrr || 0) -
-      Number(s.expansionMrr || 0) -
-      Number(s.reactivationMrr || 0) +
-      Number(s.contractionMrr || 0) +
-      Number(s.churnedMrr || 0);
-    const rate = Number(s.mrrChurnRate || s.churnRate || 0);
-    d.__startingMrrBase += Math.max(0, previousMrr);
-    d.__grossLostMrr += Math.max(0, previousMrr) * (rate / 100);
+function buildEmptyGroupedSnapshot(dateKey) {
+  return {
+    date: dateKey, mrr: 0, arr: 0, activeCustomers: 0, activeSubscriptions: 0,
+    payingCustomers: 0, trialingCustomers: 0, atRiskCustomers: 0,
+    payingSubscriptions: 0, trialingSubscriptions: 0, atRiskSubscriptions: 0,
+    grossRevenue: 0, netRevenue: 0, fees: 0, refunds: 0,
+    newMrr: 0, expansionMrr: 0, contractionMrr: 0, churnedMrr: 0, reactivationMrr: 0,
+    newSubscriptions: 0, newCustomers: 0, churnedCustomers: 0, churnedSubscriptions: 0, expansionSubscriptions: 0, contractionSubscriptions: 0, reactivationSubscriptions: 0,
+    __startingMrrBase: 0, __grossLostMrr: 0,
+  };
+}
+
+function buildDateKeys(start, end, snapshots) {
+  if (!start || !end) {
+    return [...new Set(snapshots.map((snapshot) => snapshot.date.toISOString().split("T")[0]))].sort();
   }
 
-  const result = Object.values(byDate);
-  for (const d of result) {
-    d.mrrChurnRate =
-      d.__startingMrrBase > 0 ? (d.__grossLostMrr / d.__startingMrrBase) * 100 : 0;
-    d.churnRate = d.mrrChurnRate;
-    delete d.__startingMrrBase;
-    delete d.__grossLostMrr;
+  const dateKeys = [];
+  const cursor = new Date(start);
+  cursor.setUTCHours(0, 0, 0, 0);
+  const rangeEnd = new Date(end);
+  rangeEnd.setUTCHours(0, 0, 0, 0);
+
+  while (cursor <= rangeEnd) {
+    dateKeys.push(cursor.toISOString().split("T")[0]);
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
   }
-  return result.sort((a, b) => a.date.localeCompare(b.date));
+
+  return dateKeys;
+}
+
+/** Group snapshots by date and aggregate (for multi-integration routes) */
+function groupSnapshotsByDate(snapshots, options = {}) {
+  const { start = null, end = null } = options;
+  const dateKeys = buildDateKeys(start, end, snapshots);
+  const result = dateKeys.map((dateKey) => buildEmptyGroupedSnapshot(dateKey));
+
+  if (!snapshots.length) {
+    return result;
+  }
+
+  const stateFields = [
+    "mrr",
+    "arr",
+    "activeCustomers",
+    "activeSubscriptions",
+    "payingCustomers",
+    "trialingCustomers",
+    "atRiskCustomers",
+    "payingSubscriptions",
+    "trialingSubscriptions",
+    "atRiskSubscriptions",
+  ];
+  const periodFields = [
+    "grossRevenue",
+    "netRevenue",
+    "fees",
+    "refunds",
+    "newMrr",
+    "expansionMrr",
+    "contractionMrr",
+    "churnedMrr",
+    "reactivationMrr",
+    "newSubscriptions",
+    "newCustomers",
+    "churnedCustomers",
+    "churnedSubscriptions",
+    "expansionSubscriptions",
+    "contractionSubscriptions",
+    "reactivationSubscriptions",
+  ];
+
+  const snapshotsByIntegration = new Map();
+  for (const snapshot of snapshots) {
+    const integrationId = snapshot.integrationId;
+    if (!snapshotsByIntegration.has(integrationId)) {
+      snapshotsByIntegration.set(integrationId, []);
+    }
+    snapshotsByIntegration.get(integrationId).push(snapshot);
+  }
+
+  for (const series of snapshotsByIntegration.values()) {
+    series.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+  }
+
+  const seriesPointers = new Map();
+  const latestStateByIntegration = new Map();
+  for (const integrationId of snapshotsByIntegration.keys()) {
+    seriesPointers.set(integrationId, 0);
+  }
+
+  for (const day of result) {
+    for (const [integrationId, series] of snapshotsByIntegration.entries()) {
+      let pointer = seriesPointers.get(integrationId) || 0;
+      let actualSnapshot = null;
+
+      while (pointer < series.length) {
+        const candidate = series[pointer];
+        const candidateDateKey = candidate.date.toISOString().split("T")[0];
+        if (candidateDateKey > day.date) break;
+
+        latestStateByIntegration.set(integrationId, candidate);
+        if (candidateDateKey === day.date) {
+          actualSnapshot = candidate;
+        }
+        pointer += 1;
+      }
+
+      seriesPointers.set(integrationId, pointer);
+
+      const stateSnapshot = latestStateByIntegration.get(integrationId);
+      if (!stateSnapshot) continue;
+
+      for (const field of stateFields) {
+        day[field] += stateSnapshot[field] || 0;
+      }
+
+      if (actualSnapshot) {
+        for (const field of periodFields) {
+          day[field] += actualSnapshot[field] || 0;
+        }
+
+        const previousMrr = calculatePreviousMrrBase(actualSnapshot);
+        const rate = Number(actualSnapshot.mrrChurnRate || actualSnapshot.churnRate || 0);
+        day.__startingMrrBase += previousMrr;
+        day.__grossLostMrr += previousMrr * (rate / 100);
+      } else {
+        day.__startingMrrBase += Number(stateSnapshot.mrr || 0);
+      }
+    }
+
+    day.mrrChurnRate =
+      day.__startingMrrBase > 0 ? (day.__grossLostMrr / day.__startingMrrBase) * 100 : 0;
+    day.churnRate = day.mrrChurnRate;
+    delete day.__startingMrrBase;
+    delete day.__grossLostMrr;
+  }
+
+  return result;
 }
 
 function calculatePreviousMrrBase(snapshot) {
@@ -595,7 +670,7 @@ router.get("/portfolio", authMiddleware, async (req, res) => {
     Object.assign(summary, sumPeriodRevenue(historySnapshots));
 
     const movement = aggregateSnapshotMovements(historySnapshots);
-    const history = groupSnapshotsByDate(historySnapshots);
+    const history = groupSnapshotsByDate(historySnapshots, { start, end });
 
     res.json({ summary, movement, history });
   } catch (error) {
@@ -1731,7 +1806,7 @@ router.get("/project/:projectId", authMiddleware, async (req, res) => {
     Object.assign(summary, sumPeriodRevenue(historySnapshots));
 
     const movement = aggregateSnapshotMovements(historySnapshots);
-    const history = groupSnapshotsByDate(historySnapshots);
+    const history = groupSnapshotsByDate(historySnapshots, { start, end });
 
     res.json({ summary, movement, history });
   } catch (error) {
