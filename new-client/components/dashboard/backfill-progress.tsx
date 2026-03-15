@@ -76,7 +76,10 @@ export function BackfillProgress({ integrationId, status: providedStatus, title,
     const previousStatus = previousStatusRef.current
     previousStatusRef.current = status?.status || null
 
-    if (status?.status === 'completed' && previousStatus !== 'completed' && onComplete) {
+    const transitionedFromActiveState =
+      previousStatus === 'running' || previousStatus === 'pending'
+
+    if (status?.status === 'completed' && transitionedFromActiveState && onComplete) {
       onComplete()
     }
   }, [onComplete, status?.status])

@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { use, useCallback, useState } from 'react'
+import { use, useCallback, useEffect, useRef, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { startIntegrationBackfill, startIntegrationSync } from '@/lib/api'
 import { useProject } from '@/lib/hooks/use-projects'
@@ -40,6 +40,7 @@ export default function IntegrationTrackingPage({ params }: { params: Promise<{ 
   const { overview, refresh: refreshOverview } = useProjectIntegrationOverview(projectId)
   const { status: syncStatus, refresh: refreshStatus, startPolling } = useBackfillStatus(integrationId)
   const [actionLoading, setActionLoading] = useState<'sync' | 'backfill' | null>(null)
+  const previousSyncStatusRef = useRef<string | null>(null)
   const supabase = createClient()
 
   const integration = project?.integrations?.find((item) => item.id === integrationId)
@@ -65,6 +66,19 @@ export default function IntegrationTrackingPage({ params }: { params: Promise<{ 
       setActionLoading(null)
     }
   }, [integrationId, refreshOverview, refreshProject, refreshStatus, startPolling, supabase.auth])
+
+  useEffect(() => {
+    const previousStatus = previousSyncStatusRef.current
+    previousSyncStatusRef.current = syncStatus?.status || null
+
+    const transitionedFromActiveState =
+      previousStatus === 'running' || previousStatus === 'pending'
+
+    if (syncStatus?.status === 'completed' && transitionedFromActiveState) {
+      void refreshProject()
+      void refreshOverview()
+    }
+  }, [refreshOverview, refreshProject, syncStatus?.status])
 
   if (projectLoading) {
     return (
@@ -176,11 +190,8 @@ export default function IntegrationTrackingPage({ params }: { params: Promise<{ 
 
       <BackfillProgress
         integrationId={integrationId}
+        status={syncStatus}
         title={`${formatProvider(integration.provider)} backfill tracking`}
-        onComplete={() => {
-          refreshProject()
-          refreshOverview()
-        }}
         onRetry={() => runAction('backfill')}
       />
     </div>
