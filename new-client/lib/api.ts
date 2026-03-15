@@ -89,6 +89,55 @@ export interface Integration {
   createdAt: string
 }
 
+export interface IntegrationDbCounts {
+  products: number
+  prices: number
+  customers: number
+  subscriptions: number
+  invoices: number
+  charges: number
+  movements: number
+  snapshots: number
+}
+
+export interface IntegrationCoverage {
+  firstSnapshotAt: string | null
+  lastSnapshotAt: string | null
+}
+
+export interface ProjectIntegrationOverview extends Integration {
+  sync: BackfillStatus
+  dbCounts: IntegrationDbCounts
+  coverage: IntegrationCoverage
+  flags: {
+    hasBackfilledData: boolean
+    needsInitialBackfill: boolean
+    isSyncing: boolean
+    syncFailed: boolean
+  }
+}
+
+export interface ProjectIntegrationOverviewResponse {
+  project: {
+    id: string
+    name: string
+  }
+  summary: {
+    totalIntegrations: number
+    activeIntegrations: number
+    backfilledIntegrations: number
+    syncingIntegrations: number
+    failedIntegrations: number
+    pendingBackfills: number
+    totalCustomers: number
+    totalSubscriptions: number
+    totalInvoices: number
+    totalSnapshots: number
+    lastSyncedAt: string | null
+  }
+  integrations: ProjectIntegrationOverview[]
+}
+
 export async function getProjects(token: string): Promise<Project[]> {
   return fetchAPI<Project[]>('/api/projects', { token })
 }
@@ -99,6 +148,10 @@ export async function getProject(token: string, projectId: string): Promise<Proj
 
 export async function getProjectIntegrations(token: string, projectId: string): Promise<Integration[]> {
   return fetchAPI<Integration[]>(`/api/projects/${projectId}/integrations`, { token })
+}
+
+export async function getProjectIntegrationOverview(token: string, projectId: string): Promise<ProjectIntegrationOverviewResponse> {
+  return fetchAPI<ProjectIntegrationOverviewResponse>(`/api/projects/${projectId}/integrations/overview`, { token })
 }
 
 export async function createProject(token: string, data: { name: string }): Promise<Project> {

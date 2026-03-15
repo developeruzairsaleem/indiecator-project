@@ -12,6 +12,7 @@
 const express = require("express");
 const router = express.Router();
 const prisma = require("../lib/prisma");
+const { handleAuthDatabaseError } = require("../lib/authDb");
 const { subDays } = require("date-fns");
 const {
   projectCustomers,
@@ -514,9 +515,14 @@ async function authMiddleware(req, res, next) {
     return res.status(401).json({ error: "Invalid token" });
   }
 
-  const user = await prisma.user.findUnique({
-    where: { supabaseId: supabaseUser.id },
-  });
+  let user = null;
+  try {
+    user = await prisma.user.findUnique({
+      where: { supabaseId: supabaseUser.id },
+    });
+  } catch (error) {
+    return handleAuthDatabaseError(res, "Metrics", error);
+  }
 
   if (!user) {
     return res.status(404).json({ error: 'User not found' });

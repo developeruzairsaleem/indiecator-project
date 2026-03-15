@@ -31,7 +31,7 @@ export function CreateProjectCard({ onSuccess }: CreateProjectCardProps) {
       if (onSuccess) {
         onSuccess(project.id)
       } else {
-        router.push(`/dashboard/projects/${project.id}/integrations/connect`)
+        router.push('/dashboard/projects')
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to create project')

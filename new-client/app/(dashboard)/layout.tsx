@@ -24,6 +24,7 @@ import {
   RefreshCw,
   Activity,
   Target,
+  FolderKanban,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
@@ -77,7 +78,12 @@ function DashboardLayoutContent({
     window.location.href = '/'
   }
 
-  const isActive = (href: string) => pathname === href
+  const isActive = (href: string) => {
+    if (href === '/dashboard/projects') {
+      return pathname.startsWith('/dashboard/projects')
+    }
+    return pathname === href
+  }
 
   if (userLoading) {
     return (
@@ -150,6 +156,19 @@ function DashboardLayoutContent({
             >
               <BarChart3 className="h-4 w-4" />
               Overview
+            </Link>
+
+            <Link
+              href="/dashboard/projects"
+              className={cn(
+                "flex items-center gap-3 px-3 py-2 text-sm rounded-md transition-colors",
+                isActive('/dashboard/projects')
+                  ? "bg-primary/10 text-primary font-medium"
+                  : "text-muted-foreground hover:text-foreground hover:bg-muted/50"
+              )}
+            >
+              <FolderKanban className="h-4 w-4" />
+              Projects
             </Link>
 
             <Separator className="my-3" />

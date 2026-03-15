@@ -33,6 +33,8 @@ function isRetryablePrismaError(error) {
 
   const message = String(error.message || "");
   return (
+    message.includes("MaxClientsInSessionMode") ||
+    message.includes("max clients reached") ||
     message.includes("Server has closed the connection") ||
     message.includes("Timed out fetching a new connection from the connection pool")
   );
@@ -418,10 +420,8 @@ async function calculateDailySnapshot(integrationId, date) {
   // === 1. CALCULATE CUSTOMER + SUBSCRIPTION STATE AS OF DAY END ===
   // Paying truth comes from ledger movements (newMrr > 0).
   // Trialing / at-risk truth comes from status history timeline.
-  const [stateToday, stateYesterday] = await Promise.all([
-    getCustomerStateAsOf(integrationId, dayEnd),
-    getCustomerStateAsOf(integrationId, yesterdayEnd),
-  ]);
+  const stateToday = await getCustomerStateAsOf(integrationId, dayEnd);
+  const stateYesterday = await getCustomerStateAsOf(integrationId, yesterdayEnd);
 
   const mrr = stateToday.mrr;
   const activeCustomerIds = stateToday.activeCustomerIds;

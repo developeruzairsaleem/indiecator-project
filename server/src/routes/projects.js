@@ -8,7 +8,12 @@
 const express = require('express');
 const router = express.Router();
 const prisma = require('../lib/prisma');
+const { handleAuthDatabaseError } = require('../lib/authDb');
 const { buildSyncStatusPayload } = require('../services/syncJobState');
+const {
+  buildProjectIntegrationOverview,
+  summarizeProjectIntegrationOverview,
+} = require('../services/integrationOverview');
 
 /**
  * Middleware to verify auth and get user
@@ -58,9 +63,14 @@ async function authMiddleware(req, res, next) {
     return res.status(401).json({ error: "Invalid token" });
   }
 
-  const user = await prisma.user.findUnique({
-    where: { supabaseId: supabaseUser.id },
-  });
+  let user = null;
+  try {
+    user = await prisma.user.findUnique({
+      where: { supabaseId: supabaseUser.id },
+    });
+  } catch (error) {
+    return handleAuthDatabaseError(res, 'Projects', error);
+  }
 
   if (!user) {
     return res.status(404).json({ error: 'User not found' });
@@ -206,6 +216,29 @@ router.get('/:id/integrations/statuses', authMiddleware, async (req, res) => {
   } catch (error) {
     console.error('[Projects] Get integration statuses error:', error);
     res.status(500).json({ error: 'Failed to get project integration statuses' });
+  }
+});
+
+router.get('/:id/integrations/overview', authMiddleware, async (req, res) => {
+  try {
+    const project = await loadOwnedProject(req.params.id, req.user.id);
+    if (!project) {
+      return res.status(404).json({ error: 'Project not found' });
+    }
+
+    const integrations = await buildProjectIntegrationOverview(project.id);
+
+    res.json({
+      project: {
+        id: project.id,
+        name: project.name,
+      },
+      summary: summarizeProjectIntegrationOverview(integrations),
+      integrations,
+    });
+  } catch (error) {
+    console.error('[Projects] Get integration overview error:', error);
+    res.status(500).json({ error: 'Failed to get project integration overview' });
   }
 });
 

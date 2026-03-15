@@ -66,12 +66,20 @@ const integrations: Integration[] = [
 interface ConnectIntegrationCardProps {
   projectId: string
   onConnect?: (integrationId: string) => void
+  connectedProviderIds?: string[]
 }
 
-export function ConnectIntegrationCard({ projectId, onConnect }: ConnectIntegrationCardProps) {
+export function ConnectIntegrationCard({ projectId, onConnect, connectedProviderIds = [] }: ConnectIntegrationCardProps) {
   const [connectingId, setConnectingId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const supabase = createClient()
+
+  const integrationsForProject = integrations.map((integration) => ({
+    ...integration,
+    status: connectedProviderIds.includes(integration.id)
+      ? 'connected'
+      : integration.status,
+  }))
 
   const handleConnect = async (integrationId: string) => {
     if (integrationId !== 'stripe') return
@@ -86,6 +94,7 @@ export function ConnectIntegrationCard({ projectId, onConnect }: ConnectIntegrat
       }
 
       const { url } = await getStripeConnectUrl(session.access_token, projectId)
+      onConnect?.(integrationId)
       window.location.href = url
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to connect')
@@ -109,7 +118,7 @@ export function ConnectIntegrationCard({ projectId, onConnect }: ConnectIntegrat
       )}
 
       <div className="grid sm:grid-cols-2 gap-4">
-        {integrations.map((integration) => (
+        {integrationsForProject.map((integration) => (
           <div
             key={integration.id}
             className={cn(
@@ -160,6 +169,11 @@ export function ConnectIntegrationCard({ projectId, onConnect }: ConnectIntegrat
             >
               {connectingId === integration.id ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
+              ) : integration.status === 'connected' ? (
+                <>
+                  Connected
+                  <Check className="ml-2 h-4 w-4" />
+                </>
               ) : integration.status === 'available' ? (
                 <>
                   Connect

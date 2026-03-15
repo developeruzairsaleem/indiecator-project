@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import type { ComponentType } from 'react'
 import { Check, AlertCircle, Loader2, Database, FileText, Users, CreditCard, Receipt, TrendingUp, RefreshCw } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
@@ -63,6 +63,7 @@ function getProgressPercentage(status: BackfillStatus) {
 export function BackfillProgress({ integrationId, status: providedStatus, title, onComplete, onRetry }: BackfillProgressProps) {
   const { status: liveStatus, startPolling, stopPolling } = useBackfillStatus(providedStatus ? null : integrationId || null)
   const status = providedStatus || liveStatus
+  const previousStatusRef = useRef<string | null>(null)
 
   useEffect(() => {
     if (!providedStatus && integrationId) {
@@ -72,7 +73,10 @@ export function BackfillProgress({ integrationId, status: providedStatus, title,
   }, [integrationId, providedStatus, startPolling, stopPolling])
 
   useEffect(() => {
-    if (status?.status === 'completed' && onComplete) {
+    const previousStatus = previousStatusRef.current
+    previousStatusRef.current = status?.status || null
+
+    if (status?.status === 'completed' && previousStatus !== 'completed' && onComplete) {
       onComplete()
     }
   }, [onComplete, status?.status])
