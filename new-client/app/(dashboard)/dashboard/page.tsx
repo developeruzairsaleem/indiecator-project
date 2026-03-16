@@ -9,6 +9,8 @@ import { MetricsCard } from '@/components/dashboard/metrics-card'
 import { CreateProjectCard } from '@/components/onboarding/create-project-card'
 import { MrrMovementSummary } from '@/components/dashboard/mrr-formula-bar'
 import { MrrLineChart } from '@/components/charts/mrr-line-chart'
+import { formatMinorCurrency } from '@/lib/format-money'
+import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { 
@@ -21,6 +23,7 @@ import {
 
 export default function DashboardPage() {
   const { projects, isLoading: projectsLoading } = useProjects()
+  const reportingCurrency = useReportingCurrency()
   const { scope, selectedProjectId, selectedIntegrationId, selectedPlanId, dateRange, getContextLabel } = useMetricsContext()
   
   // Use the optimized hook that only fetches data for the current scope
@@ -60,16 +63,6 @@ export default function DashboardPage() {
     )
   }
 
-  // Format currency
-  const formatCurrency = (amount: number) => {
-    return new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency: 'USD',
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 0,
-    }).format(amount / 100)
-  }
-
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -97,12 +90,12 @@ export default function DashboardPage() {
           <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
             <MetricsCard
               title="Monthly Recurring Revenue"
-              value={formatCurrency(metrics.summary.mrr)}
+              value={formatMinorCurrency(metrics.summary.mrr, reportingCurrency)}
               loading={metricsLoading}
             />
             <MetricsCard
               title="Annual Run Rate"
-              value={formatCurrency(metrics.summary.arr)}
+              value={formatMinorCurrency(metrics.summary.arr, reportingCurrency)}
               loading={metricsLoading}
             />
             <MetricsCard
@@ -148,6 +141,7 @@ export default function DashboardPage() {
                 contractionMrr={metrics.movement.contractionMrr}
                 churnedMrr={metrics.movement.churnedMrr}
                 reactivationMrr={metrics.movement.reactivationMrr}
+                fxAdjustmentMrr={metrics.movement.fxAdjustmentMrr}
               />
             </div>
           </div>

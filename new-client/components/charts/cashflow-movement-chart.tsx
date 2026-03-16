@@ -20,6 +20,8 @@ import type { MetricsDateInput } from '@/lib/date-range'
 import { getPresetDateBounds } from '@/lib/date-range'
 import { cn } from '@/lib/utils'
 import { formatMonth, formatFullMonth } from '@/lib/chart-utils'
+import { formatMinorCurrency, formatMinorCurrencyCompact } from '@/lib/format-money'
+import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
 
 const EMPTY_MONTHLY_BREAKDOWN: MonthlyCashflow[] = []
 
@@ -53,19 +55,12 @@ interface CashflowMovementChartProps {
     height?: number
 }
 
-function formatCurrency(value: number): string {
-    const absValue = Math.abs(value)
-    if (absValue >= 100000000) {
-        return `$${(value / 100000000).toFixed(1)}M`
-    }
-    if (absValue >= 100000) {
-        return `$${(value / 100000).toFixed(0)}K`
-    }
-    return `$${Math.round(value / 100).toLocaleString()}`
+function formatCurrency(value: number, currency: string): string {
+    return formatMinorCurrencyCompact(value, currency)
 }
 
-function formatFullCurrency(value: number): string {
-    return `$${Math.round(Math.abs(value) / 100).toLocaleString()}`
+function formatFullCurrency(value: number, currency: string): string {
+    return formatMinorCurrency(Math.abs(value), currency)
 }
 
 
@@ -268,6 +263,7 @@ interface CustomTooltipProps {
 }
 
 function CustomTooltip({ active, payload }: CustomTooltipProps) {
+    const reportingCurrency = useReportingCurrency()
     if (!active || !payload || !payload.length) {
         return null
     }
@@ -293,7 +289,7 @@ function CustomTooltip({ active, payload }: CustomTooltipProps) {
                             <span className="text-zinc-600 dark:text-zinc-400">Gross Revenue</span>
                         </div>
                         <span className="font-mono font-medium text-emerald-600">
-                            +{formatFullCurrency(data.displayGrossRevenue)}
+                            +{formatFullCurrency(data.displayGrossRevenue, reportingCurrency)}
                         </span>
                     </div>
                 ) : (
@@ -305,7 +301,7 @@ function CustomTooltip({ active, payload }: CustomTooltipProps) {
                                 <span className="text-zinc-600 dark:text-zinc-400">Yearly Subs</span>
                             </div>
                             <span className="font-mono font-medium text-emerald-600">
-                                +{formatFullCurrency(data.displayYearly)}
+                                +{formatFullCurrency(data.displayYearly, reportingCurrency)}
                             </span>
                         </div>
                         <div className="flex items-center justify-between text-sm">
@@ -314,7 +310,7 @@ function CustomTooltip({ active, payload }: CustomTooltipProps) {
                                 <span className="text-zinc-600 dark:text-zinc-400">Monthly Subs</span>
                             </div>
                             <span className="font-mono font-medium text-emerald-600">
-                                +{formatFullCurrency(data.displayMonthly)}
+                                +{formatFullCurrency(data.displayMonthly, reportingCurrency)}
                             </span>
                         </div>
                         <div className="flex items-center justify-between text-sm">
@@ -323,7 +319,7 @@ function CustomTooltip({ active, payload }: CustomTooltipProps) {
                                 <span className="text-zinc-600 dark:text-zinc-400">One-time</span>
                             </div>
                             <span className="font-mono font-medium text-emerald-600">
-                                +{formatFullCurrency(data.displayOnetime)}
+                                +{formatFullCurrency(data.displayOnetime, reportingCurrency)}
                             </span>
                         </div>
                     </>
@@ -338,7 +334,7 @@ function CustomTooltip({ active, payload }: CustomTooltipProps) {
                         <span className="text-zinc-600 dark:text-zinc-400">Fees</span>
                     </div>
                     <span className="font-mono font-medium text-red-600">
-                        -{formatFullCurrency(data.displayFees)}
+                        -{formatFullCurrency(data.displayFees, reportingCurrency)}
                     </span>
                 </div>
                 <div className="flex items-center justify-between text-sm">
@@ -347,7 +343,7 @@ function CustomTooltip({ active, payload }: CustomTooltipProps) {
                         <span className="text-zinc-600 dark:text-zinc-400">Refunds</span>
                     </div>
                     <span className="font-mono font-medium text-orange-600">
-                        -{formatFullCurrency(data.displayRefunds)}
+                        -{formatFullCurrency(data.displayRefunds, reportingCurrency)}
                     </span>
                 </div>
             </div>
@@ -362,7 +358,7 @@ function CustomTooltip({ active, payload }: CustomTooltipProps) {
                     "font-mono font-bold",
                     data.netCash >= 0 ? "text-emerald-600" : "text-red-600"
                 )}>
-                    {data.netCash >= 0 ? '+' : ''}{formatFullCurrency(data.netCash)}
+                    {data.netCash >= 0 ? '+' : ''}{formatFullCurrency(data.netCash, reportingCurrency)}
                 </span>
             </div>
         </div>
@@ -378,6 +374,7 @@ export function CashflowMovementChart({
     height = 400
 }: CashflowMovementChartProps) {
     const isDarkMode = useIsDarkMode()
+    const reportingCurrency = useReportingCurrency()
 
     // Dynamic line color based on dark mode
     const lineColor = isDarkMode ? '#ffffff' : '#0f172a'
@@ -455,7 +452,7 @@ export function CashflowMovementChart({
                 fontSize={11}
                 fontWeight={700}
             >
-                {formatCurrency(value)}
+                {formatCurrency(value, reportingCurrency)}
             </text>
         )
     }
@@ -471,7 +468,7 @@ export function CashflowMovementChart({
                             "text-3xl font-bold",
                             totals.totalNetCash >= 0 ? "text-emerald-600" : "text-red-600"
                         )}>
-                            {totals.totalNetCash >= 0 ? '+' : '-'}{formatFullCurrency(totals.totalNetCash)}
+                            {totals.totalNetCash >= 0 ? '+' : '-'}{formatFullCurrency(totals.totalNetCash, reportingCurrency)}
                         </span>
                         {chartData.length > 0 && (
                             <span className="text-sm text-muted-foreground">
@@ -538,7 +535,7 @@ export function CashflowMovementChart({
                         axisLine={{ stroke: '#e4e4e7' }}
                     />
                     <YAxis
-                        tickFormatter={formatCurrency}
+                        tickFormatter={(value) => formatCurrency(value, reportingCurrency)}
                         tick={{ fill: '#71717a', fontSize: 11 }}
                         tickLine={false}
                         axisLine={false}

@@ -6,9 +6,12 @@ import { useMetricsContext } from '@/lib/context/metrics-context'
 import { useContextMetrics } from '@/lib/hooks/use-metrics'
 import { MetricsCard } from '@/components/dashboard/metrics-card'
 import { Loader2, Users } from 'lucide-react'
+import { formatMinorCurrency } from '@/lib/format-money'
+import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
 
 export default function ProjectCustomersPage({ params }: { params: Promise<{ projectId: string }> }) {
   const { projectId } = use(params)
+  const reportingCurrency = useReportingCurrency()
   const { project, isLoading: projectLoading } = useProject(projectId)
   const { dateRange, getDateRangeLabel } = useMetricsContext()
   const { data: metrics, isLoading: metricsLoading } = useContextMetrics({
@@ -25,15 +28,6 @@ export default function ProjectCustomersPage({ params }: { params: Promise<{ pro
         <Loader2 className="h-8 w-8 animate-spin text-primary" />
       </div>
     )
-  }
-
-  const formatCurrency = (amount: number) => {
-    return new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency: 'USD',
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 0,
-    }).format(amount / 100)
   }
 
   const hasMetrics = metrics && metrics.summary && metrics.summary.activeCustomers > 0
@@ -59,7 +53,7 @@ export default function ProjectCustomersPage({ params }: { params: Promise<{ pro
           />
           <MetricsCard
             title="ARPU"
-            value={formatCurrency(metrics.summary.arpu)}
+            value={formatMinorCurrency(metrics.summary.arpu, reportingCurrency)}
             loading={metricsLoading}
           />
           <MetricsCard
@@ -69,7 +63,7 @@ export default function ProjectCustomersPage({ params }: { params: Promise<{ pro
           />
           <MetricsCard
             title="MRR per Customer"
-            value={formatCurrency(metrics.summary.activeCustomers > 0 ? metrics.summary.mrr / metrics.summary.activeCustomers : 0)}
+            value={formatMinorCurrency(metrics.summary.activeCustomers > 0 ? metrics.summary.mrr / metrics.summary.activeCustomers : 0, reportingCurrency)}
             loading={metricsLoading}
           />
         </div>

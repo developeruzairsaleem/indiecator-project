@@ -133,4 +133,52 @@ router.get('/me', authMiddleware, async (req, res) => {
   }
 });
 
+/**
+ * PATCH /api/auth/me/preferences
+ *
+ * Update user-level preferences such as reporting currency and display name.
+ */
+router.patch('/me/preferences', authMiddleware, async (req, res) => {
+  try {
+    const { supabaseId, name, reportingCurrency } = req.body;
+
+    if (!supabaseId) {
+      return res.status(400).json({ error: 'supabaseId is required' });
+    }
+
+    const user = await prisma.user.findUnique({
+      where: { supabaseId },
+    });
+
+    if (!user) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    const data = {};
+    if (typeof name === 'string') {
+      data.name = name.trim() || null;
+    }
+    if (typeof reportingCurrency === 'string' && reportingCurrency.trim()) {
+      data.reportingCurrency = reportingCurrency.trim().toUpperCase();
+    }
+
+    const updated = await prisma.user.update({
+      where: { id: user.id },
+      data,
+      include: {
+        projects: {
+          include: {
+            integrations: true,
+          },
+        },
+      },
+    });
+
+    res.json(updated);
+  } catch (error) {
+    console.error('[Auth] Update preferences error:', error);
+    res.status(500).json({ error: 'Failed to update preferences' });
+  }
+});
+
 module.exports = router;

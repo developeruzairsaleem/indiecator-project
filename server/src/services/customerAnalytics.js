@@ -1,5 +1,7 @@
 const { Prisma } = require("@prisma/client");
 const prisma = require("../lib/prisma");
+const { loadFxRateIndex, convertMinorUnitsWithIndex } = require("./fxRates");
+const { normalizeCurrency } = require("./currency");
 
 const PAYING_STATUSES = new Set(["active", "past_due"]);
 const ACTIVE_STATUSES = new Set(["active", "past_due", "trialing"]);
@@ -77,6 +79,234 @@ function buildOrderBySql(sort) {
 function buildWhereSql(clauses) {
   if (!clauses || clauses.length === 0) return Prisma.sql``;
   return Prisma.sql`WHERE ${Prisma.join(clauses, " AND ")}`;
+}
+
+function compareNullableDatesDesc(left, right) {
+  const leftTime = left ? new Date(left).getTime() : -Infinity;
+  const rightTime = right ? new Date(right).getTime() : -Infinity;
+  return rightTime - leftTime;
+}
+
+function sortCustomers(customers, sort) {
+  const normalized = normalizeSort(sort);
+  const sorted = [...customers];
+
+  sorted.sort((left, right) => {
+    switch (normalized) {
+      case "mrr_asc":
+        return left.mrr - right.mrr || right.ltv - left.ltv || left.platformId.localeCompare(right.platformId);
+      case "ltv_desc":
+        return right.ltv - left.ltv || right.mrr - left.mrr || left.platformId.localeCompare(right.platformId);
+      case "ltv_asc":
+        return left.ltv - right.ltv || right.mrr - left.mrr || left.platformId.localeCompare(right.platformId);
+      case "name_asc":
+        return (left.name || left.email || left.platformId).localeCompare(right.name || right.email || right.platformId);
+      case "name_desc":
+        return (right.name || right.email || right.platformId).localeCompare(left.name || left.email || left.platformId);
+      case "recent_desc":
+        return compareNullableDatesDesc(left.lastChargeAt, right.lastChargeAt) || right.mrr - left.mrr || right.ltv - left.ltv;
+      case "mrr_desc":
+      default:
+        return right.mrr - left.mrr || right.ltv - left.ltv || left.platformId.localeCompare(right.platformId);
+    }
+  });
+
+  return sorted;
+}
+
+async function buildCustomerMrrBreakdown(customerIds, integrationIds, planId, dbClient = prisma) {
+  if (!customerIds.length || !integrationIds.length) {
+    return new Map();
+  }
+
+  const scopeCondition = planId
+    ? Prisma.sql`s."priceId" = ${planId}`
+    : Prisma.sql`TRUE`;
+
+  const rows = await dbClient.$queryRaw`
+    WITH latest_mrr AS (
+      SELECT DISTINCT ON (m."subscriptionId")
+        m."subscriptionId",
+        m."newMrr",
+        m.currency
+      FROM "MrrMovement" m
+      WHERE m."integrationId" IN (${Prisma.join(integrationIds)})
+      ORDER BY m."subscriptionId", m."date" DESC, m."createdAt" DESC
+    )
+    SELECT
+      s."customerId",
+      COALESCE(NULLIF(UPPER(lm.currency), ''), NULLIF(UPPER(s.currency), ''), 'USD') AS currency,
+      SUM(GREATEST(COALESCE(lm."newMrr", s.mrr, 0), 0))::bigint AS "totalMrr",
+      SUM(
+        CASE
+          WHEN ${scopeCondition}
+            THEN GREATEST(COALESCE(lm."newMrr", s.mrr, 0), 0)
+          ELSE 0
+        END
+      )::bigint AS mrr
+    FROM "Subscription" s
+    LEFT JOIN latest_mrr lm ON lm."subscriptionId" = s.id
+    WHERE s."integrationId" IN (${Prisma.join(integrationIds)})
+      AND s."customerId" IN (${Prisma.join(customerIds)})
+    GROUP BY s."customerId", COALESCE(NULLIF(UPPER(lm.currency), ''), NULLIF(UPPER(s.currency), ''), 'USD')
+  `;
+
+  const breakdown = new Map();
+  for (const row of rows) {
+    const customerId = row.customerId;
+    if (!breakdown.has(customerId)) {
+      breakdown.set(customerId, []);
+    }
+    breakdown.get(customerId).push({
+      currency: normalizeCurrency(row.currency),
+      mrr: Number(row.mrr || 0),
+      totalMrr: Number(row.totalMrr || 0),
+    });
+  }
+
+  return breakdown;
+}
+
+async function buildCustomerLtvBuckets(customerIds, dbClient = prisma) {
+  if (!customerIds.length) {
+    return new Map();
+  }
+
+  const rows = await dbClient.$queryRaw`
+    SELECT
+      ch."customerId",
+      COALESCE(NULLIF(UPPER(ch."settlementCurrency"), ''), NULLIF(UPPER(ch.currency), ''), 'USD') AS currency,
+      DATE(COALESCE(ch."chargeDate", ch."createdAt")) AS "fxDate",
+      SUM(
+        CASE
+          WHEN ch.status = 'succeeded' AND ch."isRefund" = false
+            THEN COALESCE(ch."settlementGrossAmount", ch."grossAmount", 0)
+          WHEN ch."isRefund" = true
+            THEN -ABS(COALESCE(ch."settlementGrossAmount", ch."grossAmount", 0))
+          ELSE 0
+        END
+      )::bigint AS amount
+    FROM "Charge" ch
+    WHERE ch."customerId" IN (${Prisma.join(customerIds)})
+    GROUP BY
+      ch."customerId",
+      COALESCE(NULLIF(UPPER(ch."settlementCurrency"), ''), NULLIF(UPPER(ch.currency), ''), 'USD'),
+      DATE(COALESCE(ch."chargeDate", ch."createdAt"))
+    HAVING SUM(
+      CASE
+        WHEN ch.status = 'succeeded' AND ch."isRefund" = false
+          THEN COALESCE(ch."settlementGrossAmount", ch."grossAmount", 0)
+        WHEN ch."isRefund" = true
+          THEN -ABS(COALESCE(ch."settlementGrossAmount", ch."grossAmount", 0))
+        ELSE 0
+      END
+    ) <> 0
+  `;
+
+  const buckets = new Map();
+  for (const row of rows) {
+    const customerId = row.customerId;
+    if (!buckets.has(customerId)) {
+      buckets.set(customerId, []);
+    }
+    buckets.get(customerId).push({
+      currency: normalizeCurrency(row.currency),
+      date: new Date(`${row.fxDate}T00:00:00.000Z`),
+      amount: Number(row.amount || 0),
+    });
+  }
+
+  return buckets;
+}
+
+async function convertCustomerMoney(rows, integrationIds, planId, reportingCurrency, dbClient = prisma) {
+  const customerIds = rows.map((row) => row.id);
+  if (!customerIds.length) {
+    return rows.map((row) => ({ ...row, mrr: 0, totalMrr: 0, ltv: 0 }));
+  }
+
+  const [mrrBreakdown, ltvBuckets] = await Promise.all([
+    buildCustomerMrrBreakdown(customerIds, integrationIds, planId, dbClient),
+    buildCustomerLtvBuckets(customerIds, dbClient),
+  ]);
+
+  const currencies = new Set([normalizeCurrency(reportingCurrency)]);
+  let minDate = new Date();
+  let maxDate = new Date();
+
+  for (const entries of mrrBreakdown.values()) {
+    for (const entry of entries) {
+      currencies.add(entry.currency);
+    }
+  }
+
+  for (const entries of ltvBuckets.values()) {
+    for (const entry of entries) {
+      currencies.add(entry.currency);
+      if (entry.date < minDate) minDate = entry.date;
+      if (entry.date > maxDate) maxDate = entry.date;
+    }
+  }
+
+  const { index } = await loadFxRateIndex([...currencies], minDate, maxDate, dbClient);
+  const currentDate = new Date();
+
+  return rows.map((row) => {
+    const scopeBreakdown = mrrBreakdown.get(row.id) || [];
+    const ltvBreakdown = ltvBuckets.get(row.id) || [];
+
+    const convertedMrr = scopeBreakdown.reduce(
+      (sum, entry) =>
+        sum +
+        Number(
+          convertMinorUnitsWithIndex(
+            entry.mrr,
+            entry.currency,
+            reportingCurrency,
+            currentDate,
+            index
+          ).amount || 0
+        ),
+      0
+    );
+
+    const convertedTotalMrr = scopeBreakdown.reduce(
+      (sum, entry) =>
+        sum +
+        Number(
+          convertMinorUnitsWithIndex(
+            entry.totalMrr,
+            entry.currency,
+            reportingCurrency,
+            currentDate,
+            index
+          ).amount || 0
+        ),
+      0
+    );
+
+    const convertedLtv = ltvBreakdown.reduce(
+      (sum, entry) =>
+        sum +
+        Number(
+          convertMinorUnitsWithIndex(
+            entry.amount,
+            entry.currency,
+            reportingCurrency,
+            entry.date,
+            index
+          ).amount || 0
+        ),
+      0
+    );
+
+    return {
+      ...row,
+      mrr: convertedMrr,
+      totalMrr: convertedTotalMrr,
+      ltv: convertedLtv,
+    };
+  });
 }
 
 async function getLatestLedgerMrrMap(integrationIds, dbClient = prisma) {
@@ -234,6 +464,7 @@ async function projectCustomers(options = {}, dbClient = prisma) {
     planId,
     membership = "current",
     sort = "mrr_desc",
+    reportingCurrency = "USD",
   } = options;
 
   if (!integrationIds || integrationIds.length === 0) {
@@ -334,24 +565,7 @@ async function projectCustomers(options = {}, dbClient = prisma) {
   if (atRiskFilter !== null) {
     filterClauses.push(Prisma.sql`"isAtRisk" = ${atRiskFilter}`);
   }
-  if (minMrr !== null) {
-    filterClauses.push(Prisma.sql`mrr >= ${minMrr}`);
-  }
-  if (maxMrr !== null) {
-    filterClauses.push(Prisma.sql`mrr <= ${maxMrr}`);
-  }
-  if (minLtv !== null) {
-    filterClauses.push(Prisma.sql`ltv >= ${minLtv}`);
-  }
-  if (maxLtv !== null) {
-    filterClauses.push(Prisma.sql`ltv <= ${maxLtv}`);
-  }
-
   const filterWhereSql = buildWhereSql(filterClauses);
-  const orderBySql = buildOrderBySql(sort);
-  const scopeMrrSql = planId
-    ? Prisma.sql`SUM(CASE WHEN sub."priceId" = ${planId} THEN sub."ledgerMrr" ELSE 0 END)`
-    : Prisma.sql`SUM(sub."ledgerMrr")`;
 
   const rows = await dbClient.$queryRaw`
     WITH base_customers AS (
@@ -449,9 +663,6 @@ async function projectCustomers(options = {}, dbClient = prisma) {
         bc."lastChargeAt",
         bc."churnedAt",
         bc."platformCreatedAt",
-        COALESCE(l.ltv, 0)::bigint AS ltv,
-        COALESCE(SUM(sub."ledgerMrr"), 0)::bigint AS "totalMrr",
-        COALESCE(${scopeMrrSql}, 0)::bigint AS mrr,
         COUNT(sub."subscriptionId")::int AS "subscriptionCount",
         COALESCE(SUM(CASE WHEN sub.status IN ('active', 'past_due') THEN 1 ELSE 0 END), 0)::int AS "payingSubscriptionCount",
         COALESCE(SUM(CASE WHEN sub.status = 'trialing' AND sub."ledgerMrr" <= 0 THEN 1 ELSE 0 END), 0)::int AS "trialingSubscriptionCount",
@@ -486,9 +697,6 @@ async function projectCustomers(options = {}, dbClient = prisma) {
         r."lastChargeAt",
         r."churnedAt",
         r."platformCreatedAt",
-        r.mrr,
-        r."totalMrr",
-        r.ltv,
         r."subscriptionCount",
         r."payingSubscriptionCount",
         r."trialingSubscriptionCount",
@@ -509,9 +717,7 @@ async function projectCustomers(options = {}, dbClient = prisma) {
        AND pc.rn = 1
     ),
     filtered AS (
-      SELECT
-        c.*,
-        COUNT(*) OVER()::int AS "__total_count"
+      SELECT c.*
       FROM computed c
       ${filterWhereSql}
     )
@@ -525,9 +731,6 @@ async function projectCustomers(options = {}, dbClient = prisma) {
       "lastChargeAt",
       "churnedAt",
       "platformCreatedAt",
-      mrr,
-      "totalMrr",
-      ltv,
       "subscriptionCount",
       "payingSubscriptionCount",
       "trialingSubscriptionCount",
@@ -537,15 +740,19 @@ async function projectCustomers(options = {}, dbClient = prisma) {
       "isAtRisk",
       "hasLedgerGap",
       "planName",
-      status,
-      "__total_count"
+      status
     FROM filtered
-    ORDER BY ${orderBySql}
-    LIMIT ${limitNumber}
-    OFFSET ${offset}
   `;
 
-  const customers = rows.map((row) => ({
+  const convertedRows = await convertCustomerMoney(
+    rows,
+    integrationIds,
+    planId,
+    reportingCurrency,
+    dbClient
+  );
+
+  let customers = convertedRows.map((row) => ({
     id: row.id,
     platformId: row.platformId,
     email: row.email,
@@ -570,10 +777,26 @@ async function projectCustomers(options = {}, dbClient = prisma) {
     status: row.status,
   }));
 
-  const total = rows.length > 0 ? Number(rows[0].__total_count || 0) : 0;
+  if (minMrr !== null) {
+    customers = customers.filter((customer) => customer.mrr >= minMrr);
+  }
+  if (maxMrr !== null) {
+    customers = customers.filter((customer) => customer.mrr <= maxMrr);
+  }
+  if (minLtv !== null) {
+    customers = customers.filter((customer) => customer.ltv >= minLtv);
+  }
+  if (maxLtv !== null) {
+    customers = customers.filter((customer) => customer.ltv <= maxLtv);
+  }
+
+  customers = sortCustomers(customers, sort);
+
+  const total = customers.length;
+  const pagedCustomers = customers.slice(offset, offset + limitNumber);
 
   return {
-    customers,
+    customers: pagedCustomers,
     total,
     page: pageNumber,
     limit: limitNumber,

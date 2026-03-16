@@ -4,35 +4,18 @@ import { useMemo } from 'react'
 import { Loader2, Info } from 'lucide-react'
 import { useMetricsContext } from '@/lib/context/metrics-context'
 import { useContextMetrics } from '@/lib/hooks/use-metrics'
+import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
 import { MetricHero } from '@/components/dashboard/metric-hero'
 import { MrrFormulaBar, MrrMovementSummary } from '@/components/dashboard/mrr-formula-bar'
 import { MrrLineChart } from '@/components/charts/mrr-line-chart'
 import { MrrMovementChart } from '@/components/charts/mrr-movement-chart'
 import { Badge } from '@/components/ui/badge'
+import { formatMinorCurrencyCompact } from '@/lib/format-money'
 
 const EMPTY_HISTORY = [] as const
 
-function formatCurrency(amount: number): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  }).format(amount / 100)
-}
-
-function formatLargeCurrency(amount: number): string {
-  const absAmount = Math.abs(amount)
-  if (absAmount >= 100000000) {
-    return `$${(amount / 100000000).toFixed(2)}M`
-  }
-  if (absAmount >= 100000) {
-    return `$${(amount / 100000).toFixed(0)}K`
-  }
-  return formatCurrency(amount)
-}
-
 export default function MrrPage() {
+  const reportingCurrency = useReportingCurrency()
   const {
     scope,
     selectedProjectId,
@@ -97,7 +80,7 @@ export default function MrrPage() {
             <div className="lg:col-span-2 p-6 bg-card border border-border rounded-lg">
               <MetricHero
                 title="MRR"
-                value={formatLargeCurrency(endingMrr)}
+                value={formatMinorCurrencyCompact(endingMrr, reportingCurrency)}
                 subtitle={`Ending MRR ${getDateRangeLabel({ lowercase: true })}`}
                 info="Monthly Recurring Revenue is the sum of all active subscription revenue, normalized to a monthly amount."
               />
@@ -105,7 +88,7 @@ export default function MrrPage() {
               {/* Mini stats */}
               <div className="mt-6 pt-6 border-t border-border">
                 <p className="text-xs text-muted-foreground uppercase tracking-wider">ARR</p>
-                <p className="text-xl font-bold">{formatLargeCurrency(endingArr)}</p>
+                <p className="text-xl font-bold">{formatMinorCurrencyCompact(endingArr, reportingCurrency)}</p>
               </div>
             </div>
 
@@ -120,6 +103,7 @@ export default function MrrPage() {
                 contractionMrr={metrics.movement.contractionMrr}
                 churnedMrr={metrics.movement.churnedMrr}
                 reactivationMrr={metrics.movement.reactivationMrr}
+                fxAdjustmentMrr={metrics.movement.fxAdjustmentMrr}
               />
             </div>
           </div>
@@ -141,6 +125,7 @@ export default function MrrPage() {
               existingMrr={startingMrr}
               contractionMrr={metrics.movement.contractionMrr}
               churnedMrr={metrics.movement.churnedMrr}
+              fxAdjustmentMrr={metrics.movement.fxAdjustmentMrr}
             />
           </div>
 

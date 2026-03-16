@@ -4,6 +4,8 @@ import { useMemo } from 'react'
 import { Loader2, Info } from 'lucide-react'
 import { useMetricsContext } from '@/lib/context/metrics-context'
 import { useContextMetrics } from '@/lib/hooks/use-metrics'
+import { formatMinorCurrency, formatMinorCurrencyCompact } from '@/lib/format-money'
+import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
 import { MetricHero } from '@/components/dashboard/metric-hero'
 import { MrrFormulaBar, MrrMovementSummary } from '@/components/dashboard/mrr-formula-bar'
 import { MrrLineChart } from '@/components/charts/mrr-line-chart'
@@ -12,27 +14,19 @@ import { Badge } from '@/components/ui/badge'
 
 const EMPTY_HISTORY = [] as const
 
-function formatCurrency(amount: number): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  }).format(amount / 100)
+function formatCurrency(amount: number, currency: string): string {
+  return formatMinorCurrency(amount, currency)
 }
 
-function formatLargeCurrency(amount: number): string {
-  const absAmount = Math.abs(amount)
-  if (absAmount >= 100000000) {
-    return `$${(amount / 100000000).toFixed(2)}M`
+function formatLargeCurrency(amount: number, currency: string): string {
+  if (Math.abs(amount) >= 100000) {
+    return formatMinorCurrencyCompact(amount, currency)
   }
-  if (absAmount >= 100000) {
-    return `$${(amount / 100000).toFixed(0)}K`
-  }
-  return formatCurrency(amount)
+  return formatCurrency(amount, currency)
 }
 
 export default function ArrPage() {
+  const reportingCurrency = useReportingCurrency()
   const {
     scope,
     selectedProjectId,
@@ -95,7 +89,7 @@ export default function ArrPage() {
             <div className="lg:col-span-2 p-6 bg-card border border-border rounded-lg">
               <MetricHero
                 title="ARR"
-                value={formatLargeCurrency(endingArr)}
+                value={formatLargeCurrency(endingArr, reportingCurrency)}
                 subtitle={`Ending ARR ${getDateRangeLabel({ lowercase: true })}`}
                 info="Annual Recurring Revenue is your MRR multiplied by 12, projecting your subscription revenue over a year."
               />
@@ -103,7 +97,7 @@ export default function ArrPage() {
               {/* Mini stats */}
               <div className="mt-6 pt-6 border-t border-border">
                 <p className="text-xs text-muted-foreground uppercase tracking-wider">MRR</p>
-                <p className="text-xl font-bold">{formatLargeCurrency(Math.round(endingArr / 12))}</p>
+                <p className="text-xl font-bold">{formatLargeCurrency(Math.round(endingArr / 12), reportingCurrency)}</p>
               </div>
             </div>
 

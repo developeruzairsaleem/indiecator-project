@@ -16,6 +16,8 @@ import {
 import type { Props as RechartsLabelProps } from 'recharts/types/component/Label'
 import type { DailySnapshot } from '@/lib/api'
 import { getMonthKey, formatMonth, formatFullMonth } from '@/lib/chart-utils'
+import { formatMinorCurrency, formatMinorCurrencyCompact } from '@/lib/format-money'
+import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
 
 // Hook to detect dark mode
 function useIsDarkMode() {
@@ -49,19 +51,12 @@ interface MrrMovementChartProps {
   height?: number
 }
 
-function formatCurrency(value: number): string {
-  const absValue = Math.abs(value)
-  if (absValue >= 100000000) {
-    return `$${(value / 100000000).toFixed(1)}M`
-  }
-  if (absValue >= 100000) {
-    return `$${(value / 100000).toFixed(0)}K`
-  }
-  return `$${Math.round(value / 100).toLocaleString()}`
+function formatCurrency(value: number, currency: string): string {
+  return formatMinorCurrencyCompact(value, currency)
 }
 
-function formatFullCurrency(value: number): string {
-  return `$${Math.round(Math.abs(value) / 100).toLocaleString()}`
+function formatFullCurrency(value: number, currency: string): string {
+  return formatMinorCurrency(Math.abs(value), currency)
 }
 
 interface MonthlyData {
@@ -178,6 +173,7 @@ interface CustomTooltipProps {
 }
 
 function CustomTooltip({ active, payload, metric }: CustomTooltipProps) {
+  const reportingCurrency = useReportingCurrency()
   if (!active || !payload || !payload.length) {
     return null
   }
@@ -202,7 +198,7 @@ function CustomTooltip({ active, payload, metric }: CustomTooltipProps) {
             <span className="text-zinc-600 dark:text-zinc-400">New</span>
           </div>
           <span className="font-mono font-medium text-emerald-600">
-            +{formatFullCurrency(data.displayNew)}
+            +{formatFullCurrency(data.displayNew, reportingCurrency)}
           </span>
         </div>
         <div className="flex items-center justify-between text-sm">
@@ -211,7 +207,7 @@ function CustomTooltip({ active, payload, metric }: CustomTooltipProps) {
             <span className="text-zinc-600 dark:text-zinc-400">Reactivations</span>
           </div>
           <span className="font-mono font-medium text-emerald-600">
-            +{formatFullCurrency(data.displayReactivation)}
+            +{formatFullCurrency(data.displayReactivation, reportingCurrency)}
           </span>
         </div>
         <div className="flex items-center justify-between text-sm">
@@ -220,7 +216,7 @@ function CustomTooltip({ active, payload, metric }: CustomTooltipProps) {
             <span className="text-zinc-600 dark:text-zinc-400">Upgrades</span>
           </div>
           <span className="font-mono font-medium text-emerald-600">
-            +{formatFullCurrency(data.displayExpansion)}
+            +{formatFullCurrency(data.displayExpansion, reportingCurrency)}
           </span>
         </div>
         <div className="flex items-center justify-between text-sm">
@@ -229,7 +225,7 @@ function CustomTooltip({ active, payload, metric }: CustomTooltipProps) {
             <span className="text-zinc-600 dark:text-zinc-400">Existing</span>
           </div>
           <span className="font-mono font-medium text-zinc-600">
-            {formatFullCurrency(data.displayExisting)}
+            {formatFullCurrency(data.displayExisting, reportingCurrency)}
           </span>
         </div>
       </div>
@@ -242,7 +238,7 @@ function CustomTooltip({ active, payload, metric }: CustomTooltipProps) {
             <span className="text-zinc-600 dark:text-zinc-400">Downgrades</span>
           </div>
           <span className="font-mono font-medium text-orange-600">
-            -{formatFullCurrency(data.displayContraction)}
+            -{formatFullCurrency(data.displayContraction, reportingCurrency)}
           </span>
         </div>
         <div className="flex items-center justify-between text-sm">
@@ -251,7 +247,7 @@ function CustomTooltip({ active, payload, metric }: CustomTooltipProps) {
             <span className="text-zinc-600 dark:text-zinc-400">Churn</span>
           </div>
           <span className="font-mono font-medium text-red-600">
-            -{formatFullCurrency(data.displayChurn)}
+            -{formatFullCurrency(data.displayChurn, reportingCurrency)}
           </span>
         </div>
       </div>
@@ -263,7 +259,7 @@ function CustomTooltip({ active, payload, metric }: CustomTooltipProps) {
           <span className="font-semibold text-zinc-700 dark:text-zinc-300">Ending {metricLabel}</span>
         </div>
         <span className="font-mono font-bold text-zinc-900 dark:text-zinc-100">
-          {formatFullCurrency(endingValue)}
+          {formatFullCurrency(endingValue, reportingCurrency)}
         </span>
       </div>
     </div>
@@ -276,6 +272,7 @@ export function MrrMovementChart({
   height = 400 
 }: MrrMovementChartProps) {
   const isDarkMode = useIsDarkMode()
+  const reportingCurrency = useReportingCurrency()
 
   const isArr = metric === 'arr'
   const metricLabel = isArr ? 'ARR' : 'MRR'
@@ -342,7 +339,7 @@ export function MrrMovementChart({
         fontSize={11}
         fontWeight={700}
       >
-        {formatCurrency(value)}
+        {formatCurrency(value, reportingCurrency)}
       </text>
     )
   }
@@ -358,7 +355,7 @@ export function MrrMovementChart({
           <p className="text-sm text-muted-foreground mb-1">{metricLabel} Overview</p>
           <div className="flex items-baseline gap-3">
             <span className="text-3xl font-bold">
-              {formatFullCurrency(endingValue)}
+              {formatFullCurrency(endingValue, reportingCurrency)}
             </span>
             {chartData.length > 0 && (
               <span className="text-sm text-muted-foreground">
@@ -418,7 +415,7 @@ export function MrrMovementChart({
             axisLine={{ stroke: '#e4e4e7' }}
           />
           <YAxis
-            tickFormatter={formatCurrency}
+            tickFormatter={(value) => formatCurrency(value, reportingCurrency)}
             tick={{ fill: '#71717a', fontSize: 11 }}
             tickLine={false}
             axisLine={false}

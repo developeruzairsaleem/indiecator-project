@@ -18,6 +18,7 @@ const {
   recordSubscriptionStatusTransition,
 } = require("./subscriptionStatusHistory");
 const { rebuildMrrLedger, TERMINAL_MRR_ZERO_STATUSES } = require("./mrrLedger");
+const { extractStripeChargeAmounts } = require("./stripeChargeAmounts");
 
 const DEFAULT_OVERLAP_HOURS = Number(process.env.SYNC_OVERLAP_HOURS || 72);
 
@@ -278,8 +279,7 @@ async function syncRecentCharges(integrationId, accessToken, windowStart) {
         customerId = customer?.id || null;
       }
 
-      const fee = charge.balance_transaction?.fee || 0;
-      const netAmount = charge.balance_transaction?.net || charge.amount - fee;
+      const chargeAmounts = extractStripeChargeAmounts(charge);
 
       const invoice = typeof charge.invoice === "object" ? charge.invoice : null;
       const tax = invoice?.tax || 0;
@@ -315,9 +315,9 @@ async function syncRecentCharges(integrationId, accessToken, windowStart) {
         },
         update: {
           status: charge.status,
-          grossAmount: charge.amount,
-          fee,
-          netAmount,
+          grossAmount: chargeAmounts.grossAmount,
+          fee: chargeAmounts.fee,
+          netAmount: chargeAmounts.netAmount,
           tax,
           refundedAmount: charge.amount_refunded || 0,
           description: charge.description,
@@ -325,6 +325,12 @@ async function syncRecentCharges(integrationId, accessToken, windowStart) {
           periodStart,
           periodEnd,
           priceId,
+          currency: chargeAmounts.presentmentCurrency,
+          settlementCurrency: chargeAmounts.settlementCurrency,
+          settlementGrossAmount: chargeAmounts.settlementGrossAmount,
+          settlementFee: chargeAmounts.settlementFee,
+          settlementNetAmount: chargeAmounts.settlementNetAmount,
+          settlementExchangeRate: chargeAmounts.settlementExchangeRate,
         },
         create: {
           platformId: charge.id,
@@ -332,11 +338,16 @@ async function syncRecentCharges(integrationId, accessToken, windowStart) {
           customerId,
           priceId,
           status: charge.status,
-          grossAmount: charge.amount,
-          fee,
-          netAmount,
+          grossAmount: chargeAmounts.grossAmount,
+          fee: chargeAmounts.fee,
+          netAmount: chargeAmounts.netAmount,
           tax,
-          currency: charge.currency,
+          currency: chargeAmounts.presentmentCurrency,
+          settlementCurrency: chargeAmounts.settlementCurrency,
+          settlementGrossAmount: chargeAmounts.settlementGrossAmount,
+          settlementFee: chargeAmounts.settlementFee,
+          settlementNetAmount: chargeAmounts.settlementNetAmount,
+          settlementExchangeRate: chargeAmounts.settlementExchangeRate,
           chargeDate,
           refundedAmount: charge.amount_refunded || 0,
           isRefund: false,

@@ -4,30 +4,22 @@ import { useMemo } from 'react'
 import { cn } from '@/lib/utils'
 import type { DailySnapshot } from '@/lib/api'
 import { formatUtcDate, formatUtcMonth } from '@/lib/date-format'
+import { formatMinorCurrency, formatMinorCurrencyCompact } from '@/lib/format-money'
+import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
 
 interface MrrBreakdownTableProps {
   data: DailySnapshot[]
   className?: string
 }
 
-function formatCurrency(amount: number): string {
+function formatCurrency(amount: number, currency: string): string {
   const isNegative = amount < 0
   const absAmount = Math.abs(amount)
-  
-  let formatted: string
-  if (absAmount >= 100000000) {
-    formatted = `$${(absAmount / 100000000).toFixed(2)}M`
-  } else if (absAmount >= 100000) {
-    formatted = `$${(absAmount / 100000).toFixed(1)}K`
-  } else {
-    formatted = new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency: 'USD',
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 0,
-    }).format(absAmount / 100)
-  }
-  
+  const formatted =
+    absAmount >= 100000
+      ? formatMinorCurrencyCompact(absAmount, currency)
+      : formatMinorCurrency(absAmount, currency)
+
   return isNegative ? `-${formatted}` : formatted
 }
 
@@ -48,6 +40,7 @@ interface MonthlyData {
 }
 
 export function MrrBreakdownTable({ data, className }: MrrBreakdownTableProps) {
+  const reportingCurrency = useReportingCurrency()
   // Group daily snapshots by month and get the last day of each month
   const monthlyData = useMemo(() => {
     if (!data || data.length === 0) return []
@@ -168,7 +161,7 @@ export function MrrBreakdownTable({ data, className }: MrrBreakdownTableProps) {
                     >
                       {row.isPositive && !row.isTotal ? '+' : ''}
                       {row.isTotal && value >= 0 ? '+' : ''}
-                      {formatCurrency(displayValue)}
+                      {formatCurrency(displayValue, reportingCurrency)}
                     </td>
                   )
                 })}
@@ -189,6 +182,7 @@ interface DailyBreakdownTableProps {
 }
 
 export function DailyBreakdownTable({ data, limit = 10, className }: DailyBreakdownTableProps) {
+  const reportingCurrency = useReportingCurrency()
   if (!data || data.length === 0) {
     return (
       <div className={cn("p-8 text-center text-muted-foreground", className)}>
@@ -247,28 +241,28 @@ export function DailyBreakdownTable({ data, limit = 10, className }: DailyBreakd
                     })}
                   </td>
                   <td className="px-4 py-3 text-sm font-mono text-right">
-                    {formatCurrency(day.mrr)}
+                    {formatCurrency(day.mrr, reportingCurrency)}
                   </td>
                   <td className="px-4 py-3 text-sm font-mono text-right text-emerald-600 dark:text-emerald-400">
-                    +{formatCurrency(day.newMrr || 0)}
+                    +{formatCurrency(day.newMrr || 0, reportingCurrency)}
                   </td>
                   <td className="px-4 py-3 text-sm font-mono text-right text-blue-600 dark:text-blue-400">
-                    +{formatCurrency(day.expansionMrr || 0)}
+                    +{formatCurrency(day.expansionMrr || 0, reportingCurrency)}
                   </td>
                   <td className="px-4 py-3 text-sm font-mono text-right text-violet-600 dark:text-violet-400">
-                    +{formatCurrency(day.reactivationMrr || 0)}
+                    +{formatCurrency(day.reactivationMrr || 0, reportingCurrency)}
                   </td>
                   <td className="px-4 py-3 text-sm font-mono text-right text-amber-600 dark:text-amber-400">
-                    -{formatCurrency(day.contractionMrr || 0)}
+                    -{formatCurrency(day.contractionMrr || 0, reportingCurrency)}
                   </td>
                   <td className="px-4 py-3 text-sm font-mono text-right text-destructive">
-                    -{formatCurrency(day.churnedMrr || 0)}
+                    -{formatCurrency(day.churnedMrr || 0, reportingCurrency)}
                   </td>
                   <td className={cn(
                     "px-4 py-3 text-sm font-mono text-right font-bold",
                     netChange >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-destructive"
                   )}>
-                    {netChange >= 0 ? '+' : ''}{formatCurrency(netChange)}
+                    {netChange >= 0 ? '+' : ''}{formatCurrency(netChange, reportingCurrency)}
                   </td>
                 </tr>
               )

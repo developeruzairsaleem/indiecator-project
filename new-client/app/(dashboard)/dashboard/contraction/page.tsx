@@ -4,6 +4,8 @@ import { useMemo } from 'react'
 import { Loader2, Info } from 'lucide-react'
 import { useMetricsContext } from '@/lib/context/metrics-context'
 import { useContextMetrics } from '@/lib/hooks/use-metrics'
+import { formatMinorCurrency, formatMinorCurrencyCompact } from '@/lib/format-money'
+import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
 import { MetricHero } from '@/components/dashboard/metric-hero'
 import { ContractionMrrLineChart } from '@/components/charts/contraction-mrr-line-chart'
 import { ContractionSubscriptionsChart } from '@/components/charts/contraction-subscriptions-chart'
@@ -11,27 +13,19 @@ import { ContractionSummary } from '@/components/dashboard/contraction-summary'
 import { ContractionBreakdownChart } from '@/components/charts/contraction-breakdown-chart'
 import { Badge } from '@/components/ui/badge'
 
-function formatCurrency(amount: number): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  }).format(amount / 100)
+function formatCurrency(amount: number, currency: string): string {
+  return formatMinorCurrency(amount, currency)
 }
 
-function formatLargeCurrency(amount: number): string {
-  const absAmount = Math.abs(amount)
-  if (absAmount >= 100000000) {
-    return `$${(amount / 100000000).toFixed(2)}M`
+function formatLargeCurrency(amount: number, currency: string): string {
+  if (Math.abs(amount) >= 100000) {
+    return formatMinorCurrencyCompact(amount, currency)
   }
-  if (absAmount >= 100000) {
-    return `$${(amount / 100000).toFixed(0)}K`
-  }
-  return formatCurrency(amount)
+  return formatCurrency(amount, currency)
 }
 
 export default function ContractionPage() {
+  const reportingCurrency = useReportingCurrency()
   const {
     scope,
     selectedProjectId,
@@ -120,7 +114,7 @@ export default function ContractionPage() {
             <div className="lg:col-span-2 p-6 bg-card border border-border rounded-lg">
               <MetricHero
                 title={isPlanScope ? "MRR Lost from Downgrades" : "Contraction MRR"}
-                value={formatLargeCurrency(isPlanScope ? periodTotals.contractionFromMrr : periodTotals.contractionMrr)}
+                value={formatLargeCurrency(isPlanScope ? periodTotals.contractionFromMrr : periodTotals.contractionMrr, reportingCurrency)}
                 subtitle={`Total ${getDateRangeLabel({ lowercase: true })}`}
                 info={isPlanScope
                   ? "Revenue lost when customers downgrade from this plan to a cheaper plan."
@@ -137,7 +131,7 @@ export default function ContractionPage() {
                     </div>
                     <div>
                       <p className="text-xs text-muted-foreground uppercase tracking-wider">MRR Gained (In)</p>
-                      <p className="text-xl font-bold text-blue-600">{formatLargeCurrency(periodTotals.contractionToMrr)}</p>
+                      <p className="text-xl font-bold text-blue-600">{formatLargeCurrency(periodTotals.contractionToMrr, reportingCurrency)}</p>
                     </div>
                     <div>
                       <p className="text-xs text-muted-foreground uppercase tracking-wider">Downgrades Out</p>

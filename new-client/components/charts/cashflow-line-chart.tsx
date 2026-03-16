@@ -20,6 +20,7 @@ import {
     getWeekStart,
     type TimeGranularity,
 } from '@/lib/chart-utils'
+import { formatMinorCurrencyAuto, formatMinorCurrencyCompactAuto } from '@/lib/format-money'
 
 interface CashflowLineChartProps {
     data: DailySnapshot[]
@@ -27,11 +28,7 @@ interface CashflowLineChartProps {
 }
 
 function formatCurrency(value: number): string {
-    const absValue = Math.abs(value)
-    if (absValue >= 100000) {
-        return `$${(value / 100000).toFixed(1)}k`
-    }
-    return `$${(value / 100).toFixed(0)}`
+    return formatMinorCurrencyCompactAuto(value)
 }
 
 const COLORS = {

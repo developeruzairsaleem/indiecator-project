@@ -14,6 +14,8 @@ import {
 import type { DailySnapshot } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { type TimeGranularity, getWeekStart, getMonthStart, formatDate, formatFullDate } from '@/lib/chart-utils'
+import { formatMinorCurrency, formatMinorCurrencyCompact } from '@/lib/format-money'
+import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
 
 interface ExpansionMrrLineChartProps {
   data: DailySnapshot[]
@@ -21,18 +23,12 @@ interface ExpansionMrrLineChartProps {
   isPlanScope?: boolean
 }
 
-function formatCurrency(value: number): string {
-  if (value >= 100000000) {
-    return `$${(value / 100000000).toFixed(2)}M`
-  }
-  if (value >= 100000) {
-    return `$${(value / 100000).toFixed(1)}k`
-  }
-  return `$${Math.round(value / 100).toLocaleString()}`
+function formatCurrency(value: number, currency: string): string {
+  return formatMinorCurrencyCompact(value, currency)
 }
 
-function formatFullCurrency(value: number): string {
-  return `$${Math.round(value / 100).toLocaleString()}`
+function formatFullCurrency(value: number, currency: string): string {
+  return formatMinorCurrency(value, currency)
 }
 
 interface AggregatedData {
@@ -89,6 +85,7 @@ interface CustomTooltipProps {
 }
 
 function CustomTooltip({ active, payload, label, isPlanScope }: CustomTooltipProps) {
+  const reportingCurrency = useReportingCurrency()
   if (!active || !payload || !payload.length || !label) return null
 
   const data = payload[0].payload
@@ -109,7 +106,7 @@ function CustomTooltip({ active, payload, label, isPlanScope }: CustomTooltipPro
               <span className="text-sm text-zinc-600 dark:text-zinc-400">Upgraded to this plan</span>
             </div>
             <span className="text-sm font-semibold text-emerald-600">
-              {formatFullCurrency(data.expansionToMrr)}
+              {formatFullCurrency(data.expansionToMrr, reportingCurrency)}
             </span>
           </div>
           <div className="flex items-center justify-between">
@@ -118,7 +115,7 @@ function CustomTooltip({ active, payload, label, isPlanScope }: CustomTooltipPro
               <span className="text-sm text-zinc-600 dark:text-zinc-400">Upgraded from this plan</span>
             </div>
             <span className="text-sm font-semibold text-orange-600">
-              {formatFullCurrency(data.expansionFromMrr)}
+              {formatFullCurrency(data.expansionFromMrr, reportingCurrency)}
             </span>
           </div>
         </div>
@@ -129,7 +126,7 @@ function CustomTooltip({ active, payload, label, isPlanScope }: CustomTooltipPro
             <span className="text-sm text-zinc-600 dark:text-zinc-400">Expansion MRR</span>
           </div>
           <span className="text-sm font-semibold text-emerald-600">
-            {formatFullCurrency(data.expansionMrr)}
+              {formatFullCurrency(data.expansionMrr, reportingCurrency)}
           </span>
         </div>
       )}
@@ -138,6 +135,7 @@ function CustomTooltip({ active, payload, label, isPlanScope }: CustomTooltipPro
 }
 
 export function ExpansionMrrLineChart({ data, height = 350, isPlanScope = false }: ExpansionMrrLineChartProps) {
+  const reportingCurrency = useReportingCurrency()
   const [granularity, setGranularity] = useState<TimeGranularity>('months')
 
   const chartData = useMemo(() => aggregateData(data, granularity), [data, granularity])
@@ -190,7 +188,7 @@ export function ExpansionMrrLineChart({ data, height = 350, isPlanScope = false 
             minTickGap={granularity === 'days' ? 50 : 30}
           />
           <YAxis
-            tickFormatter={formatCurrency}
+            tickFormatter={(value) => formatCurrency(value, reportingCurrency)}
             tick={{ fill: '#71717a', fontSize: 12 }}
             tickLine={false}
             axisLine={false}

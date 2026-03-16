@@ -1,5 +1,7 @@
 'use client'
 
+import { formatMinorCurrency, formatMinorCurrencyCompact } from '@/lib/format-money'
+import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
 import { cn } from '@/lib/utils'
 
 interface ExpansionSummaryProps {
@@ -14,20 +16,11 @@ interface ExpansionSummaryProps {
   className?: string
 }
 
-function formatCurrency(amount: number): string {
-  const absAmount = Math.abs(amount)
-  if (absAmount >= 100000000) {
-    return `$${(amount / 100000000).toFixed(2)}M`
+function formatCurrency(amount: number, currency: string): string {
+  if (Math.abs(amount) >= 100000) {
+    return formatMinorCurrencyCompact(amount, currency)
   }
-  if (absAmount >= 100000) {
-    return `$${(amount / 100000).toFixed(1)}K`
-  }
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  }).format(amount / 100)
+  return formatMinorCurrency(amount, currency)
 }
 
 export function ExpansionSummary({
@@ -41,6 +34,7 @@ export function ExpansionSummary({
   expansionFromSubscriptions = 0,
   className,
 }: ExpansionSummaryProps) {
+  const reportingCurrency = useReportingCurrency()
   if (isPlanScope) {
     const items = [
       {
@@ -57,13 +51,13 @@ export function ExpansionSummary({
       },
       {
         label: 'MRR gained (upgrades in)',
-        value: formatCurrency(expansionToMrr),
+        value: formatCurrency(expansionToMrr, reportingCurrency),
         color: 'bg-emerald-500',
         textColor: 'text-emerald-600 dark:text-emerald-400',
       },
       {
         label: 'MRR lost (upgrades out)',
-        value: formatCurrency(expansionFromMrr),
+        value: formatCurrency(expansionFromMrr, reportingCurrency),
         color: 'bg-orange-500',
         textColor: 'text-orange-600 dark:text-orange-400',
       },
@@ -94,7 +88,7 @@ export function ExpansionSummary({
                 ? "text-emerald-600 dark:text-emerald-400"
                 : "text-red-600 dark:text-red-400"
             )}>
-              {netExpansion >= 0 ? '+' : ''}{formatCurrency(netExpansion)}
+              {netExpansion >= 0 ? '+' : ''}{formatCurrency(netExpansion, reportingCurrency)}
             </span>
           </div>
         </div>
@@ -137,7 +131,7 @@ export function ExpansionSummary({
         <div className="flex items-center justify-between">
           <span className="text-sm font-semibold">Expansion MRR</span>
           <span className="font-mono text-sm font-semibold text-emerald-600 dark:text-emerald-400">
-            {formatCurrency(expansionMrr)}
+            {formatCurrency(expansionMrr, reportingCurrency)}
           </span>
         </div>
       </div>

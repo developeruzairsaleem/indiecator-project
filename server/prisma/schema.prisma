@@ -28,6 +28,7 @@ model User {
   email     String  @unique
   name      String?
   avatarUrl String? // Profile picture from OAuth
+  reportingCurrency String @default("USD")
 
   // Supabase Auth Integration
   supabaseId String? @unique // Links to Supabase Auth user
@@ -313,6 +314,11 @@ model Charge {
   netAmount   Int    @default(0) // What indie dev takes home = gross - fee
   tax         Int    @default(0) // Tax amount (if applicable)
   currency    String
+  settlementCurrency     String?
+  settlementGrossAmount  Int?
+  settlementFee          Int?
+  settlementNetAmount    Int?
+  settlementExchangeRate Float?
 
   // When the charge happened
   chargeDate DateTime
@@ -448,6 +454,7 @@ model InvoiceLineItem {
 
   // Raw amount from Stripe (may include discounts)
   amount Int @default(0)
+  currency String @default("usd")
 
   // Description for debugging
   description String?
@@ -468,6 +475,7 @@ model InvoiceLineItem {
 model DailySnapshot {
   id   String   @id @default(uuid())
   date DateTime // UTC start of day (00:00:00.000)
+  currency String @default("usd")
 
   // === MRR METRICS (from active subscriptions at end of day) ===
   // Why: MRR is the #1 SaaS metric - shows recurring revenue health
@@ -529,8 +537,9 @@ model DailySnapshot {
   integrationId String
   integration   Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
 
-  // One snapshot per day per integration
-  @@unique([date, integrationId])
+  // One snapshot per day per integration per native currency
+  @@unique([date, integrationId, currency])
+  @@index([integrationId, currency, date])
 }
 
 // MrrMovement: Individual MRR changes
@@ -539,6 +548,7 @@ model DailySnapshot {
 model MrrMovement {
   id   String   @id @default(uuid())
   date DateTime // When this movement occurred
+  currency String @default("usd")
 
   // Type of MRR change
   // NEW: New subscription from new customer
@@ -605,8 +615,23 @@ model MrrMovement {
   createdAt DateTime @default(now())
 
   @@index([integrationId, date])
+  @@index([integrationId, currency, date])
   @@index([subscriptionId, date])
   @@index([source, sourcePlatformId])
+}
+
+model FxRateDaily {
+  id            String   @id @default(uuid())
+  date          DateTime
+  quoteCurrency String
+  rate          Decimal  @db.Decimal(20, 10)
+  source        String   @default("ECB_EXR")
+  publishedAt   DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@unique([date, quoteCurrency, source])
+  @@index([quoteCurrency, date])
 }
 
 // SubscriptionStatusHistory: point-in-time status timeline used for customer truth

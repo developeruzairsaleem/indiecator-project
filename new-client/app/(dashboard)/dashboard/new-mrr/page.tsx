@@ -4,6 +4,8 @@ import { useMemo } from 'react'
 import { Loader2, Info } from 'lucide-react'
 import { useMetricsContext } from '@/lib/context/metrics-context'
 import { useContextMetrics } from '@/lib/hooks/use-metrics'
+import { formatMinorCurrency, formatMinorCurrencyCompact } from '@/lib/format-money'
+import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
 import { MetricHero } from '@/components/dashboard/metric-hero'
 import { NewMrrLineChart } from '@/components/charts/new-mrr-line-chart'
 import { NewSubscriptionsBarChart } from '@/components/charts/new-subscriptions-bar-chart'
@@ -11,27 +13,19 @@ import { NewMrrSummary } from '@/components/dashboard/new-mrr-summary'
 import { NewMrrBreakdownChart } from '@/components/charts/new-mrr-breakdown-chart'
 import { Badge } from '@/components/ui/badge'
 
-function formatCurrency(amount: number): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  }).format(amount / 100)
+function formatCurrency(amount: number, currency: string): string {
+  return formatMinorCurrency(amount, currency)
 }
 
-function formatLargeCurrency(amount: number): string {
-  const absAmount = Math.abs(amount)
-  if (absAmount >= 100000000) {
-    return `$${(amount / 100000000).toFixed(2)}M`
+function formatLargeCurrency(amount: number, currency: string): string {
+  if (Math.abs(amount) >= 100000) {
+    return formatMinorCurrencyCompact(amount, currency)
   }
-  if (absAmount >= 100000) {
-    return `$${(amount / 100000).toFixed(0)}K`
-  }
-  return formatCurrency(amount)
+  return formatCurrency(amount, currency)
 }
 
 export default function NewMrrPage() {
+  const reportingCurrency = useReportingCurrency()
   const {
     scope,
     selectedProjectId,
@@ -103,7 +97,7 @@ export default function NewMrrPage() {
             <div className="lg:col-span-2 p-6 bg-card border border-border rounded-lg">
               <MetricHero
                 title="New MRR"
-                value={formatLargeCurrency(periodTotals.newMrr)}
+                value={formatLargeCurrency(periodTotals.newMrr, reportingCurrency)}
                 subtitle={`Total ${getDateRangeLabel({ lowercase: true })}`}
                 info="New MRR is revenue from customers who signed up for the first time."
               />

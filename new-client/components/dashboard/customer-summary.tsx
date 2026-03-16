@@ -1,5 +1,7 @@
 'use client'
 
+import { formatMinorCurrency } from '@/lib/format-money'
+import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
 import { cn } from '@/lib/utils'
 
 interface CustomerSummaryProps {
@@ -13,13 +15,8 @@ interface CustomerSummaryProps {
   className?: string
 }
 
-function formatCurrency(amount: number): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  }).format(amount / 100)
+function formatCurrency(amount: number, currency: string): string {
+  return formatMinorCurrency(amount, currency)
 }
 
 export function CustomerSummary({
@@ -32,6 +29,7 @@ export function CustomerSummary({
   churnRate,
   className,
 }: CustomerSummaryProps) {
+  const reportingCurrency = useReportingCurrency()
   const items = [
     {
       label: 'Paying Customers',
@@ -65,7 +63,7 @@ export function CustomerSummary({
     },
     {
       label: 'ARPU',
-      value: formatCurrency(arpu),
+      value: formatCurrency(arpu, reportingCurrency),
       color: 'bg-sky-500',
       textColor: 'text-sky-600 dark:text-sky-400',
     },

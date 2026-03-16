@@ -1,4 +1,5 @@
 const prisma = require("../lib/prisma");
+const { normalizeCurrency } = require("./currency");
 
 const NON_PAYING_STATUSES = new Set([
   "canceled",
@@ -67,6 +68,7 @@ async function loadStartingCohort(integrationIds, periodStart, dbClient = prisma
         subscriptionId: true,
         integrationId: true,
         newMrr: true,
+        currency: true,
       },
     }),
     dbClient.subscriptionStatusHistory.findMany({
@@ -93,6 +95,7 @@ async function loadStartingCohort(integrationIds, periodStart, dbClient = prisma
       select: {
         id: true,
         integrationId: true,
+        currency: true,
         status: true,
         createdAt: true,
         startedAt: true,
@@ -127,12 +130,20 @@ async function loadStartingCohort(integrationIds, periodStart, dbClient = prisma
     if (!cohortByIntegration.has(subscription.integrationId)) {
       cohortByIntegration.set(subscription.integrationId, {
         startingMrr: 0,
+        startingMrrByCurrency: new Map(),
         subscriptionIds: new Set(),
       });
     }
 
     const cohort = cohortByIntegration.get(subscription.integrationId);
     cohort.startingMrr += movementMrr;
+    const movementCurrency = normalizeCurrency(
+      latestMovement?.currency || subscription.currency || "USD"
+    );
+    cohort.startingMrrByCurrency.set(
+      movementCurrency,
+      (cohort.startingMrrByCurrency.get(movementCurrency) || 0) + movementMrr
+    );
     cohort.subscriptionIds.add(subscription.id);
   }
 
@@ -186,11 +197,18 @@ async function calculateChurnedMrrRateForRange(
 
   const cohortSubscriptionIds = [];
   let startingMrr = 0;
+  const startingMrrByCurrency = new Map();
 
   for (const integrationId of scopedIntegrationIds) {
     const cohort = cohortByIntegration.get(integrationId);
     if (!cohort) continue;
     startingMrr += Number(cohort.startingMrr || 0);
+    for (const [currency, amount] of cohort.startingMrrByCurrency.entries()) {
+      startingMrrByCurrency.set(
+        currency,
+        (startingMrrByCurrency.get(currency) || 0) + Number(amount || 0)
+      );
+    }
     for (const subscriptionId of cohort.subscriptionIds) {
       cohortSubscriptionIds.push(subscriptionId);
     }
@@ -202,6 +220,8 @@ async function calculateChurnedMrrRateForRange(
       mrrChurnRate: 0,
       startingMrr,
       lostMrr: 0,
+      startingMrrByCurrency: Object.fromEntries(startingMrrByCurrency),
+      lostMrrByCurrency: {},
     };
   }
 
@@ -214,13 +234,27 @@ async function calculateChurnedMrrRateForRange(
     },
     select: {
       amount: true,
+      currency: true,
+      date: true,
     },
   });
 
-  const lostMrr = lossMovements.reduce(
-    (sum, movement) => sum + Math.abs(Number(movement.amount || 0)),
-    0
-  );
+  const lossEvents = [];
+  const lostMrrByCurrency = new Map();
+  const lostMrr = lossMovements.reduce((sum, movement) => {
+    const amount = Math.abs(Number(movement.amount || 0));
+    const currency = normalizeCurrency(movement.currency || "USD");
+    lossEvents.push({
+      amount,
+      currency,
+      date: movement.date,
+    });
+    lostMrrByCurrency.set(
+      currency,
+      (lostMrrByCurrency.get(currency) || 0) + amount
+    );
+    return sum + amount;
+  }, 0);
 
   const rate = startingMrr > 0 ? (lostMrr / startingMrr) * 100 : 0;
 
@@ -229,6 +263,9 @@ async function calculateChurnedMrrRateForRange(
     mrrChurnRate: rate,
     startingMrr,
     lostMrr,
+    startingMrrByCurrency: Object.fromEntries(startingMrrByCurrency),
+    lostMrrByCurrency: Object.fromEntries(lostMrrByCurrency),
+    lossEvents,
   };
 }
 

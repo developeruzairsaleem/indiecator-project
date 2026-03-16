@@ -34,6 +34,7 @@ const {
   rebuildMrrLedger,
   TERMINAL_MRR_ZERO_STATUSES,
 } = require("../services/mrrLedger");
+const { extractStripeChargeAmounts } = require("../services/stripeChargeAmounts");
 const PENDING_CHURN_TTL_DAYS = 7;
 
 function startOfUtcDay(date) {
@@ -649,17 +650,7 @@ async function handleChargeSucceeded(charge, connectedAccountId) {
     }
   }
 
-  // Get fee from balance transaction if available
-  let fee = 0;
-  let netAmount = charge.amount;
-
-  if (
-    charge.balance_transaction &&
-    typeof charge.balance_transaction === "object"
-  ) {
-    fee = charge.balance_transaction.fee || 0;
-    netAmount = charge.balance_transaction.net || charge.amount - fee;
-  }
+  const chargeAmounts = extractStripeChargeAmounts(charge);
 
   // Extract subscription ID and billing period from invoice (if expanded)
   const invoice = typeof charge.invoice === "object" ? charge.invoice : null;
@@ -695,14 +686,20 @@ async function handleChargeSucceeded(charge, connectedAccountId) {
     },
     update: {
       status: charge.status,
-      grossAmount: charge.amount,
-      fee,
-      netAmount,
+      grossAmount: chargeAmounts.grossAmount,
+      fee: chargeAmounts.fee,
+      netAmount: chargeAmounts.netAmount,
       description: charge.description,
       ...(subscriptionPlatformId && { subscriptionPlatformId }),
       ...(periodStart && { periodStart }),
       ...(periodEnd && { periodEnd }),
       ...(priceId && { priceId }),
+      currency: chargeAmounts.presentmentCurrency,
+      settlementCurrency: chargeAmounts.settlementCurrency,
+      settlementGrossAmount: chargeAmounts.settlementGrossAmount,
+      settlementFee: chargeAmounts.settlementFee,
+      settlementNetAmount: chargeAmounts.settlementNetAmount,
+      settlementExchangeRate: chargeAmounts.settlementExchangeRate,
     },
     create: {
       platformId: charge.id,
@@ -710,10 +707,15 @@ async function handleChargeSucceeded(charge, connectedAccountId) {
       customerId,
       priceId,
       status: charge.status,
-      grossAmount: charge.amount,
-      fee,
-      netAmount,
-      currency: charge.currency,
+      grossAmount: chargeAmounts.grossAmount,
+      fee: chargeAmounts.fee,
+      netAmount: chargeAmounts.netAmount,
+      currency: chargeAmounts.presentmentCurrency,
+      settlementCurrency: chargeAmounts.settlementCurrency,
+      settlementGrossAmount: chargeAmounts.settlementGrossAmount,
+      settlementFee: chargeAmounts.settlementFee,
+      settlementNetAmount: chargeAmounts.settlementNetAmount,
+      settlementExchangeRate: chargeAmounts.settlementExchangeRate,
       chargeDate: new Date(charge.created * 1000),
       isRefund: false,
       subscriptionPlatformId,

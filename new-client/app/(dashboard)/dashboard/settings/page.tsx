@@ -1,17 +1,50 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useUser } from '@/lib/hooks/use-user'
+import { updateUserPreferences } from '@/lib/api'
+import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Separator } from '@/components/ui/separator'
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Loader2, User, Mail, Save } from 'lucide-react'
 
+const FALLBACK_CURRENCIES = ['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY', 'CHF', 'SEK', 'NOK', 'DKK']
+
 export default function SettingsPage() {
-  const { user, isLoading } = useUser()
+  const { user, supabaseUser, isLoading, refresh } = useUser()
   const [name, setName] = useState(user?.name || '')
+  const [reportingCurrency, setReportingCurrency] = useState(user?.reportingCurrency || 'USD')
   const [isSaving, setIsSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
+
+  useEffect(() => {
+    setName(user?.name || '')
+    setReportingCurrency(user?.reportingCurrency || 'USD')
+  }, [user?.name, user?.reportingCurrency])
+
+  const currencyOptions = useMemo(() => {
+    if (typeof Intl !== 'undefined' && 'supportedValuesOf' in Intl) {
+      try {
+        return (Intl as typeof Intl & { supportedValuesOf: (key: string) => string[] })
+          .supportedValuesOf('currency')
+          .map((currency) => currency.toUpperCase())
+      } catch {
+        return FALLBACK_CURRENCIES
+      }
+    }
+
+    return FALLBACK_CURRENCIES
+  }, [])
 
   if (isLoading) {
     return (
@@ -23,9 +56,28 @@ export default function SettingsPage() {
 
   const handleSave = async () => {
     setIsSaving(true)
-    // TODO: Implement save logic
-    await new Promise(resolve => setTimeout(resolve, 1000))
-    setIsSaving(false)
+    setSaveError(null)
+
+    try {
+      const supabase = createClient()
+      const { data: { session } } = await supabase.auth.getSession()
+
+      if (!session || !supabaseUser?.id) {
+        throw new Error('Unable to resolve current session')
+      }
+
+      await updateUserPreferences(session.access_token, {
+        supabaseId: supabaseUser.id,
+        name,
+        reportingCurrency,
+      })
+
+      await refresh()
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : 'Failed to save settings')
+    } finally {
+      setIsSaving(false)
+    }
   }
 
   return (
@@ -91,7 +143,38 @@ export default function SettingsPage() {
               </div>
               <p className="text-xs text-muted-foreground">Email cannot be changed</p>
             </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="reporting-currency" className="text-xs font-mono uppercase tracking-wider text-muted-foreground">
+                Reporting Currency
+              </Label>
+              <Select
+                items={currencyOptions.map((currency) => ({ label: currency, value: currency }))}
+                value={reportingCurrency}
+                onValueChange={(value) => setReportingCurrency(String(value || 'USD'))}
+              >
+                <SelectTrigger id="reporting-currency">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    {currencyOptions.map((currency) => (
+                      <SelectItem key={currency} value={currency}>
+                        {currency}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+              <p className="text-xs text-muted-foreground">
+                Analytics across portfolio, project, and integration views will all use this currency.
+              </p>
+            </div>
           </div>
+
+          {saveError ? (
+            <p className="text-sm text-destructive">{saveError}</p>
+          ) : null}
 
           <Button onClick={handleSave} disabled={isSaving}>
             {isSaving ? (

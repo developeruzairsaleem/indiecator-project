@@ -13,6 +13,8 @@ import {
 import type { ArpuAnalyticsPoint } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { formatDate, formatFullDate, getMonthStart, getWeekStart, type TimeGranularity } from '@/lib/chart-utils'
+import { formatMinorCurrency } from '@/lib/format-money'
+import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
 
 interface ArpuDualLineChartProps {
   data: ArpuAnalyticsPoint[]
@@ -28,15 +30,6 @@ interface ChartPoint {
   activeCustomers: number
   payingCustomers: number
   trialingCustomers: number
-}
-
-function formatCurrency(cents: number): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  }).format(cents / 100)
 }
 
 function aggregateData(data: ArpuAnalyticsPoint[], granularity: TimeGranularity): ChartPoint[] {
@@ -90,6 +83,7 @@ interface TooltipProps {
 }
 
 function CustomTooltip({ active, payload }: TooltipProps) {
+  const reportingCurrency = useReportingCurrency()
   if (!active || !payload?.length) return null
 
   const point = payload[0].payload
@@ -100,14 +94,14 @@ function CustomTooltip({ active, payload }: TooltipProps) {
       <div className="space-y-2 text-sm">
         <div className="flex items-center justify-between">
           <span className="text-zinc-600 dark:text-zinc-400">ARPU</span>
-          <span className="font-semibold text-blue-600">{formatCurrency(point.arpu)}</span>
+          <span className="font-semibold text-blue-600">{formatMinorCurrency(point.arpu, reportingCurrency)}</span>
         </div>
         <div className="flex items-center justify-between">
           <span className="text-zinc-600 dark:text-zinc-400">ARPPU</span>
-          <span className="font-semibold text-emerald-600">{formatCurrency(point.arppu)}</span>
+          <span className="font-semibold text-emerald-600">{formatMinorCurrency(point.arppu, reportingCurrency)}</span>
         </div>
         <div className="pt-2 text-xs text-zinc-500 dark:text-zinc-400">
-          <p>MRR: {formatCurrency(point.mrr)}</p>
+          <p>MRR: {formatMinorCurrency(point.mrr, reportingCurrency)}</p>
           <p>Active: {point.activeCustomers.toLocaleString()}</p>
           <p>Paying: {point.payingCustomers.toLocaleString()}</p>
           <p>Trialing: {point.trialingCustomers.toLocaleString()}</p>
@@ -118,6 +112,7 @@ function CustomTooltip({ active, payload }: TooltipProps) {
 }
 
 export function ArpuDualLineChart({ data, height = 340 }: ArpuDualLineChartProps) {
+  const reportingCurrency = useReportingCurrency()
   const [granularity, setGranularity] = useState<TimeGranularity>('months')
 
   const chartData = useMemo(() => aggregateData(data, granularity), [data, granularity])
@@ -175,7 +170,7 @@ export function ArpuDualLineChart({ data, height = 340 }: ArpuDualLineChartProps
             minTickGap={granularity === 'days' ? 50 : 30}
           />
           <YAxis
-            tickFormatter={(value) => `$${Math.round(value / 100)}`}
+            tickFormatter={(value) => formatMinorCurrency(value, reportingCurrency)}
             tick={{ fill: '#71717a', fontSize: 12 }}
             tickLine={false}
             axisLine={false}

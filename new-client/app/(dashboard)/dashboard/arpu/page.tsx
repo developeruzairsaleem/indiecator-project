@@ -2,21 +2,19 @@
 
 import { Loader2, Info } from 'lucide-react'
 import { useMetricsContext } from '@/lib/context/metrics-context'
+import { formatMinorCurrency } from '@/lib/format-money'
 import { useArpuAnalytics } from '@/lib/hooks/use-arpu'
+import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
 import { MetricHero } from '@/components/dashboard/metric-hero'
 import { ArpuDualLineChart, ArpuCustomerCompositionChart } from '@/components/charts'
 import { Badge } from '@/components/ui/badge'
 
-function formatCurrency(cents: number): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  }).format(cents / 100)
+function formatCurrency(cents: number, currency: string): string {
+  return formatMinorCurrency(cents, currency)
 }
 
 export default function ArpuPage() {
+  const reportingCurrency = useReportingCurrency()
   const {
     scope,
     selectedProjectId,
@@ -70,7 +68,7 @@ export default function ArpuPage() {
             <div className="rounded-lg border border-border bg-card p-6">
               <MetricHero
                 title="ARPU"
-                value={formatCurrency(data.summary.arpu)}
+                value={formatCurrency(data.summary.arpu, reportingCurrency)}
                 subtitle="MRR / Active customers"
                 info="Average Revenue Per User uses active customers (paying + trialing) as denominator."
               />
@@ -79,7 +77,7 @@ export default function ArpuPage() {
             <div className="rounded-lg border border-border bg-card p-6">
               <MetricHero
                 title="ARPPU"
-                value={formatCurrency(data.summary.arppu)}
+                value={formatCurrency(data.summary.arppu, reportingCurrency)}
                 subtitle="MRR / Paying customers"
                 info="Average Revenue Per Paying User isolates revenue efficiency among paying customers only."
               />
@@ -94,17 +92,17 @@ export default function ArpuPage() {
                   ARPU = <span className="font-mono">MRR / Active Customers</span>
                 </p>
                 <p className="text-muted-foreground">
-                  {formatCurrency(data.summary.mrr)} /{' '}
+                  {formatCurrency(data.summary.mrr, reportingCurrency)} /{' '}
                   {data.summary.activeCustomers.toLocaleString()} ={' '}
-                  <span className="font-semibold text-foreground">{formatCurrency(data.summary.arpu)}</span>
+                  <span className="font-semibold text-foreground">{formatCurrency(data.summary.arpu, reportingCurrency)}</span>
                 </p>
                 <p className="pt-2 font-medium">
                   ARPPU = <span className="font-mono">MRR / Paying Customers</span>
                 </p>
                 <p className="text-muted-foreground">
-                  {formatCurrency(data.summary.mrr)} /{' '}
+                  {formatCurrency(data.summary.mrr, reportingCurrency)} /{' '}
                   {data.summary.payingCustomers.toLocaleString()} ={' '}
-                  <span className="font-semibold text-foreground">{formatCurrency(data.summary.arppu)}</span>
+                  <span className="font-semibold text-foreground">{formatCurrency(data.summary.arppu, reportingCurrency)}</span>
                 </p>
                 <div className="grid grid-cols-3 gap-2 pt-3 text-xs">
                   <div className="rounded-md bg-muted/50 p-2">

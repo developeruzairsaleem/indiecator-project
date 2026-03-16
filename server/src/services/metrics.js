@@ -22,8 +22,8 @@
 
 const prisma = require("../lib/prisma");
 const { subDays } = require("date-fns");
-const { aggregateMovements } = require("./mrrMovement");
-const { calculateChurnedMrrRateForRange } = require("./grossChurn");
+const { aggregateMovementsByCurrency } = require("./mrrMovement");
+const { normalizeCurrency } = require("./currency");
 
 const RETRYABLE_PRISMA_ERROR_CODES = new Set(["P1001", "P1017", "P2024"]);
 
@@ -272,12 +272,13 @@ function resolveSubscriptionStatusFallback(subscription, asOf) {
 }
 
 async function getCustomerStateAsOf(integrationId, asOf) {
-  /** @type {Array<{subscriptionId: string, newMrr: number, customerId: string}>} */
+  /** @type {Array<{subscriptionId: string, newMrr: number, currency: string|null, customerId: string}>} */
   const [mrrData, statusRows, subscriptions] = await Promise.all([
     prisma.$queryRaw`
       SELECT DISTINCT ON (m."subscriptionId")
         m."subscriptionId",
         m."newMrr",
+        m.currency,
         s."customerId"
       FROM "MrrMovement" m
       INNER JOIN "Subscription" s ON m."subscriptionId" = s.id
@@ -310,6 +311,7 @@ async function getCustomerStateAsOf(integrationId, asOf) {
       select: {
         id: true,
         customerId: true,
+        currency: true,
         status: true,
         createdAt: true,
         startedAt: true,
@@ -344,13 +346,18 @@ async function getCustomerStateAsOf(integrationId, asOf) {
     "paused",
   ]);
 
-  let mrr = 0;
+  const mrrByCurrency = new Map();
+  const observedCurrencies = new Set();
   const payingSubscriptionIds = new Set();
   const payingCustomerIds = new Set();
 
   const atRiskSubscriptionIds = new Set();
   const trialingSubscriptionIds = new Set();
   for (const subscription of subscriptions) {
+    if (subscription.currency) {
+      observedCurrencies.add(normalizeCurrency(subscription.currency));
+    }
+
     const resolvedStatus =
       statusBySubscription.get(subscription.id) ||
       resolveSubscriptionStatusFallback(subscription, asOf);
@@ -361,11 +368,18 @@ async function getCustomerStateAsOf(integrationId, asOf) {
 
     const latestMovement = latestMovementBySubscription.get(subscription.id);
     const movementMrr = Number(latestMovement?.newMrr || 0);
+    const movementCurrency = normalizeCurrency(
+      latestMovement?.currency || subscription.currency || "USD"
+    );
     if (
       movementMrr > 0 &&
       !nonPayingStatuses.has(resolvedStatus)
     ) {
-      mrr += movementMrr;
+      mrrByCurrency.set(
+        movementCurrency,
+        (mrrByCurrency.get(movementCurrency) || 0) + movementMrr
+      );
+      observedCurrencies.add(movementCurrency);
       payingSubscriptionIds.add(subscription.id);
       if (subscription.customerId) {
         payingCustomerIds.add(subscription.customerId);
@@ -407,7 +421,8 @@ async function getCustomerStateAsOf(integrationId, asOf) {
   ]);
 
   return {
-    mrr,
+    mrrByCurrency,
+    currencies: Array.from(observedCurrencies),
     activeCustomerIds,
     payingCustomerIds,
     trialingOnlyCustomerIds,
@@ -432,7 +447,6 @@ async function calculateDailySnapshot(integrationId, date) {
   const stateToday = await getCustomerStateAsOf(integrationId, dayEnd);
   const stateYesterday = await getCustomerStateAsOf(integrationId, yesterdayEnd);
 
-  const mrr = stateToday.mrr;
   const activeCustomerIds = stateToday.activeCustomerIds;
   const activeSubscriptionCount = stateToday.activeSubscriptions;
   const payingCustomers = stateToday.payingCustomerIds.size;
@@ -442,7 +456,6 @@ async function calculateDailySnapshot(integrationId, date) {
   const trialingSubscriptions = stateToday.trialingSubscriptions;
   const atRiskSubscriptions = stateToday.atRiskSubscriptions;
 
-  const arr = mrr * 12;
   const activeCustomers = activeCustomerIds.size;
 
   // === 2. CALCULATE REVENUE FROM CHARGES ===
@@ -471,30 +484,80 @@ async function calculateDailySnapshot(integrationId, date) {
     },
   });
 
-  const grossRevenue = dayCharges.reduce((sum, c) => sum + c.grossAmount, 0);
-  const fees = dayCharges.reduce((sum, c) => sum + c.fee, 0);
-  const refunds = dayRefunds.reduce((sum, c) => sum + c.grossAmount, 0);
-  const netRevenue = grossRevenue - fees - refunds;
+  const revenueByCurrency = new Map();
+  const applyRevenue = (currency, updates = {}) => {
+    const normalized = normalizeCurrency(currency, "USD");
+    if (!revenueByCurrency.has(normalized)) {
+      revenueByCurrency.set(normalized, {
+        grossRevenue: 0,
+        fees: 0,
+        refunds: 0,
+        netRevenue: 0,
+      });
+    }
+
+    const bucket = revenueByCurrency.get(normalized);
+    bucket.grossRevenue += Number(updates.grossRevenue || 0);
+    bucket.fees += Number(updates.fees || 0);
+    bucket.refunds += Number(updates.refunds || 0);
+    bucket.netRevenue += Number(updates.netRevenue || 0);
+  };
+
+  for (const charge of dayCharges) {
+    const revenueCurrency = normalizeCurrency(
+      charge.settlementCurrency || charge.currency,
+      "USD"
+    );
+    const grossAmount =
+      charge.settlementGrossAmount != null
+        ? Number(charge.settlementGrossAmount)
+        : Number(charge.grossAmount || 0);
+    const feeAmount =
+      charge.settlementFee != null
+        ? Number(charge.settlementFee)
+        : Number(charge.fee || 0);
+    const netAmount =
+      charge.settlementNetAmount != null
+        ? Number(charge.settlementNetAmount)
+        : Number(charge.netAmount || grossAmount - feeAmount);
+
+    applyRevenue(revenueCurrency, {
+      grossRevenue: grossAmount,
+      fees: feeAmount,
+      netRevenue: netAmount,
+    });
+  }
+
+  for (const refund of dayRefunds) {
+    const refundCurrency = normalizeCurrency(
+      refund.settlementCurrency || refund.currency,
+      "USD"
+    );
+    const refundAmount =
+      refund.settlementGrossAmount != null
+        ? Number(refund.settlementGrossAmount)
+        : Number(refund.grossAmount || 0);
+    applyRevenue(refundCurrency, {
+      refunds: refundAmount,
+      netRevenue: -refundAmount,
+    });
+  }
 
   // === 3. CALCULATE MRR MOVEMENTS ===
   // Aggregate from MrrMovement table (populated by backfill, webhooks, daily sync)
 
   // Get MRR movements from the MrrMovement table
-  const movements = await aggregateMovements(integrationId, dayStart, dayEnd);
-
-  // Gross MRR movements
-  const newMrr = movements.newMrr;
-  const expansionMrr = movements.expansionMrr;
-  const contractionMrr = movements.contractionMrr;
-  const churnedMrr = movements.churnedMrr;
-  const reactivationMrr = movements.reactivationMrr;
-
-  // Net MRR movements (after Stripe fees)
-  const newMrrNet = movements.newMrrNet;
-  const expansionMrrNet = movements.expansionMrrNet;
-  const contractionMrrNet = movements.contractionMrrNet;
-  const churnedMrrNet = movements.churnedMrrNet;
-  const reactivationMrrNet = movements.reactivationMrrNet;
+  const movementBuckets = await aggregateMovementsByCurrency(
+    integrationId,
+    dayStart,
+    dayEnd
+  );
+  const movementByCurrency = new Map(
+    movementBuckets.map((bucket) => [
+      normalizeCurrency(bucket.currency, "USD"),
+      bucket,
+    ])
+  );
 
   // === 4. CALCULATE CUSTOMER CHANGES ===
   // Use gross customer movements from the canonical ledger so same-day new/churn
@@ -536,129 +599,101 @@ async function calculateDailySnapshot(integrationId, date) {
 
   // === 5. CALCULATE NEW & CHURNED SUBSCRIPTIONS ===
   // Count NEW MrrMovement records for this day
-  const newSubscriptionsCount = await prisma.mrrMovement.count({
-    where: {
-      integrationId,
-      date: { gte: dayStart, lte: dayEnd },
-      type: "NEW",
-    },
-  });
-
-  // Count CHURN MrrMovement records for this day
-  const churnedSubscriptionsCount = await prisma.mrrMovement.count({
-    where: {
-      integrationId,
-      date: { gte: dayStart, lte: dayEnd },
-      type: "CHURN",
-    },
-  });
-
-  // Count EXPANSION MrrMovement records for this day
-  const expansionSubscriptionsCount = await prisma.mrrMovement.count({
-    where: {
-      integrationId,
-      date: { gte: dayStart, lte: dayEnd },
-      type: "EXPANSION",
-    },
-  });
-
-  // Count CONTRACTION MrrMovement records for this day
-  const contractionSubscriptionsCount = await prisma.mrrMovement.count({
-    where: {
-      integrationId,
-      date: { gte: dayStart, lte: dayEnd },
-      type: "CONTRACTION",
-    },
-  });
-
-  // Count REACTIVATION MrrMovement records for this day
-  const reactivationSubscriptionsCount = await prisma.mrrMovement.count({
-    where: {
-      integrationId,
-      date: { gte: dayStart, lte: dayEnd },
-      type: "REACTIVATION",
-    },
-  });
-
-  // === 6. CALCULATE RATES ===
-  const yesterdayMrr = stateYesterday.mrr;
-
-  const { churnRate, mrrChurnRate } = await calculateChurnedMrrRateForRange(
-    [integrationId],
-    dayStart,
-    dayEnd,
-    prisma
+  const newSubscriptionsCount = movementBuckets.reduce(
+    (sum, bucket) => sum + Number(bucket.newCount || 0),
+    0
+  );
+  const churnedSubscriptionsCount = movementBuckets.reduce(
+    (sum, bucket) => sum + Number(bucket.churnCount || 0),
+    0
+  );
+  const expansionSubscriptionsCount = movementBuckets.reduce(
+    (sum, bucket) => sum + Number(bucket.expansionCount || 0),
+    0
+  );
+  const contractionSubscriptionsCount = movementBuckets.reduce(
+    (sum, bucket) => sum + Number(bucket.contractionCount || 0),
+    0
+  );
+  const reactivationSubscriptionsCount = movementBuckets.reduce(
+    (sum, bucket) => sum + Number(bucket.reactivationCount || 0),
+    0
   );
 
-  const arpu = activeCustomers > 0 ? Math.round(mrr / activeCustomers) : 0;
+  const currencies = new Set([
+    ...stateToday.currencies,
+    ...stateYesterday.currencies,
+    ...Array.from(revenueByCurrency.keys()),
+    ...Array.from(movementByCurrency.keys()),
+  ]);
 
-  // === 7. SAVE SNAPSHOT ===
-  await prisma.dailySnapshot.upsert({
-    where: {
-      date_integrationId: {
-        date: dayStart,
-        integrationId,
-      },
-    },
-    update: {
-      mrr,
-      arr,
-      grossRevenue,
-      fees,
-      refunds,
-      netRevenue,
-      // Gross MRR movements
-      newMrr,
-      expansionMrr,
-      contractionMrr,
-      churnedMrr,
-      reactivationMrr,
-      // Net MRR movements (after fees)
-      newMrrNet,
-      expansionMrrNet,
-      contractionMrrNet,
-      churnedMrrNet,
-      reactivationMrrNet,
-      activeSubscriptions: activeSubscriptionCount,
-      activeCustomers,
-      payingSubscriptions,
-      trialingSubscriptions,
-      atRiskSubscriptions,
-      payingCustomers,
-      trialingCustomers,
-      atRiskCustomers,
-      newCustomers,
-      newSubscriptions: newSubscriptionsCount,
-      churnedCustomers,
-      churnedSubscriptions: churnedSubscriptionsCount,
-      expansionSubscriptions: expansionSubscriptionsCount,
-      contractionSubscriptions: contractionSubscriptionsCount,
-      reactivationSubscriptions: reactivationSubscriptionsCount,
-      churnRate,
-      mrrChurnRate,
-      arpu,
-    },
-    create: {
+  if (!currencies.size) {
+    await prisma.dailySnapshot.deleteMany({
+      where: { integrationId, date: dayStart },
+    });
+    return;
+  }
+
+  const snapshotRows = [];
+  for (const currency of currencies) {
+    const normalizedCurrency = normalizeCurrency(currency, "USD");
+    const mrr = Number(stateToday.mrrByCurrency.get(normalizedCurrency) || 0);
+    const arr = mrr * 12;
+    const revenue = revenueByCurrency.get(normalizedCurrency) || {
+      grossRevenue: 0,
+      fees: 0,
+      refunds: 0,
+      netRevenue: 0,
+    };
+    const movement = movementByCurrency.get(normalizedCurrency) || {
+      newMrr: 0,
+      expansionMrr: 0,
+      contractionMrr: 0,
+      churnedMrr: 0,
+      reactivationMrr: 0,
+      newMrrNet: 0,
+      expansionMrrNet: 0,
+      contractionMrrNet: 0,
+      churnedMrrNet: 0,
+      reactivationMrrNet: 0,
+    };
+
+    const previousMrrBase = Math.max(
+      0,
+      mrr -
+        Number(movement.newMrr || 0) -
+        Number(movement.expansionMrr || 0) -
+        Number(movement.reactivationMrr || 0) +
+        Number(movement.contractionMrr || 0) +
+        Number(movement.churnedMrr || 0)
+    );
+
+    const mrrChurnRate =
+      previousMrrBase > 0
+        ? (Number(movement.churnedMrr || 0) / previousMrrBase) * 100
+        : 0;
+    const arpu = activeCustomers > 0 ? Math.round(mrr / activeCustomers) : 0;
+
+    snapshotRows.push({
       date: dayStart,
       integrationId,
+      currency: normalizedCurrency,
       mrr,
       arr,
-      grossRevenue,
-      fees,
-      refunds,
-      netRevenue,
-      // Gross MRR movements
-      newMrr,
-      expansionMrr,
-      contractionMrr,
-      churnedMrr,
-      reactivationMrr,
-      // Net MRR movements (after fees)
-      newMrrNet,
-      expansionMrrNet,
-      contractionMrrNet,
-      churnedMrrNet,
-      reactivationMrrNet,
+      grossRevenue: Number(revenue.grossRevenue || 0),
+      fees: Number(revenue.fees || 0),
+      refunds: Number(revenue.refunds || 0),
+      netRevenue: Number(revenue.netRevenue || 0),
+      newMrr: Number(movement.newMrr || 0),
+      expansionMrr: Number(movement.expansionMrr || 0),
+      contractionMrr: Number(movement.contractionMrr || 0),
+      churnedMrr: Number(movement.churnedMrr || 0),
+      reactivationMrr: Number(movement.reactivationMrr || 0),
+      newMrrNet: Number(movement.newMrrNet || 0),
+      expansionMrrNet: Number(movement.expansionMrrNet || 0),
+      contractionMrrNet: Number(movement.contractionMrrNet || 0),
+      churnedMrrNet: Number(movement.churnedMrrNet || 0),
+      reactivationMrrNet: Number(movement.reactivationMrrNet || 0),
       activeSubscriptions: activeSubscriptionCount,
       activeCustomers,
       payingSubscriptions,
@@ -674,11 +709,35 @@ async function calculateDailySnapshot(integrationId, date) {
       expansionSubscriptions: expansionSubscriptionsCount,
       contractionSubscriptions: contractionSubscriptionsCount,
       reactivationSubscriptions: reactivationSubscriptionsCount,
-      churnRate,
+      churnRate: mrrChurnRate,
       mrrChurnRate,
       arpu,
+    });
+  }
+
+  await prisma.dailySnapshot.deleteMany({
+    where: {
+      integrationId,
+      date: dayStart,
+      currency: {
+        notIn: snapshotRows.map((row) => row.currency),
+      },
     },
   });
+
+  for (const row of snapshotRows) {
+    await prisma.dailySnapshot.upsert({
+      where: {
+        date_integrationId_currency: {
+          date: row.date,
+          integrationId: row.integrationId,
+          currency: row.currency,
+        },
+      },
+      update: row,
+      create: row,
+    });
+  }
 }
 
 /**

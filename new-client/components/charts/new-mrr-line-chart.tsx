@@ -13,24 +13,20 @@ import {
 import type { DailySnapshot } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { type TimeGranularity, getWeekStart, getMonthStart, formatDate, formatFullDate } from '@/lib/chart-utils'
+import { formatMinorCurrency, formatMinorCurrencyCompact } from '@/lib/format-money'
+import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
 
 interface NewMrrLineChartProps {
   data: DailySnapshot[]
   height?: number
 }
 
-function formatCurrency(value: number): string {
-  if (value >= 100000000) {
-    return `$${(value / 100000000).toFixed(2)}M`
-  }
-  if (value >= 100000) {
-    return `$${(value / 100000).toFixed(1)}k`
-  }
-  return `$${Math.round(value / 100).toLocaleString()}`
+function formatCurrency(value: number, currency: string): string {
+  return formatMinorCurrencyCompact(value, currency)
 }
 
-function formatFullCurrency(value: number): string {
-  return `$${Math.round(value / 100).toLocaleString()}`
+function formatFullCurrency(value: number, currency: string): string {
+  return formatMinorCurrency(value, currency)
 }
 
 interface AggregatedData {
@@ -95,6 +91,7 @@ interface CustomTooltipProps {
 }
 
 function CustomTooltip({ active, payload, label }: CustomTooltipProps) {
+  const reportingCurrency = useReportingCurrency()
   if (!active || !payload || !payload.length || !label) {
     return null
   }
@@ -115,7 +112,7 @@ function CustomTooltip({ active, payload, label }: CustomTooltipProps) {
           <span className="text-sm text-zinc-600 dark:text-zinc-400">New MRR</span>
         </div>
         <span className="text-sm font-semibold text-emerald-600">
-          {formatFullCurrency(data.newMrr)}
+          {formatFullCurrency(data.newMrr, reportingCurrency)}
         </span>
       </div>
     </div>
@@ -123,6 +120,7 @@ function CustomTooltip({ active, payload, label }: CustomTooltipProps) {
 }
 
 export function NewMrrLineChart({ data, height = 350 }: NewMrrLineChartProps) {
+  const reportingCurrency = useReportingCurrency()
   const [granularity, setGranularity] = useState<TimeGranularity>('months')
 
   const chartData = useMemo(() => {
@@ -190,7 +188,7 @@ export function NewMrrLineChart({ data, height = 350 }: NewMrrLineChartProps) {
             minTickGap={granularity === 'days' ? 50 : 30}
           />
           <YAxis
-            tickFormatter={formatCurrency}
+            tickFormatter={(value) => formatCurrency(value, reportingCurrency)}
             tick={{ fill: '#71717a', fontSize: 12 }}
             tickLine={false}
             axisLine={false}

@@ -210,6 +210,7 @@ async function createCommittedMovementFromInvoice(
         ? null
         : previousPriceId,
     newPriceId: movementType === "CHURN" ? null : currentPriceId,
+    currency: invoice.currency,
     date: effectiveDate,
     dbClient,
   });

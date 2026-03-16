@@ -16,6 +16,8 @@ import { DateRangePicker } from '@/components/dashboard/date-range-picker'
 import { useMetricsContext } from '@/lib/context/metrics-context'
 import { useAvailablePlans } from '@/lib/hooks/use-metrics'
 import { cn } from '@/lib/utils'
+import { formatMinorCurrencyCompact } from '@/lib/format-money'
+import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
 
 interface ContextSelectorProps {
   className?: string
@@ -35,12 +37,8 @@ function formatProvider(provider: string) {
   return provider.charAt(0).toUpperCase() + provider.slice(1)
 }
 
-function formatPlanMrr(amount: number) {
-  if (amount >= 100000) {
-    return `$${(amount / 100000).toFixed(1)}k`
-  }
-
-  return `$${Math.round(amount / 100)}`
+function formatPlanMrr(amount: number, currency: string) {
+  return formatMinorCurrencyCompact(amount, currency)
 }
 
 function FilterButton({
@@ -181,6 +179,7 @@ function MenuItem({
 }
 
 export function ContextSelector({ className }: ContextSelectorProps) {
+  const reportingCurrency = useReportingCurrency()
   const router = useRouter()
   const {
     scope,
@@ -576,7 +575,7 @@ export function ContextSelector({ className }: ContextSelectorProps) {
                           title={plan.name}
                           subtitle={[
                             plan.productName && plan.productName !== plan.name ? plan.productName : null,
-                            `${formatPlanMrr(plan.mrr)} MRR`,
+                            `${formatPlanMrr(plan.mrr, reportingCurrency)} MRR`,
                             `${plan.subscriptionCount} sub${plan.subscriptionCount === 1 ? '' : 's'}`,
                             plan.isActive === false ? 'Archived' : null,
                           ]

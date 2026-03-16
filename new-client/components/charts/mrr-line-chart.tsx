@@ -16,6 +16,8 @@ import { X } from 'lucide-react'
 import type { DailySnapshot } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { type TimeGranularity, getWeekStart, getMonthStart, formatDate, formatFullDate } from '@/lib/chart-utils'
+import { formatMinorCurrency, formatMinorCurrencyCompact } from '@/lib/format-money'
+import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
 type MetricType = 'mrr' | 'arr'
 
 interface MrrLineChartProps {
@@ -27,18 +29,12 @@ interface MrrLineChartProps {
   onGranularityChange?: (granularity: TimeGranularity) => void
 }
 
-function formatCurrency(value: number): string {
-  if (value >= 100000000) {
-    return `$${(value / 100000000).toFixed(2)}M`
-  }
-  if (value >= 100000) {
-    return `$${(value / 100000).toFixed(1)}k`
-  }
-  return `$${Math.round(value / 100).toLocaleString()}`
+function formatCurrency(value: number, currency: string): string {
+  return formatMinorCurrencyCompact(value, currency)
 }
 
-function formatFullCurrency(value: number): string {
-  return `$${Math.round(value / 100).toLocaleString()}`
+function formatFullCurrency(value: number, currency: string): string {
+  return formatMinorCurrency(value, currency)
 }
 
 interface AggregatedData {
@@ -151,6 +147,7 @@ interface CustomTooltipProps {
 }
 
 function CustomTooltip({ active, payload, granularity, metric }: CustomTooltipProps) {
+  const reportingCurrency = useReportingCurrency()
   if (!active || !payload || !payload.length) {
     return null
   }
@@ -175,14 +172,14 @@ function CustomTooltip({ active, payload, granularity, metric }: CustomTooltipPr
           {data.periodLabel}
         </p>
         <p className="text-xl font-bold text-zinc-900 dark:text-zinc-100">
-          {formatFullCurrency(primaryValue)}
+          {formatFullCurrency(primaryValue, reportingCurrency)}
         </p>
         {changePercent !== undefined && previousValue !== undefined && (
           <p className={cn(
             "text-sm font-medium",
             changePercent > 0 ? "text-emerald-600" : changePercent < 0 ? "text-red-600" : "text-zinc-500"
           )}>
-            {changePercent > 0 ? '↑' : changePercent < 0 ? '↓' : ''} {Math.abs(changePercent).toFixed(1)}% from {formatFullCurrency(previousValue)}
+            {changePercent > 0 ? '↑' : changePercent < 0 ? '↓' : ''} {Math.abs(changePercent).toFixed(1)}% from {formatFullCurrency(previousValue, reportingCurrency)}
           </p>
         )}
       </div>
@@ -200,7 +197,7 @@ function CustomTooltip({ active, payload, granularity, metric }: CustomTooltipPr
                 <div className="w-2 h-2 rounded-full bg-emerald-500" />
                 <span className="text-zinc-600 dark:text-zinc-400">New</span>
               </div>
-              <span className="font-medium text-emerald-600">+{formatFullCurrency(data.newMrr * multiplier)}</span>
+              <span className="font-medium text-emerald-600">+{formatFullCurrency(data.newMrr * multiplier, reportingCurrency)}</span>
             </div>
           )}
           {data.expansionMrr > 0 && (
@@ -209,7 +206,7 @@ function CustomTooltip({ active, payload, granularity, metric }: CustomTooltipPr
                 <div className="w-2 h-2 rounded-full bg-blue-500" />
                 <span className="text-zinc-600 dark:text-zinc-400">Expansion</span>
               </div>
-              <span className="font-medium text-blue-600">+{formatFullCurrency(data.expansionMrr * multiplier)}</span>
+              <span className="font-medium text-blue-600">+{formatFullCurrency(data.expansionMrr * multiplier, reportingCurrency)}</span>
             </div>
           )}
           {data.reactivationMrr > 0 && (
@@ -218,7 +215,7 @@ function CustomTooltip({ active, payload, granularity, metric }: CustomTooltipPr
                 <div className="w-2 h-2 rounded-full bg-violet-500" />
                 <span className="text-zinc-600 dark:text-zinc-400">Reactivation</span>
               </div>
-              <span className="font-medium text-violet-600">+{formatFullCurrency(data.reactivationMrr * multiplier)}</span>
+              <span className="font-medium text-violet-600">+{formatFullCurrency(data.reactivationMrr * multiplier, reportingCurrency)}</span>
             </div>
           )}
           {data.contractionMrr > 0 && (
@@ -227,7 +224,7 @@ function CustomTooltip({ active, payload, granularity, metric }: CustomTooltipPr
                 <div className="w-2 h-2 rounded-full bg-amber-500" />
                 <span className="text-zinc-600 dark:text-zinc-400">Contraction</span>
               </div>
-              <span className="font-medium text-amber-600">-{formatFullCurrency(data.contractionMrr * multiplier)}</span>
+              <span className="font-medium text-amber-600">-{formatFullCurrency(data.contractionMrr * multiplier, reportingCurrency)}</span>
             </div>
           )}
           {data.churnedMrr > 0 && (
@@ -236,7 +233,7 @@ function CustomTooltip({ active, payload, granularity, metric }: CustomTooltipPr
                 <div className="w-2 h-2 rounded-full bg-red-500" />
                 <span className="text-zinc-600 dark:text-zinc-400">Churn</span>
               </div>
-              <span className="font-medium text-red-600">-{formatFullCurrency(data.churnedMrr * multiplier)}</span>
+              <span className="font-medium text-red-600">-{formatFullCurrency(data.churnedMrr * multiplier, reportingCurrency)}</span>
             </div>
           )}
           
@@ -247,7 +244,7 @@ function CustomTooltip({ active, payload, granularity, metric }: CustomTooltipPr
               "font-bold",
               netChange > 0 ? "text-emerald-600" : netChange < 0 ? "text-red-600" : "text-zinc-500"
             )}>
-              {netChange > 0 ? '+' : ''}{formatFullCurrency(netChange)}
+              {netChange > 0 ? '+' : ''}{formatFullCurrency(netChange, reportingCurrency)}
             </span>
           </div>
         </div>
@@ -275,6 +272,7 @@ interface DetailPopupProps {
 }
 
 function DetailPopup({ data, position, granularity, metric, onClose }: DetailPopupProps) {
+  const reportingCurrency = useReportingCurrency()
   const isArr = metric === 'arr'
   const multiplier = isArr ? 12 : 1
   const metricLabel = isArr ? 'ARR' : 'MRR'
@@ -304,7 +302,7 @@ function DetailPopup({ data, position, granularity, metric, onClose }: DetailPop
           <div>
             <p className="text-xs text-zinc-500 dark:text-zinc-400">{data.periodLabel}</p>
             <p className="text-2xl font-bold text-zinc-900 dark:text-zinc-100">
-              {formatFullCurrency(primaryValue)}
+              {formatFullCurrency(primaryValue, reportingCurrency)}
             </p>
             {changePercent !== undefined && previousValue !== undefined && (
               <p className={cn(
@@ -332,31 +330,31 @@ function DetailPopup({ data, position, granularity, metric, onClose }: DetailPop
           {data.newMrr > 0 && (
             <div className="flex items-center justify-between text-sm">
               <span className="text-zinc-600 dark:text-zinc-400">New</span>
-              <span className="font-medium text-emerald-600">+{formatFullCurrency(data.newMrr * multiplier)}</span>
+              <span className="font-medium text-emerald-600">+{formatFullCurrency(data.newMrr * multiplier, reportingCurrency)}</span>
             </div>
           )}
           {data.expansionMrr > 0 && (
             <div className="flex items-center justify-between text-sm">
               <span className="text-zinc-600 dark:text-zinc-400">Expansion</span>
-              <span className="font-medium text-emerald-600">+{formatFullCurrency(data.expansionMrr * multiplier)}</span>
+              <span className="font-medium text-emerald-600">+{formatFullCurrency(data.expansionMrr * multiplier, reportingCurrency)}</span>
             </div>
           )}
           {data.reactivationMrr > 0 && (
             <div className="flex items-center justify-between text-sm">
               <span className="text-zinc-600 dark:text-zinc-400">Reactivation</span>
-              <span className="font-medium text-emerald-600">+{formatFullCurrency(data.reactivationMrr * multiplier)}</span>
+              <span className="font-medium text-emerald-600">+{formatFullCurrency(data.reactivationMrr * multiplier, reportingCurrency)}</span>
             </div>
           )}
           {data.contractionMrr > 0 && (
             <div className="flex items-center justify-between text-sm">
               <span className="text-zinc-600 dark:text-zinc-400">Contraction</span>
-              <span className="font-medium text-red-600">-{formatFullCurrency(data.contractionMrr * multiplier)}</span>
+              <span className="font-medium text-red-600">-{formatFullCurrency(data.contractionMrr * multiplier, reportingCurrency)}</span>
             </div>
           )}
           {data.churnedMrr > 0 && (
             <div className="flex items-center justify-between text-sm">
               <span className="text-zinc-600 dark:text-zinc-400">Churn</span>
-              <span className="font-medium text-red-600">-{formatFullCurrency(data.churnedMrr * multiplier)}</span>
+              <span className="font-medium text-red-600">-{formatFullCurrency(data.churnedMrr * multiplier, reportingCurrency)}</span>
             </div>
           )}
           
@@ -367,7 +365,7 @@ function DetailPopup({ data, position, granularity, metric, onClose }: DetailPop
               "font-bold",
               netChange > 0 ? "text-emerald-600" : netChange < 0 ? "text-red-600" : "text-zinc-500"
             )}>
-              {netChange > 0 ? '+' : ''}{formatFullCurrency(netChange)}
+              {netChange > 0 ? '+' : ''}{formatFullCurrency(netChange, reportingCurrency)}
             </span>
           </div>
         </div>
@@ -384,6 +382,7 @@ export function MrrLineChart({
   defaultGranularity = 'months',
   onGranularityChange,
 }: MrrLineChartProps) {
+  const reportingCurrency = useReportingCurrency()
   const [granularity, setGranularity] = useState<TimeGranularity>(defaultGranularity)
   const [selectedPoint, setSelectedPoint] = useState<{ data: AggregatedData; position: { x: number; y: number } } | null>(null)
 
@@ -483,7 +482,7 @@ export function MrrLineChart({
               minTickGap={granularity === 'days' ? 50 : 30}
             />
             <YAxis
-              tickFormatter={formatCurrency}
+            tickFormatter={(value) => formatCurrency(value, reportingCurrency)}
               tick={{ fill: '#71717a', fontSize: 12 }}
               tickLine={false}
               axisLine={false}

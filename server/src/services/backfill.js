@@ -28,6 +28,7 @@ const { getInvoiceEffectiveDate } = require("./invoiceLedger");
 const { upsertSubscriptionFromStripe } = require("./stripeEntityResolver");
 const { rebuildMrrLedger } = require("./mrrLedger");
 const { createInitialProgress, getStepDefinitions } = require("./syncJobState");
+const { extractStripeChargeAmounts } = require("./stripeChargeAmounts");
 
 const RETRYABLE_DB_ERROR_CODES = new Set(["P1001", "P1017", "P2024"]);
 
@@ -872,9 +873,7 @@ async function syncCharges(integrationId, accessToken, options = {}) {
         }
       }
 
-      // Get fee from balance transaction
-      const fee = charge.balance_transaction?.fee || 0;
-      const netAmount = charge.balance_transaction?.net || charge.amount - fee;
+      const chargeAmounts = extractStripeChargeAmounts(charge);
 
       // Extract invoice data (can be null for one-time charges, string ID only, or expanded object)
       const invoice =
@@ -923,9 +922,9 @@ async function syncCharges(integrationId, accessToken, options = {}) {
         },
         update: {
           status: charge.status,
-          grossAmount: charge.amount,
-          fee,
-          netAmount,
+          grossAmount: chargeAmounts.grossAmount,
+          fee: chargeAmounts.fee,
+          netAmount: chargeAmounts.netAmount,
           tax,
           refundedAmount: charge.amount_refunded || 0,
           description: charge.description,
@@ -933,6 +932,12 @@ async function syncCharges(integrationId, accessToken, options = {}) {
           periodStart,
           periodEnd,
           priceId, // Link to Price (from synced Invoice for historical accuracy)
+          currency: chargeAmounts.presentmentCurrency,
+          settlementCurrency: chargeAmounts.settlementCurrency,
+          settlementGrossAmount: chargeAmounts.settlementGrossAmount,
+          settlementFee: chargeAmounts.settlementFee,
+          settlementNetAmount: chargeAmounts.settlementNetAmount,
+          settlementExchangeRate: chargeAmounts.settlementExchangeRate,
         },
         create: {
           platformId: charge.id,
@@ -940,11 +945,16 @@ async function syncCharges(integrationId, accessToken, options = {}) {
           customerId,
           priceId, // Link to Price (from synced Invoice for historical accuracy)
           status: charge.status,
-          grossAmount: charge.amount,
-          fee,
-          netAmount,
+          grossAmount: chargeAmounts.grossAmount,
+          fee: chargeAmounts.fee,
+          netAmount: chargeAmounts.netAmount,
           tax,
-          currency: charge.currency,
+          currency: chargeAmounts.presentmentCurrency,
+          settlementCurrency: chargeAmounts.settlementCurrency,
+          settlementGrossAmount: chargeAmounts.settlementGrossAmount,
+          settlementFee: chargeAmounts.settlementFee,
+          settlementNetAmount: chargeAmounts.settlementNetAmount,
+          settlementExchangeRate: chargeAmounts.settlementExchangeRate,
           chargeDate: new Date(charge.created * 1000),
           refundedAmount: charge.amount_refunded || 0,
           isRefund: false,
@@ -1343,14 +1353,20 @@ async function getIntegrationAggregateSummary(integrationId, dbClient = prisma) 
         _count: { id: true },
         _sum: { amount: true, netAmount: true },
       }),
-      dbClient.dailySnapshot.count({ where: { integrationId } }),
+      dbClient.$queryRaw`
+        SELECT COUNT(DISTINCT ds.date)::int AS count
+        FROM "DailySnapshot" ds
+        WHERE ds."integrationId" = ${integrationId}
+      `,
     ]);
+
+  const distinctSnapshotCount = Number(snapshotCount?.[0]?.count || 0);
 
   return {
     movementCount,
     movementAmount: movementAmount._sum.amount || 0,
     movementNetAmount: movementAmount._sum.netAmount || 0,
-    snapshotCount,
+    snapshotCount: distinctSnapshotCount,
     movementByType,
   };
 }

@@ -3,19 +3,16 @@
 import { useMemo, useState } from 'react'
 import { ChevronLeft, ChevronRight, Info, Loader2 } from 'lucide-react'
 import { useMetricsContext } from '@/lib/context/metrics-context'
+import { formatMinorCurrency } from '@/lib/format-money'
+import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
 import { useLtvAnalytics, type LtvBucket } from '@/lib/hooks/use-ltv'
 import { LtvCohortTrendChart, LtvDistributionChart } from '@/components/charts'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
-function formatCurrency(cents: number): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  }).format(cents / 100)
+function formatCurrency(cents: number, currency: string): string {
+  return formatMinorCurrency(cents, currency)
 }
 
 function formatPercent(value: number): string {
@@ -36,6 +33,7 @@ function formatDate(value: string | null): string {
 const PAGE_LIMIT = 20
 
 export default function LtvPage() {
+  const reportingCurrency = useReportingCurrency()
   const {
     scope,
     selectedProjectId,
@@ -153,19 +151,19 @@ export default function LtvPage() {
           <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
             <div className="rounded-lg border border-border bg-card p-5">
               <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">Average LTV</p>
-              <p className="mt-2 text-3xl font-bold">{formatCurrency(data.summary.averageLtv)}</p>
+              <p className="mt-2 text-3xl font-bold">{formatCurrency(data.summary.averageLtv, reportingCurrency)}</p>
             </div>
             <div className="rounded-lg border border-border bg-card p-5">
               <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">Median LTV</p>
-              <p className="mt-2 text-3xl font-bold">{formatCurrency(data.summary.medianLtv)}</p>
+              <p className="mt-2 text-3xl font-bold">{formatCurrency(data.summary.medianLtv, reportingCurrency)}</p>
             </div>
             <div className="rounded-lg border border-border bg-card p-5">
               <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">P90 LTV</p>
-              <p className="mt-2 text-3xl font-bold">{formatCurrency(data.summary.p90Ltv)}</p>
+              <p className="mt-2 text-3xl font-bold">{formatCurrency(data.summary.p90Ltv, reportingCurrency)}</p>
             </div>
             <div className="rounded-lg border border-border bg-card p-5">
               <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">Total LTV</p>
-              <p className="mt-2 text-3xl font-bold">{formatCurrency(data.summary.totalLtv)}</p>
+              <p className="mt-2 text-3xl font-bold">{formatCurrency(data.summary.totalLtv, reportingCurrency)}</p>
             </div>
           </div>
 
@@ -176,7 +174,7 @@ export default function LtvPage() {
             <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
               <div>
                 <p className="text-xs text-muted-foreground">Prev Avg LTV</p>
-                <p className="text-lg font-semibold">{formatCurrency(data.comparison.previousPeriodAverageLtv)}</p>
+                <p className="text-lg font-semibold">{formatCurrency(data.comparison.previousPeriodAverageLtv, reportingCurrency)}</p>
                 <p
                   className={cn(
                     'text-xs font-medium',
@@ -188,7 +186,7 @@ export default function LtvPage() {
               </div>
               <div>
                 <p className="text-xs text-muted-foreground">Prev Total LTV</p>
-                <p className="text-lg font-semibold">{formatCurrency(data.comparison.previousPeriodTotalLtv)}</p>
+                <p className="text-lg font-semibold">{formatCurrency(data.comparison.previousPeriodTotalLtv, reportingCurrency)}</p>
                 <p
                   className={cn(
                     'text-xs font-medium',
@@ -242,7 +240,7 @@ export default function LtvPage() {
                         <span className="text-xs text-muted-foreground">{band.customers.toLocaleString()} cust.</span>
                       </div>
                       <div className="mt-1 flex items-center justify-between text-xs text-muted-foreground">
-                        <span>{formatCurrency(band.totalLtv)}</span>
+                        <span>{formatCurrency(band.totalLtv, reportingCurrency)}</span>
                         <span>{share.toFixed(1)}%</span>
                       </div>
                     </div>
@@ -284,20 +282,24 @@ export default function LtvPage() {
                           <p className="text-xs text-muted-foreground">{customer.email || customer.platformId}</p>
                         </div>
                       </td>
-                      <td className="px-6 py-4 text-right font-semibold">{formatCurrency(customer.ltv)}</td>
+                      <td className="px-6 py-4 text-right font-semibold">{formatCurrency(customer.ltv, reportingCurrency)}</td>
                       {scope === 'plan' && (
                         <td className="px-6 py-4 text-right text-muted-foreground">
-                          {formatCurrency(customer.totalLtv || 0)}
+                          {formatCurrency(customer.totalLtv || 0, reportingCurrency)}
                         </td>
                       )}
-                      <td className="px-6 py-4 text-right">{formatCurrency(customer.mrr)}</td>
+                      <td className="px-6 py-4 text-right">{formatCurrency(customer.mrr, reportingCurrency)}</td>
                       <td className="px-6 py-4 text-center">
                         <span
                           className={cn(
                             'inline-flex rounded-full px-2 py-1 text-xs font-medium',
-                            customer.status === 'active'
+                            customer.status === 'paying'
                               ? 'bg-green-500/15 text-green-700 dark:text-green-400'
-                              : 'bg-zinc-500/15 text-zinc-700 dark:text-zinc-300'
+                              : customer.status === 'trialing'
+                                ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
+                                : customer.status === 'at_risk'
+                                  ? 'bg-orange-500/15 text-orange-700 dark:text-orange-400'
+                                  : 'bg-zinc-500/15 text-zinc-700 dark:text-zinc-300'
                           )}
                         >
                           {customer.status}

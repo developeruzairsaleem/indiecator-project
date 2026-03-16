@@ -7,6 +7,8 @@
     "dev": "nodemon src/index.js",
     "verify-metrics": "node scripts/verify_metrics.js",
     "check-movement-drift": "node scripts/check_movement_drift.js",
+    "restate-native-currency": "node scripts/restate_native_currency_analytics.js",
+    "audit-native-currency": "node scripts/audit_native_currency_analytics.js",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "keywords": [],

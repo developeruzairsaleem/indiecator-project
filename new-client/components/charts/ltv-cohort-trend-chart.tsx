@@ -11,19 +11,12 @@ import {
   YAxis,
 } from 'recharts'
 import type { LtvAnalyticsTrendPoint } from '@/lib/api'
+import { formatMinorCurrency } from '@/lib/format-money'
+import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
 
 interface LtvCohortTrendChartProps {
   data: LtvAnalyticsTrendPoint[]
   height?: number
-}
-
-function formatCurrency(cents: number): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  }).format(cents / 100)
 }
 
 interface TooltipProps {
@@ -32,6 +25,7 @@ interface TooltipProps {
 }
 
 function CustomTooltip({ active, payload }: TooltipProps) {
+  const reportingCurrency = useReportingCurrency()
   if (!active || !payload?.length) return null
 
   const point = payload[0].payload
@@ -46,15 +40,15 @@ function CustomTooltip({ active, payload }: TooltipProps) {
         </div>
         <div className="flex items-center justify-between">
           <span className="text-zinc-600 dark:text-zinc-400">Cohort Avg LTV</span>
-          <span className="font-semibold text-blue-600">{formatCurrency(point.cohortAverageLtv)}</span>
+          <span className="font-semibold text-blue-600">{formatMinorCurrency(point.cohortAverageLtv, reportingCurrency)}</span>
         </div>
         <div className="flex items-center justify-between">
           <span className="text-zinc-600 dark:text-zinc-400">Cohort Median LTV</span>
-          <span className="font-semibold text-emerald-600">{formatCurrency(point.cohortMedianLtv)}</span>
+          <span className="font-semibold text-emerald-600">{formatMinorCurrency(point.cohortMedianLtv, reportingCurrency)}</span>
         </div>
         <div className="flex items-center justify-between">
           <span className="text-zinc-600 dark:text-zinc-400">Cohort Total LTV</span>
-          <span className="font-semibold text-zinc-900 dark:text-zinc-100">{formatCurrency(point.cohortTotalLtv)}</span>
+          <span className="font-semibold text-zinc-900 dark:text-zinc-100">{formatMinorCurrency(point.cohortTotalLtv, reportingCurrency)}</span>
         </div>
       </div>
     </div>
@@ -62,6 +56,7 @@ function CustomTooltip({ active, payload }: TooltipProps) {
 }
 
 export function LtvCohortTrendChart({ data, height = 340 }: LtvCohortTrendChartProps) {
+  const reportingCurrency = useReportingCurrency()
   if (!data.length) {
     return (
       <div className="flex items-center justify-center text-zinc-500 dark:text-zinc-400" style={{ height }}>
@@ -88,7 +83,7 @@ export function LtvCohortTrendChart({ data, height = 340 }: LtvCohortTrendChartP
         />
         <YAxis
           yAxisId="currency"
-          tickFormatter={(value) => `$${Math.round(value / 100)}`}
+          tickFormatter={(value) => formatMinorCurrency(value, reportingCurrency)}
           tick={{ fill: '#71717a', fontSize: 12 }}
           tickLine={false}
           axisLine={false}

@@ -1,4 +1,12 @@
+"use strict";
+
 const prisma = require("../lib/prisma");
+const { normalizeCurrency } = require("./currency");
+const {
+  buildEmptyMetricsMetadata,
+  buildReportingHistoryFromSnapshots,
+} = require("./reportingMetrics");
+const { loadFxRateIndex, convertMinorUnitsWithIndex } = require("./fxRates");
 
 function toDate(value) {
   if (!value) return null;
@@ -62,30 +70,13 @@ function normalizeArpuPoint(point) {
   };
 }
 
-function aggregateSnapshotsByDate(snapshots) {
-  const map = new Map();
-
-  for (const snapshot of snapshots) {
-    const date = toDayKey(snapshot.date);
-    const existing = map.get(date) || {
-      date,
-      mrr: 0,
-      activeCustomers: 0,
-      payingCustomers: 0,
-      trialingCustomers: 0,
-    };
-
-    existing.mrr += Number(snapshot.mrr || 0);
-    existing.activeCustomers += Number(snapshot.activeCustomers || 0);
-    existing.payingCustomers += Number(snapshot.payingCustomers || 0);
-    existing.trialingCustomers += Number(snapshot.trialingCustomers || 0);
-
-    map.set(date, existing);
-  }
-
-  return Array.from(map.values())
-    .sort((a, b) => a.date.localeCompare(b.date))
-    .map((point) => normalizeArpuPoint(point));
+function buildMeta(reportingCurrency, sourceCurrencies = [], missingConversionCurrencies = []) {
+  const meta = buildEmptyMetricsMetadata(reportingCurrency);
+  meta.sourceCurrencies = [...new Set(sourceCurrencies.map((value) => normalizeCurrency(value, "USD")))];
+  meta.missingConversionCurrencies = [
+    ...new Set(missingConversionCurrencies.map((value) => normalizeCurrency(value, "USD"))),
+  ];
+  return meta;
 }
 
 function findLatestBeforeOrOn(rows, date) {
@@ -115,9 +106,12 @@ function resolvePlanMovementForDay(movementRows, dayEnd) {
   return findLatestBeforeOrOn(movementRows, dayEnd);
 }
 
-async function buildNonPlanHistory({ integrationIds, start, end, dbClient }) {
+async function buildNonPlanHistory({ integrationIds, start, end, reportingCurrency, dbClient }) {
   if (!integrationIds || integrationIds.length === 0) {
-    return [];
+    return {
+      history: [],
+      meta: buildMeta(reportingCurrency),
+    };
   }
 
   const snapshots = await dbClient.dailySnapshot.findMany({
@@ -125,17 +119,24 @@ async function buildNonPlanHistory({ integrationIds, start, end, dbClient }) {
       integrationId: { in: integrationIds },
       date: { gte: startOfUtcDay(start), lte: endOfUtcDay(end) },
     },
-    select: {
-      date: true,
-      mrr: true,
-      activeCustomers: true,
-      payingCustomers: true,
-      trialingCustomers: true,
-    },
-    orderBy: { date: "asc" },
+    orderBy: [{ integrationId: "asc" }, { date: "asc" }, { currency: "asc" }],
   });
 
-  return aggregateSnapshotsByDate(snapshots);
+  const result = await buildReportingHistoryFromSnapshots(
+    snapshots,
+    reportingCurrency,
+    { start: startOfUtcDay(start), end: startOfUtcDay(end) },
+    dbClient
+  );
+
+  return {
+    history: result.history.map((point) => normalizeArpuPoint(point)),
+    meta: buildMeta(
+      reportingCurrency,
+      result.sourceCurrencies,
+      result.missingConversionCurrencies
+    ),
+  };
 }
 
 async function buildPlanHistory({
@@ -143,6 +144,7 @@ async function buildPlanHistory({
   planId,
   start,
   end,
+  reportingCurrency,
   dbClient,
 }) {
   const dayKeys = enumerateDayKeys(start, end);
@@ -166,19 +168,23 @@ async function buildPlanHistory({
       customerId: true,
       status: true,
       priceId: true,
+      currency: true,
     },
   });
 
   if (subscriptions.length === 0) {
-    return dayKeys.map((date) =>
-      normalizeArpuPoint({
-        date,
-        mrr: 0,
-        activeCustomers: 0,
-        payingCustomers: 0,
-        trialingCustomers: 0,
-      })
-    );
+    return {
+      history: dayKeys.map((date) =>
+        normalizeArpuPoint({
+          date,
+          mrr: 0,
+          activeCustomers: 0,
+          payingCustomers: 0,
+          trialingCustomers: 0,
+        })
+      ),
+      meta: buildMeta(reportingCurrency),
+    };
   }
 
   const subscriptionIds = subscriptions.map((s) => s.id);
@@ -195,6 +201,7 @@ async function buildPlanHistory({
         date: true,
         newMrr: true,
         newPriceId: true,
+        currency: true,
       },
       orderBy: [{ subscriptionId: "asc" }, { date: "asc" }, { createdAt: "asc" }],
     }),
@@ -213,6 +220,25 @@ async function buildPlanHistory({
     }),
   ]);
 
+  const sourceCurrencies = [
+    ...new Set(
+      [
+        reportingCurrency,
+        ...subscriptions.map((row) => row.currency),
+        ...movements.map((row) => row.currency),
+      ]
+        .filter(Boolean)
+        .map((value) => normalizeCurrency(value, "USD"))
+    ),
+  ];
+  const { index: fxIndex, unsupportedCurrencies } = await loadFxRateIndex(
+    sourceCurrencies,
+    startOfUtcDay(start),
+    startOfUtcDay(end),
+    dbClient
+  );
+  const missingSet = new Set(unsupportedCurrencies);
+
   const movementsBySubscription = new Map();
   for (const movement of movements) {
     if (!movementsBySubscription.has(movement.subscriptionId)) {
@@ -228,6 +254,21 @@ async function buildPlanHistory({
     }
     statusesBySubscription.get(row.subscriptionId).push(row);
   }
+
+  const convertAmount = (amount, sourceCurrency, date) => {
+    const converted = convertMinorUnitsWithIndex(
+      amount,
+      sourceCurrency,
+      reportingCurrency,
+      date,
+      fxIndex
+    );
+    if (converted.missing) {
+      missingSet.add(normalizeCurrency(sourceCurrency, "USD"));
+      return 0;
+    }
+    return Number(converted.amount || 0);
+  };
 
   const history = [];
 
@@ -255,9 +296,11 @@ async function buildPlanHistory({
       }
 
       const ledgerMrr = latestMovement ? Math.max(0, Number(latestMovement.newMrr || 0)) : 0;
+      const ledgerCurrency =
+        latestMovement?.currency || subscription.currency || reportingCurrency;
 
       if (ledgerMrr > 0) {
-        mrr += ledgerMrr;
+        mrr += convertAmount(ledgerMrr, ledgerCurrency, dayEnd);
         payingCustomerIds.add(subscription.customerId);
         continue;
       }
@@ -282,7 +325,10 @@ async function buildPlanHistory({
     );
   }
 
-  return history;
+  return {
+    history,
+    meta: buildMeta(reportingCurrency, sourceCurrencies, [...missingSet]),
+  };
 }
 
 function buildSummaryFromHistory(history) {
@@ -342,16 +388,18 @@ async function getArpuAnalytics(options = {}, dbClient = prisma) {
     end,
     planId = null,
     integrationId = null,
+    reportingCurrency = "USD",
   } = options;
 
   const startDate = toDate(start);
   const endDate = toDate(end);
+  const normalizedReportingCurrency = normalizeCurrency(reportingCurrency, "USD");
 
   if (!startDate || !endDate) {
     throw new Error("Invalid date range for ARPU analytics");
   }
 
-  let history = [];
+  let result;
 
   if (planId) {
     const resolvedIntegrationId =
@@ -361,25 +409,28 @@ async function getArpuAnalytics(options = {}, dbClient = prisma) {
       throw new Error("Plan ARPU analytics requires an integration ID");
     }
 
-    history = await buildPlanHistory({
+    result = await buildPlanHistory({
       integrationId: resolvedIntegrationId,
       planId,
       start: startDate,
       end: endDate,
+      reportingCurrency: normalizedReportingCurrency,
       dbClient,
     });
   } else {
-    history = await buildNonPlanHistory({
+    result = await buildNonPlanHistory({
       integrationIds: integrationIds || [],
       start: startDate,
       end: endDate,
+      reportingCurrency: normalizedReportingCurrency,
       dbClient,
     });
   }
 
   return {
-    summary: buildSummaryFromHistory(history),
-    history,
+    summary: buildSummaryFromHistory(result.history),
+    history: result.history,
+    meta: result.meta,
   };
 }
 

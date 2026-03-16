@@ -6,9 +6,12 @@ import { useMetricsContext } from '@/lib/context/metrics-context'
 import { useContextMetrics } from '@/lib/hooks/use-metrics'
 import { MetricsCard } from '@/components/dashboard/metrics-card'
 import { Loader2, DollarSign } from 'lucide-react'
+import { formatMinorCurrency } from '@/lib/format-money'
+import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
 
 export default function ProjectRevenuePage({ params }: { params: Promise<{ projectId: string }> }) {
   const { projectId } = use(params)
+  const reportingCurrency = useReportingCurrency()
   const { project, isLoading: projectLoading } = useProject(projectId)
   const { dateRange, getDateRangeLabel } = useMetricsContext()
   const { data: metrics, isLoading: metricsLoading } = useContextMetrics({
@@ -25,15 +28,6 @@ export default function ProjectRevenuePage({ params }: { params: Promise<{ proje
         <Loader2 className="h-8 w-8 animate-spin text-primary" />
       </div>
     )
-  }
-
-  const formatCurrency = (amount: number) => {
-    return new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency: 'USD',
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 0,
-    }).format(amount / 100)
   }
 
   const hasMetrics = metrics && metrics.summary && (metrics.summary.grossRevenue > 0 || metrics.summary.netRevenue > 0)
@@ -56,22 +50,22 @@ export default function ProjectRevenuePage({ params }: { params: Promise<{ proje
           <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
             <MetricsCard
               title="Gross Revenue"
-              value={formatCurrency(metrics.summary.grossRevenue)}
+              value={formatMinorCurrency(metrics.summary.grossRevenue, reportingCurrency)}
               loading={metricsLoading}
             />
             <MetricsCard
               title="Net Revenue"
-              value={formatCurrency(metrics.summary.netRevenue)}
+              value={formatMinorCurrency(metrics.summary.netRevenue, reportingCurrency)}
               loading={metricsLoading}
             />
             <MetricsCard
               title="Fees"
-              value={formatCurrency(metrics.summary.fees)}
+              value={formatMinorCurrency(metrics.summary.fees, reportingCurrency)}
               loading={metricsLoading}
             />
             <MetricsCard
               title="Refunds"
-              value={formatCurrency(metrics.summary.refunds)}
+              value={formatMinorCurrency(metrics.summary.refunds, reportingCurrency)}
               loading={metricsLoading}
             />
           </div>
@@ -84,19 +78,19 @@ export default function ProjectRevenuePage({ params }: { params: Promise<{ proje
               <div className="flex items-center justify-between">
                 <span className="text-sm text-muted-foreground">Gross Revenue</span>
                 <span className="font-mono text-sm">
-                  {formatCurrency(metrics.summary.grossRevenue)}
+                  {formatMinorCurrency(metrics.summary.grossRevenue, reportingCurrency)}
                 </span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-sm text-muted-foreground">Processing Fees</span>
                 <span className="font-mono text-sm text-amber-500">
-                  -{formatCurrency(metrics.summary.fees)}
+                  -{formatMinorCurrency(metrics.summary.fees, reportingCurrency)}
                 </span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-sm text-muted-foreground">Refunds</span>
                 <span className="font-mono text-sm text-destructive">
-                  -{formatCurrency(metrics.summary.refunds)}
+                  -{formatMinorCurrency(metrics.summary.refunds, reportingCurrency)}
                 </span>
               </div>
               
@@ -104,7 +98,7 @@ export default function ProjectRevenuePage({ params }: { params: Promise<{ proje
                 <div className="flex items-center justify-between">
                   <span className="font-bold">Net Revenue (Take Home)</span>
                   <span className="font-mono font-bold text-emerald-500">
-                    {formatCurrency(metrics.summary.netRevenue)}
+                    {formatMinorCurrency(metrics.summary.netRevenue, reportingCurrency)}
                   </span>
                 </div>
               </div>

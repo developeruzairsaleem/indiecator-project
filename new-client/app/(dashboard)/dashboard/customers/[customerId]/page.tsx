@@ -27,6 +27,8 @@ import { CustomerStateBadges, SubscriptionStatusBadge } from '@/components/dashb
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { formatMinorCurrency } from '@/lib/format-money'
+import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
 import type {
   CustomerCharge,
   CustomerMrrMovement,
@@ -35,13 +37,8 @@ import type {
   CustomerInvoiceLineItem,
 } from '@/lib/api'
 
-function formatCurrency(amount: number): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  }).format(amount / 100)
+function formatCurrency(amount: number, currency: string): string {
+  return formatMinorCurrency(amount, currency)
 }
 
 function formatDate(dateStr: string | null | undefined): string {
@@ -338,7 +335,7 @@ function CollapsibleBreakdown({ lineItems }: { lineItems: CustomerInvoiceLineIte
                 "font-mono whitespace-nowrap",
                 li.amount < 0 ? "text-red-600 dark:text-red-400" : ""
               )}>
-                {li.amount < 0 ? '-' : ''}{formatCurrency(Math.abs(li.amount))}
+                {li.amount < 0 ? '-' : ''}{formatCurrency(Math.abs(li.amount), li.currency || 'USD')}
               </span>
             </div>
           ))}
@@ -348,7 +345,7 @@ function CollapsibleBreakdown({ lineItems }: { lineItems: CustomerInvoiceLineIte
   )
 }
 
-function GroupedEventCard({ event }: { event: GroupedEvent }) {
+function GroupedEventCard({ event, reportingCurrency }: { event: GroupedEvent; reportingCurrency: string }) {
   const config = eventConfig[event.eventType]
   const Icon = config.icon
   const { invoice, charge, movement } = event
@@ -397,8 +394,8 @@ function GroupedEventCard({ event }: { event: GroupedEvent }) {
               isFailed && "line-through",
             )}>
               {movement
-                ? `${movement.amount >= 0 ? '+' : ''}${formatCurrency(movement.amount)}`
-                : `${isRefund ? '-' : ''}${formatCurrency(Math.abs(primaryAmount))}`
+                ? `${movement.amount >= 0 ? '+' : ''}${formatCurrency(movement.amount, reportingCurrency)}`
+                : `${isRefund ? '-' : ''}${formatCurrency(Math.abs(primaryAmount), charge?.currency || 'USD')}`
               }
             </span>
           )}
@@ -407,7 +404,7 @@ function GroupedEventCard({ event }: { event: GroupedEvent }) {
         {/* MRR change line */}
         {movement && (
           <p className="text-xs text-muted-foreground mt-1">
-            {formatCurrency(movement.previousMrr)} → {formatCurrency(movement.newMrr)} MRR
+            {formatCurrency(movement.previousMrr, reportingCurrency)} → {formatCurrency(movement.newMrr, reportingCurrency)} MRR
             {movement.reason && ` · ${movement.reason}`}
           </p>
         )}
@@ -418,9 +415,9 @@ function GroupedEventCard({ event }: { event: GroupedEvent }) {
             "text-xs mt-0.5",
             isFailed ? "text-red-600 dark:text-red-400" : "text-muted-foreground"
           )}>
-            {isFailed ? `${formatCurrency(charge.grossAmount)} (failed)` :
+            {isFailed ? `${formatCurrency(charge.grossAmount, charge.currency)} (failed)` :
               charge.fee > 0
-                ? `Fee: ${formatCurrency(charge.fee)} · Net: ${formatCurrency(charge.netAmount)}`
+                ? `Fee: ${formatCurrency(charge.fee, charge.currency)} · Net: ${formatCurrency(charge.netAmount, charge.currency)}`
                 : null
             }
           </p>
@@ -432,9 +429,9 @@ function GroupedEventCard({ event }: { event: GroupedEvent }) {
             "text-xs mt-0.5",
             isFailed ? "text-red-600 dark:text-red-400" : "text-muted-foreground"
           )}>
-            Payment: {formatCurrency(charge.grossAmount)}
+            Payment: {formatCurrency(charge.grossAmount, charge.currency)}
             {isFailed ? ' (failed)' : charge.status === 'succeeded' ? '' : ` (${charge.status})`}
-            {!isFailed && charge.fee > 0 && ` · Fee: ${formatCurrency(charge.fee)} · Net: ${formatCurrency(charge.netAmount)}`}
+            {!isFailed && charge.fee > 0 && ` · Fee: ${formatCurrency(charge.fee, charge.currency)} · Net: ${formatCurrency(charge.netAmount, charge.currency)}`}
           </p>
         )}
 
@@ -477,9 +474,11 @@ function GroupedEventCard({ event }: { event: GroupedEvent }) {
 function SubscriptionCard({
   subscription,
   movements,
+  reportingCurrency,
 }: {
   subscription: CustomerSubscription
   movements: CustomerMrrMovement[]
+  reportingCurrency: string
 }) {
   // Find the most recent plan change for this subscription
   const subMovements = movements.filter(m => m.subscriptionId === subscription.id)
@@ -496,11 +495,11 @@ function SubscriptionCard({
       <div className="space-y-1">
         <div className="flex justify-between text-xs">
           <span className="text-muted-foreground">MRR</span>
-          <span className="font-mono font-medium">{formatCurrency(subscription.mrr)}</span>
+          <span className="font-mono font-medium">{formatCurrency(subscription.mrr, reportingCurrency)}</span>
         </div>
         <div className="flex justify-between text-xs">
           <span className="text-muted-foreground">Price</span>
-          <span className="font-mono">{formatCurrency(subscription.amount)}/{subscription.interval}</span>
+          <span className="font-mono">{formatCurrency(subscription.amount, subscription.currency)}/{subscription.interval}</span>
         </div>
         {subscription.quantity > 1 && (
           <div className="flex justify-between text-xs">
@@ -553,6 +552,7 @@ export default function CustomerDetailPage() {
   const params = useParams()
   const router = useRouter()
   const customerId = params.customerId as string
+  const defaultReportingCurrency = useReportingCurrency()
 
   const { data, isLoading, error } = useCustomerDetail(customerId)
 
@@ -610,6 +610,7 @@ export default function CustomerDetailPage() {
 
   const { customer } = data
   const customerSince = customer.platformCreatedAt || customer.firstChargeAt
+  const reportingCurrency = data.meta?.reportingCurrency || defaultReportingCurrency
 
   return (
     <div className="space-y-6">
@@ -664,11 +665,11 @@ export default function CustomerDetailPage() {
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-6">
         <MetricCard
           title="Current MRR"
-          value={formatCurrency(customer.totalMrr ?? customer.mrr)}
+          value={formatCurrency(customer.totalMrr ?? customer.mrr, reportingCurrency)}
         />
         <MetricCard
           title="Lifetime Value"
-          value={formatCurrency(customer.ltv)}
+          value={formatCurrency(customer.ltv, reportingCurrency)}
         />
         <MetricCard
           title="Paying Subs"
@@ -701,7 +702,7 @@ export default function CustomerDetailPage() {
           ) : (
             <div className="space-y-4">
               {timeline.map((event) => (
-                <GroupedEventCard key={event.id} event={event} />
+                <GroupedEventCard key={event.id} event={event} reportingCurrency={reportingCurrency} />
               ))}
             </div>
           )}
@@ -782,6 +783,7 @@ export default function CustomerDetailPage() {
                     key={sub.id}
                     subscription={sub}
                     movements={data.mrrMovements}
+                    reportingCurrency={reportingCurrency}
                   />
                 ))}
               </div>
@@ -800,6 +802,7 @@ export default function CustomerDetailPage() {
                     key={sub.id}
                     subscription={sub}
                     movements={data.mrrMovements}
+                    reportingCurrency={reportingCurrency}
                   />
                 ))}
               </div>

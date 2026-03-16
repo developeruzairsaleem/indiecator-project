@@ -4,6 +4,8 @@ import { useMemo } from 'react'
 import { Loader2, Info } from 'lucide-react'
 import { useMetricsContext } from '@/lib/context/metrics-context'
 import { useContextMetrics } from '@/lib/hooks/use-metrics'
+import { formatMinorCurrency, formatMinorCurrencyCompact } from '@/lib/format-money'
+import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
 import { MetricHero } from '@/components/dashboard/metric-hero'
 import { ExpansionMrrLineChart } from '@/components/charts/expansion-mrr-line-chart'
 import { ExpansionSubscriptionsChart } from '@/components/charts/expansion-subscriptions-chart'
@@ -11,27 +13,19 @@ import { ExpansionSummary } from '@/components/dashboard/expansion-summary'
 import { ExpansionBreakdownChart } from '@/components/charts/expansion-breakdown-chart'
 import { Badge } from '@/components/ui/badge'
 
-function formatCurrency(amount: number): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  }).format(amount / 100)
+function formatCurrency(amount: number, currency: string): string {
+  return formatMinorCurrency(amount, currency)
 }
 
-function formatLargeCurrency(amount: number): string {
-  const absAmount = Math.abs(amount)
-  if (absAmount >= 100000000) {
-    return `$${(amount / 100000000).toFixed(2)}M`
+function formatLargeCurrency(amount: number, currency: string): string {
+  if (Math.abs(amount) >= 100000) {
+    return formatMinorCurrencyCompact(amount, currency)
   }
-  if (absAmount >= 100000) {
-    return `$${(amount / 100000).toFixed(0)}K`
-  }
-  return formatCurrency(amount)
+  return formatCurrency(amount, currency)
 }
 
 export default function ExpansionPage() {
+  const reportingCurrency = useReportingCurrency()
   const {
     scope,
     selectedProjectId,
@@ -120,7 +114,7 @@ export default function ExpansionPage() {
             <div className="lg:col-span-2 p-6 bg-card border border-border rounded-lg">
               <MetricHero
                 title={isPlanScope ? "MRR Gained from Upgrades" : "Expansion MRR"}
-                value={formatLargeCurrency(isPlanScope ? periodTotals.expansionToMrr : periodTotals.expansionMrr)}
+                value={formatLargeCurrency(isPlanScope ? periodTotals.expansionToMrr : periodTotals.expansionMrr, reportingCurrency)}
                 subtitle={`Total ${getDateRangeLabel({ lowercase: true })}`}
                 info={isPlanScope
                   ? "Revenue gained when customers upgrade to this plan from a cheaper plan."
@@ -137,7 +131,7 @@ export default function ExpansionPage() {
                     </div>
                     <div>
                       <p className="text-xs text-muted-foreground uppercase tracking-wider">MRR Lost (Out)</p>
-                      <p className="text-xl font-bold text-orange-600">{formatLargeCurrency(periodTotals.expansionFromMrr)}</p>
+                      <p className="text-xl font-bold text-orange-600">{formatLargeCurrency(periodTotals.expansionFromMrr, reportingCurrency)}</p>
                     </div>
                     <div>
                       <p className="text-xs text-muted-foreground uppercase tracking-wider">Upgrades Out</p>

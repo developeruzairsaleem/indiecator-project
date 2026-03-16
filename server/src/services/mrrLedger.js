@@ -101,6 +101,7 @@ async function loadInitialState(integrationId, startDate, dbClient) {
     SELECT DISTINCT ON (m."subscriptionId")
       m."subscriptionId",
       m."newMrr",
+      m.currency,
       m."newPriceId",
       s."customerId"
     FROM "MrrMovement" m
@@ -115,6 +116,7 @@ async function loadInitialState(integrationId, startDate, dbClient) {
     subscriptionState.set(row.subscriptionId, {
       customerId: row.customerId,
       mrr,
+      currency: row.currency || null,
       priceId: row.newPriceId || null,
     });
     if (mrr > 0) {
@@ -180,6 +182,7 @@ function collectSyntheticTerminalEvents(subscriptions, startDate, existingRowsBy
       createdAt: effectiveAt,
       source: "status",
       previousPriceHint: subscription.priceId || null,
+      currency: subscription.currency || null,
       dedupeKey: buildTerminalDedupeKey(
         subscription.integrationId,
         subscription.platformId,
@@ -205,6 +208,7 @@ async function loadEvents(integrationId, startDate, dbClient) {
       platformId: true,
       customerId: true,
       status: true,
+      currency: true,
       priceId: true,
       canceledAt: true,
       endedAt: true,
@@ -238,6 +242,7 @@ async function loadEvents(integrationId, startDate, dbClient) {
       id: invoice.id,
       invoice,
       subscriptionPlatformId: invoice.subscriptionPlatformId,
+      currency: invoice.currency || null,
       effectiveDate,
       createdAt: toDate(invoice.platformCreatedAt) || toDate(invoice.createdAt) || effectiveDate,
       dedupeKey: `invoice:${integrationId}:${invoice.platformId}:${invoice.subscriptionPlatformId}`,
@@ -271,6 +276,7 @@ async function loadEvents(integrationId, startDate, dbClient) {
       createdAt: row.createdAt || row.effectiveAt,
       source: row.source || "status",
       previousPriceHint: subscription.priceId || null,
+      currency: subscription.currency || null,
       dedupeKey:
         row.dedupeKey ||
         buildTerminalDedupeKey(
@@ -314,7 +320,7 @@ async function loadEvents(integrationId, startDate, dbClient) {
 async function applyInvoiceEvent(event, context) {
   const { integrationId, dbClient, subscriptionState, customerTotals, customerEverPositive } =
     context;
-  const { invoice, subscriptionPlatformId, effectiveDate, dedupeKey } = event;
+  const { invoice, subscriptionPlatformId, effectiveDate, dedupeKey, currency } = event;
 
   const subscription = await dbClient.subscription.findUnique({
     where: {
@@ -326,6 +332,7 @@ async function applyInvoiceEvent(event, context) {
     select: {
       id: true,
       customerId: true,
+      currency: true,
       priceId: true,
     },
   });
@@ -337,6 +344,7 @@ async function applyInvoiceEvent(event, context) {
   const previousState = subscriptionState.get(subscription.id) || {
     customerId: subscription.customerId,
     mrr: 0,
+    currency: currency || subscription.currency || null,
     priceId: subscription.priceId || null,
   };
 
@@ -355,6 +363,7 @@ async function applyInvoiceEvent(event, context) {
   subscriptionState.set(subscription.id, {
     customerId,
     mrr: currentMrr,
+    currency: currency || previousState.currency || subscription.currency || null,
     priceId: currentPriceId || previousPriceId || null,
   });
   customerTotals.set(customerId, nextCustomerMrr);
@@ -383,6 +392,7 @@ async function applyInvoiceEvent(event, context) {
         : previousPriceId,
     newPriceId:
       movementType === "CHURN" ? null : currentPriceId || previousPriceId || null,
+    currency: currency || previousState.currency || subscription.currency || null,
     date: effectiveDate,
     dbClient,
     amountOverride: nextCustomerMrr - previousCustomerMrr,
@@ -399,11 +409,13 @@ async function applyTerminalEvent(event, context) {
     effectiveDate,
     dedupeKey,
     previousPriceHint,
+    currency: eventCurrency = null,
     reason,
   } = event;
 
   let localSubscriptionId = subscriptionId;
   let localCustomerId = customerId;
+  let resolvedCurrency = eventCurrency;
   let fallbackPriceId = previousPriceHint || null;
 
   if (!localSubscriptionId) {
@@ -417,6 +429,7 @@ async function applyTerminalEvent(event, context) {
       select: {
         id: true,
         customerId: true,
+        currency: true,
         priceId: true,
       },
     });
@@ -424,12 +437,14 @@ async function applyTerminalEvent(event, context) {
     if (!subscription) return null;
     localSubscriptionId = subscription.id;
     localCustomerId = subscription.customerId;
+    resolvedCurrency = subscription.currency || resolvedCurrency;
     fallbackPriceId = subscription.priceId || fallbackPriceId;
   }
 
   const previousState = subscriptionState.get(localSubscriptionId) || {
     customerId: localCustomerId,
     mrr: 0,
+    currency: resolvedCurrency || null,
     priceId: fallbackPriceId,
   };
   const previousMrr = previousState.mrr || 0;
@@ -437,6 +452,7 @@ async function applyTerminalEvent(event, context) {
     subscriptionState.set(localSubscriptionId, {
       customerId: localCustomerId,
       mrr: 0,
+      currency: previousState.currency || resolvedCurrency || null,
       priceId: previousState.priceId || fallbackPriceId || null,
     });
     return null;
@@ -448,6 +464,7 @@ async function applyTerminalEvent(event, context) {
   subscriptionState.set(localSubscriptionId, {
     customerId: localCustomerId,
     mrr: 0,
+    currency: previousState.currency || resolvedCurrency || null,
     priceId: previousState.priceId || fallbackPriceId || null,
   });
   customerTotals.set(localCustomerId, nextCustomerMrr);
@@ -471,6 +488,7 @@ async function applyTerminalEvent(event, context) {
     previousPriceId: previousState.priceId || fallbackPriceId || null,
     newPriceId: null,
     churnReason: movementType === "CHURN" ? "voluntary" : null,
+    currency: previousState.currency || resolvedCurrency || null,
     date: effectiveDate,
     dbClient,
     amountOverride: nextCustomerMrr - previousCustomerMrr,

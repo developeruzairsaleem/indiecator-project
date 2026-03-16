@@ -26,6 +26,16 @@ const {
 } = require("../services/arpuAnalytics");
 const { getLtvAnalytics } = require("../services/ltvAnalytics");
 const { calculateChurnedMrrRateForRange } = require("../services/grossChurn");
+const {
+  buildEmptyMetricsResponse: createEmptyMetricsResponse,
+  buildEmptyMetricsMetadata,
+  buildReportingHistoryFromSnapshots,
+  summarizeLatestSnapshots,
+  convertChurnDataToReporting,
+  getLatestSnapshotRowsForIntegrations,
+} = require("../services/reportingMetrics");
+const { loadFxRateIndex, convertMinorUnitsWithIndex } = require("../services/fxRates");
+const { normalizeCurrency } = require("../services/currency");
 
 // ============================================================================
 // Shared Helpers
@@ -166,24 +176,11 @@ function isUTC(date) {
 }
 
 /** Return a zeroed-out metrics response (for empty integrations) */
-function emptyMetricsResponse() {
-  return {
-    summary: {
-      mrr: 0, arr: 0, activeCustomers: 0, activeSubscriptions: 0,
-      payingCustomers: 0, trialingCustomers: 0, atRiskCustomers: 0,
-      payingSubscriptions: 0, trialingSubscriptions: 0, atRiskSubscriptions: 0,
-      churnRate: 0, mrrChurnRate: 0, arpu: 0,
-      netRevenue: 0, grossRevenue: 0, fees: 0, refunds: 0,
-    },
-    movement: {
-      newMrr: 0, expansionMrr: 0, contractionMrr: 0,
-      churnedMrr: 0, reactivationMrr: 0, netMrr: 0,
-    },
-    history: [],
-  };
+function emptyMetricsResponse(reportingCurrency = "USD") {
+  return createEmptyMetricsResponse(reportingCurrency);
 }
 
-function emptyArpuResponse() {
+function emptyArpuResponse(reportingCurrency = "USD") {
   return {
     summary: {
       mrr: 0,
@@ -202,6 +199,7 @@ function emptyArpuResponse() {
       mrrDeltaPct: 0,
     },
     history: [],
+    meta: buildEmptyMetricsMetadata(reportingCurrency),
   };
 }
 
@@ -256,7 +254,7 @@ async function getEnrichedCustomers(integrationIds, options = {}) {
 function aggregateSnapshotMovements(snapshots) {
   const movement = {
     newMrr: 0, expansionMrr: 0, contractionMrr: 0,
-    churnedMrr: 0, reactivationMrr: 0, netMrr: 0,
+    churnedMrr: 0, reactivationMrr: 0, fxAdjustmentMrr: 0, netMrr: 0,
   };
   for (const s of snapshots) {
     movement.newMrr += s.newMrr || 0;
@@ -264,9 +262,15 @@ function aggregateSnapshotMovements(snapshots) {
     movement.contractionMrr += s.contractionMrr || 0;
     movement.churnedMrr += s.churnedMrr || 0;
     movement.reactivationMrr += s.reactivationMrr || 0;
+    movement.fxAdjustmentMrr += s.fxAdjustmentMrr || 0;
   }
-  movement.netMrr = movement.newMrr + movement.expansionMrr + movement.reactivationMrr
-    - movement.contractionMrr - movement.churnedMrr;
+  movement.netMrr =
+    movement.newMrr +
+    movement.expansionMrr +
+    movement.reactivationMrr -
+    movement.contractionMrr -
+    movement.churnedMrr +
+    movement.fxAdjustmentMrr;
   return movement;
 }
 
@@ -480,11 +484,35 @@ function calculatePeriodChurnRates(snapshots) {
   };
 }
 
-async function calculateSummaryChurnRatesForRange(integrationIds, start, end) {
+async function calculateSummaryChurnRatesForRange(
+  integrationIds,
+  start,
+  end,
+  reportingCurrency
+) {
   if (!integrationIds?.length) {
-    return { churnRate: 0, mrrChurnRate: 0 };
+    return {
+      churnRate: 0,
+      mrrChurnRate: 0,
+      sourceCurrencies: [],
+      missingConversionCurrencies: [],
+    };
   }
-  return calculateChurnedMrrRateForRange(integrationIds, start, end, prisma);
+
+  const nativeChurn = await calculateChurnedMrrRateForRange(
+    integrationIds,
+    start,
+    end,
+    prisma
+  );
+
+  return convertChurnDataToReporting(
+    nativeChurn,
+    reportingCurrency,
+    start,
+    end,
+    prisma
+  );
 }
 
 /** Build a map of subscriptionPlatformId -> billing interval for cashflow routes */
@@ -507,7 +535,31 @@ async function buildSubscriptionIntervalMap(charges, integrationFilter) {
 }
 
 /** Group charges into monthly cashflow buckets by subscription type */
-function buildMonthlyCashflow(charges, intervalMap) {
+async function buildMonthlyCashflow(charges, intervalMap, reportingCurrency) {
+  const normalizedReportingCurrency = normalizeCurrency(reportingCurrency || "USD");
+  const sourceCurrencies = [
+    ...new Set(
+      charges.map((charge) =>
+        normalizeCurrency(charge.settlementCurrency || charge.currency, "USD")
+      )
+    ),
+  ];
+  const meta = buildEmptyMetricsMetadata(normalizedReportingCurrency);
+  meta.sourceCurrencies = sourceCurrencies;
+
+  if (charges.length === 0) {
+    return { monthly: [], meta };
+  }
+
+  const dates = charges.map((charge) => new Date(charge.chargeDate).getTime());
+  const { index, unsupportedCurrencies } = await loadFxRateIndex(
+    [...sourceCurrencies, normalizedReportingCurrency],
+    new Date(Math.min(...dates)),
+    new Date(Math.max(...dates)),
+    prisma
+  );
+  const missingSet = new Set(unsupportedCurrencies);
+
   const monthlyMap = new Map();
   for (const charge of charges) {
     const date = new Date(charge.chargeDate);
@@ -519,23 +571,60 @@ function buildMonthlyCashflow(charges, intervalMap) {
       });
     }
     const bucket = monthlyMap.get(monthKey);
+    const sourceCurrency = normalizeCurrency(
+      charge.settlementCurrency || charge.currency,
+      "USD"
+    );
+    const grossAmountRaw =
+      charge.settlementGrossAmount != null
+        ? Number(charge.settlementGrossAmount)
+        : Number(charge.grossAmount || 0);
+    const feeAmountRaw =
+      charge.settlementFee != null
+        ? Number(charge.settlementFee)
+        : Number(charge.fee || 0);
+
+    const convertedGross = convertMinorUnitsWithIndex(
+      grossAmountRaw,
+      sourceCurrency,
+      normalizedReportingCurrency,
+      date,
+      index
+    );
+    const convertedFee = convertMinorUnitsWithIndex(
+      feeAmountRaw,
+      sourceCurrency,
+      normalizedReportingCurrency,
+      date,
+      index
+    );
+
+    if (convertedGross.missing || convertedFee.missing) {
+      missingSet.add(sourceCurrency);
+      continue;
+    }
+
     if (charge.isRefund) {
-      bucket.refunds += Math.abs(charge.grossAmount || 0);
+      bucket.refunds += Math.abs(convertedGross.amount || 0);
     } else {
       let interval = charge.price?.interval || null;
       if (!interval && charge.subscriptionPlatformId) {
         interval = intervalMap.get(charge.subscriptionPlatformId) || null;
       }
-      if (interval === 'year') bucket.yearlyGross += charge.grossAmount || 0;
-      else if (interval === 'month') bucket.monthlyGross += charge.grossAmount || 0;
-      else bucket.onetimeGross += charge.grossAmount || 0;
-      bucket.fees += charge.fee || 0;
+      if (interval === 'year') bucket.yearlyGross += convertedGross.amount || 0;
+      else if (interval === 'month') bucket.monthlyGross += convertedGross.amount || 0;
+      else bucket.onetimeGross += convertedGross.amount || 0;
+      bucket.fees += convertedFee.amount || 0;
     }
   }
   for (const b of monthlyMap.values()) {
     b.netCash = b.yearlyGross + b.monthlyGross + b.onetimeGross - b.fees - b.refunds;
   }
-  return Array.from(monthlyMap.values()).sort((a, b) => a.month.localeCompare(b.month));
+  meta.missingConversionCurrencies = [...missingSet];
+  return {
+    monthly: Array.from(monthlyMap.values()).sort((a, b) => a.month.localeCompare(b.month)),
+    meta,
+  };
 }
 
 // ============================================================================
@@ -616,63 +705,82 @@ async function authMiddleware(req, res, next) {
 router.get("/portfolio", authMiddleware, async (req, res) => {
   try {
     const integrationIds = await getUserIntegrationIds(req.user.id);
+    const reportingCurrency = req.user.reportingCurrency || "USD";
 
     if (integrationIds.length === 0) {
-      return res.json(emptyMetricsResponse());
+      return res.json(emptyMetricsResponse(reportingCurrency));
     }
 
     const { start, end } = await resolveDateRangeFromQuery(req.query, integrationIds);
+    const [latestSnapshots, historySnapshots] = await Promise.all([
+      getLatestSnapshotRowsForIntegrations(integrationIds, prisma),
+      prisma.dailySnapshot.findMany({
+        where: { integrationId: { in: integrationIds }, date: { gte: start, lte: end } },
+        orderBy: [{ integrationId: "asc" }, { date: "asc" }, { currency: "asc" }],
+      }),
+    ]);
 
-    // Get latest snapshots for summary (one per integration)
-    const latestSnapshots = await prisma.dailySnapshot.findMany({
-      where: { integrationId: { in: integrationIds } },
-      orderBy: { date: 'desc' },
-      take: integrationIds.length,
-      distinct: ['integrationId'],
-    });
+    const latestSummary = await summarizeLatestSnapshots(
+      latestSnapshots,
+      reportingCurrency,
+      prisma
+    );
+    const historyResult = await buildReportingHistoryFromSnapshots(
+      historySnapshots,
+      reportingCurrency,
+      { start, end },
+      prisma
+    );
 
-    // Aggregate summary from latest snapshots
     const summary = {
-      mrr: 0, arr: 0, activeCustomers: 0, activeSubscriptions: 0,
-      payingCustomers: 0, trialingCustomers: 0, atRiskCustomers: 0,
-      payingSubscriptions: 0, trialingSubscriptions: 0, atRiskSubscriptions: 0,
-      churnRate: 0, mrrChurnRate: 0, arpu: 0,
-      netRevenue: 0, grossRevenue: 0, fees: 0, refunds: 0,
+      ...latestSummary.summary,
+      churnRate: 0,
+      mrrChurnRate: 0,
+      arpu:
+        latestSummary.summary.activeCustomers > 0
+          ? Math.round(
+              latestSummary.summary.mrr / latestSummary.summary.activeCustomers
+            )
+          : 0,
+      netRevenue: 0,
+      grossRevenue: 0,
+      fees: 0,
+      refunds: 0,
     };
-    for (const s of latestSnapshots) {
-      summary.mrr += s.mrr || 0;
-      summary.arr += s.arr || 0;
-      summary.activeCustomers += s.activeCustomers || 0;
-      summary.activeSubscriptions += s.activeSubscriptions || 0;
-      summary.payingCustomers += s.payingCustomers || 0;
-      summary.trialingCustomers += s.trialingCustomers || 0;
-      summary.atRiskCustomers += s.atRiskCustomers || 0;
-      summary.payingSubscriptions += s.payingSubscriptions || 0;
-      summary.trialingSubscriptions += s.trialingSubscriptions || 0;
-      summary.atRiskSubscriptions += s.atRiskSubscriptions || 0;
-    }
 
-    // Get history snapshots for the selected period
-    const historySnapshots = await prisma.dailySnapshot.findMany({
-      where: { integrationId: { in: integrationIds }, date: { gte: start, lte: end } },
-      orderBy: { date: 'asc' },
-    });
-
-    // Derived metrics
-    summary.arpu = summary.activeCustomers > 0 ? Math.round(summary.mrr / summary.activeCustomers) : 0;
-    const { churnRate, mrrChurnRate } = await calculateSummaryChurnRatesForRange(
+    const churnSummary = await calculateSummaryChurnRatesForRange(
       integrationIds,
       start,
-      end
+      end,
+      reportingCurrency
     );
-    summary.churnRate = churnRate;
-    summary.mrrChurnRate = mrrChurnRate;
-    Object.assign(summary, sumPeriodRevenue(historySnapshots));
+    summary.churnRate = churnSummary.churnRate;
+    summary.mrrChurnRate = churnSummary.mrrChurnRate;
+    Object.assign(summary, sumPeriodRevenue(historyResult.history));
 
-    const movement = aggregateSnapshotMovements(historySnapshots);
-    const history = groupSnapshotsByDate(historySnapshots, { start, end });
+    const movement = aggregateSnapshotMovements(historyResult.history);
+    const meta = buildEmptyMetricsMetadata(reportingCurrency);
+    meta.sourceCurrencies = [
+      ...new Set([
+        ...latestSummary.sourceCurrencies,
+        ...historyResult.sourceCurrencies,
+        ...churnSummary.sourceCurrencies,
+      ]),
+    ];
+    meta.missingConversionCurrencies = [
+      ...new Set([
+        ...latestSummary.missingConversionCurrencies,
+        ...historyResult.missingConversionCurrencies,
+        ...churnSummary.missingConversionCurrencies,
+      ]),
+    ];
 
-    res.json({ summary, movement, history });
+    res.json({
+      summary,
+      movement,
+      history: historyResult.history,
+      meta,
+    });
   } catch (error) {
     console.error("[API] Error fetching portfolio metrics:", error);
     res.status(500).json({ error: "Failed to fetch portfolio metrics" });
@@ -681,22 +789,24 @@ router.get("/portfolio", authMiddleware, async (req, res) => {
 
 router.get("/portfolio/arpu", authMiddleware, async (req, res) => {
   try {
+    const reportingCurrency = req.user.reportingCurrency || "USD";
     const integrationIds = await getUserIntegrationIds(req.user.id);
 
     if (integrationIds.length === 0) {
-      return res.json(emptyArpuResponse());
+      return res.json(emptyArpuResponse(reportingCurrency));
     }
 
     const { start, end } = await resolveDateRangeFromQuery(req.query, integrationIds);
     const previous = await resolvePreviousDateRangeFromQuery(req.query, integrationIds);
 
     const [currentData, previousData] = await Promise.all([
-      getArpuAnalytics({ integrationIds, start, end }, prisma),
+      getArpuAnalytics({ integrationIds, start, end, reportingCurrency }, prisma),
       getArpuAnalytics(
         {
           integrationIds,
           start: previous.start,
           end: previous.end,
+          reportingCurrency,
         },
         prisma
       ),
@@ -706,6 +816,7 @@ router.get("/portfolio/arpu", authMiddleware, async (req, res) => {
       summary: currentData.summary,
       comparison: buildArpuComparison(currentData.summary, previousData.summary),
       history: currentData.history,
+      meta: currentData.meta,
     });
   } catch (error) {
     console.error("[API] Error fetching portfolio ARPU metrics:", error);
@@ -715,6 +826,7 @@ router.get("/portfolio/arpu", authMiddleware, async (req, res) => {
 
 router.get("/portfolio/ltv", authMiddleware, async (req, res) => {
   try {
+    const reportingCurrency = req.user.reportingCurrency || "USD";
     const { bucket = "month", page = "1", limit = "20" } = req.query;
     const integrationIds = await getUserIntegrationIds(req.user.id);
     const { start, end } = await resolveDateRangeFromQuery(req.query, integrationIds);
@@ -727,6 +839,7 @@ router.get("/portfolio/ltv", authMiddleware, async (req, res) => {
         bucket: parseLtvBucket(bucket),
         page: parseInt(page, 10),
         limit: parseInt(limit, 10),
+        reportingCurrency,
       },
       prisma
     );
@@ -752,7 +865,10 @@ router.get("/portfolio/customers", authMiddleware, async (req, res) => {
       return res.json({ customers: [], total: 0, page: options.page, limit: options.limit });
     }
 
-    const result = await getEnrichedCustomers(integrationIds, options);
+    const result = await getEnrichedCustomers(integrationIds, {
+      ...options,
+      reportingCurrency: req.user.reportingCurrency || "USD",
+    });
 
     res.json(result);
   } catch (error) {
@@ -857,7 +973,10 @@ router.get("/project/:projectId/customers", authMiddleware, async (req, res) => 
       return res.json({ customers: [], total: 0, page: options.page, limit: options.limit });
     }
 
-    const result = await getEnrichedCustomers(integrationIds, options);
+    const result = await getEnrichedCustomers(integrationIds, {
+      ...options,
+      reportingCurrency: req.user.reportingCurrency || "USD",
+    });
 
     res.json(result);
   } catch (error) {
@@ -885,7 +1004,10 @@ router.get("/integration/:integrationId/customers", authMiddleware, async (req, 
       return res.status(404).json({ error: 'Integration not found' });
     }
 
-    const result = await getEnrichedCustomers([integrationId], options);
+    const result = await getEnrichedCustomers([integrationId], {
+      ...options,
+      reportingCurrency: req.user.reportingCurrency || "USD",
+    });
 
     res.json(result);
   } catch (error) {
@@ -917,6 +1039,7 @@ router.get("/plan/:integrationId/:planId/customers", authMiddleware, async (req,
     const result = await getEnrichedCustomers([integrationId], {
       ...options,
       planId,
+      reportingCurrency: req.user.reportingCurrency || "USD",
     });
 
     res.json(result);
@@ -930,6 +1053,7 @@ router.get("/project/:projectId/arpu", authMiddleware, async (req, res) => {
   const { projectId } = req.params;
 
   try {
+    const reportingCurrency = req.user.reportingCurrency || "USD";
     const project = await prisma.project.findFirst({
       where: { id: projectId, userId: req.user.id },
       include: {
@@ -946,19 +1070,20 @@ router.get("/project/:projectId/arpu", authMiddleware, async (req, res) => {
 
     const integrationIds = project.integrations.map((integration) => integration.id);
     if (integrationIds.length === 0) {
-      return res.json(emptyArpuResponse());
+      return res.json(emptyArpuResponse(reportingCurrency));
     }
 
     const { start, end } = await resolveDateRangeFromQuery(req.query, integrationIds);
     const previous = await resolvePreviousDateRangeFromQuery(req.query, integrationIds);
 
     const [currentData, previousData] = await Promise.all([
-      getArpuAnalytics({ integrationIds, start, end }, prisma),
+      getArpuAnalytics({ integrationIds, start, end, reportingCurrency }, prisma),
       getArpuAnalytics(
         {
           integrationIds,
           start: previous.start,
           end: previous.end,
+          reportingCurrency,
         },
         prisma
       ),
@@ -968,6 +1093,7 @@ router.get("/project/:projectId/arpu", authMiddleware, async (req, res) => {
       summary: currentData.summary,
       comparison: buildArpuComparison(currentData.summary, previousData.summary),
       history: currentData.history,
+      meta: currentData.meta,
     });
   } catch (error) {
     console.error("[API] Error fetching project ARPU metrics:", error);
@@ -979,6 +1105,7 @@ router.get("/integration/:integrationId/arpu", authMiddleware, async (req, res) 
   const { integrationId } = req.params;
 
   try {
+    const reportingCurrency = req.user.reportingCurrency || "USD";
     const integration = await prisma.integration.findFirst({
       where: { id: integrationId },
       include: { project: { select: { userId: true } } },
@@ -992,12 +1119,16 @@ router.get("/integration/:integrationId/arpu", authMiddleware, async (req, res) 
     const previous = await resolvePreviousDateRangeFromQuery(req.query, [integrationId]);
 
     const [currentData, previousData] = await Promise.all([
-      getArpuAnalytics({ integrationIds: [integrationId], start, end }, prisma),
+      getArpuAnalytics(
+        { integrationIds: [integrationId], start, end, reportingCurrency },
+        prisma
+      ),
       getArpuAnalytics(
         {
           integrationIds: [integrationId],
           start: previous.start,
           end: previous.end,
+          reportingCurrency,
         },
         prisma
       ),
@@ -1007,6 +1138,7 @@ router.get("/integration/:integrationId/arpu", authMiddleware, async (req, res) 
       summary: currentData.summary,
       comparison: buildArpuComparison(currentData.summary, previousData.summary),
       history: currentData.history,
+      meta: currentData.meta,
     });
   } catch (error) {
     console.error("[API] Error fetching integration ARPU metrics:", error);
@@ -1018,6 +1150,7 @@ router.get("/plan/:priceId/arpu", authMiddleware, async (req, res) => {
   const { priceId } = req.params;
 
   try {
+    const reportingCurrency = req.user.reportingCurrency || "USD";
     const price = await prisma.price.findUnique({
       where: { id: priceId },
       include: {
@@ -1045,6 +1178,7 @@ router.get("/plan/:priceId/arpu", authMiddleware, async (req, res) => {
           planId: priceId,
           start,
           end,
+          reportingCurrency,
         },
         prisma
       ),
@@ -1055,6 +1189,7 @@ router.get("/plan/:priceId/arpu", authMiddleware, async (req, res) => {
           planId: priceId,
           start: previous.start,
           end: previous.end,
+          reportingCurrency,
         },
         prisma
       ),
@@ -1064,6 +1199,7 @@ router.get("/plan/:priceId/arpu", authMiddleware, async (req, res) => {
       summary: currentData.summary,
       comparison: buildArpuComparison(currentData.summary, previousData.summary),
       history: currentData.history,
+      meta: currentData.meta,
     });
   } catch (error) {
     console.error("[API] Error fetching plan ARPU metrics:", error);
@@ -1076,6 +1212,7 @@ router.get("/project/:projectId/ltv", authMiddleware, async (req, res) => {
   const { bucket = "month", page = "1", limit = "20" } = req.query;
 
   try {
+    const reportingCurrency = req.user.reportingCurrency || "USD";
     const project = await prisma.project.findFirst({
       where: { id: projectId, userId: req.user.id },
       include: {
@@ -1101,6 +1238,7 @@ router.get("/project/:projectId/ltv", authMiddleware, async (req, res) => {
         bucket: parseLtvBucket(bucket),
         page: parseInt(page, 10),
         limit: parseInt(limit, 10),
+        reportingCurrency,
       },
       prisma
     );
@@ -1117,6 +1255,7 @@ router.get("/integration/:integrationId/ltv", authMiddleware, async (req, res) =
   const { bucket = "month", page = "1", limit = "20" } = req.query;
 
   try {
+    const reportingCurrency = req.user.reportingCurrency || "USD";
     const integration = await prisma.integration.findFirst({
       where: { id: integrationId },
       include: { project: { select: { userId: true } } },
@@ -1136,6 +1275,7 @@ router.get("/integration/:integrationId/ltv", authMiddleware, async (req, res) =
         bucket: parseLtvBucket(bucket),
         page: parseInt(page, 10),
         limit: parseInt(limit, 10),
+        reportingCurrency,
       },
       prisma
     );
@@ -1157,6 +1297,7 @@ router.get("/plan/:priceId/ltv", authMiddleware, async (req, res) => {
   } = req.query;
 
   try {
+    const reportingCurrency = req.user.reportingCurrency || "USD";
     const price = await prisma.price.findUnique({
       where: { id: priceId },
       include: {
@@ -1183,6 +1324,7 @@ router.get("/plan/:priceId/ltv", authMiddleware, async (req, res) => {
         limit: parseInt(limit, 10),
         planId: priceId,
         membership: membership === "ever" ? "ever" : "current",
+        reportingCurrency,
       },
       prisma
     );
@@ -1202,6 +1344,7 @@ router.get("/plan/:priceId/ltv", authMiddleware, async (req, res) => {
 router.get("/customer/:customerId", authMiddleware, async (req, res) => {
   const { customerId } = req.params;
   const limit = Math.min(Math.max(parseInt(req.query.limit || "50"), 1), 100);
+  const reportingCurrency = req.user.reportingCurrency || "USD";
 
   try {
     // Fetch customer with all relations
@@ -1271,7 +1414,16 @@ router.get("/customer/:customerId", authMiddleware, async (req, res) => {
 
     // Fetch MRR movements for this customer's subscriptions
     const subscriptionIds = customer.subscriptions.map(s => s.id);
-    const mrrMovements = subscriptionIds.length > 0 ? await prisma.mrrMovement.findMany({
+    const [latestMovementCurrencies, mrrMovements] = subscriptionIds.length > 0 ? await Promise.all([
+      prisma.$queryRaw`
+        SELECT DISTINCT ON (m."subscriptionId")
+          m."subscriptionId",
+          m.currency
+        FROM "MrrMovement" m
+        WHERE m."subscriptionId" IN (${Prisma.join(subscriptionIds)})
+        ORDER BY m."subscriptionId", m."date" DESC, m."createdAt" DESC
+      `,
+      prisma.mrrMovement.findMany({
       where: { subscriptionId: { in: subscriptionIds } },
       include: {
         newPrice: { include: { product: { select: { name: true } } } },
@@ -1279,7 +1431,8 @@ router.get("/customer/:customerId", authMiddleware, async (req, res) => {
       },
       orderBy: { date: 'desc' },
       take: limit + 1,
-    }) : [];
+      }),
+    ]) : [[], []];
 
     // Fetch invoices with line items for this customer
     const invoices = await prisma.invoice.findMany({
@@ -1293,6 +1446,104 @@ router.get("/customer/:customerId", authMiddleware, async (req, res) => {
       orderBy: { invoiceDate: 'desc' },
       take: limit + 1,
     });
+
+    const ltvBuckets = await prisma.$queryRaw`
+      SELECT
+        COALESCE(NULLIF(UPPER(ch."settlementCurrency"), ''), NULLIF(UPPER(ch.currency), ''), 'USD') AS currency,
+        DATE(COALESCE(ch."chargeDate", ch."createdAt")) AS "fxDate",
+        SUM(
+          CASE
+            WHEN ch.status = 'succeeded' AND ch."isRefund" = false
+              THEN COALESCE(ch."settlementGrossAmount", ch."grossAmount", 0)
+            WHEN ch."isRefund" = true
+              THEN -ABS(COALESCE(ch."settlementGrossAmount", ch."grossAmount", 0))
+            ELSE 0
+          END
+        )::bigint AS amount
+      FROM "Charge" ch
+      WHERE ch."customerId" = ${customerId}
+      GROUP BY
+        COALESCE(NULLIF(UPPER(ch."settlementCurrency"), ''), NULLIF(UPPER(ch.currency), ''), 'USD'),
+        DATE(COALESCE(ch."chargeDate", ch."createdAt"))
+      HAVING SUM(
+        CASE
+          WHEN ch.status = 'succeeded' AND ch."isRefund" = false
+            THEN COALESCE(ch."settlementGrossAmount", ch."grossAmount", 0)
+          WHEN ch."isRefund" = true
+            THEN -ABS(COALESCE(ch."settlementGrossAmount", ch."grossAmount", 0))
+          ELSE 0
+        END
+      ) <> 0
+    `;
+
+    const latestMovementCurrencyMap = new Map(
+      latestMovementCurrencies.map((row) => [row.subscriptionId, normalizeCurrency(row.currency)])
+    );
+    const currentDate = new Date();
+    const fxDates = [
+      currentDate,
+      ...customer.charges.map((charge) => charge.chargeDate || charge.createdAt),
+      ...mrrMovements.map((movement) => movement.date),
+      ...invoices.map((invoice) => invoice.invoiceDate || invoice.periodStart || invoice.createdAt),
+      ...ltvBuckets.map((bucket) => new Date(`${bucket.fxDate}T00:00:00.000Z`)),
+    ].filter(Boolean);
+    const fxCurrencies = new Set([normalizeCurrency(reportingCurrency)]);
+
+    for (const subscription of customer.subscriptions) {
+      fxCurrencies.add(normalizeCurrency(latestMovementCurrencyMap.get(subscription.id) || subscription.currency));
+    }
+    for (const movement of mrrMovements) {
+      fxCurrencies.add(normalizeCurrency(movement.currency));
+    }
+    for (const invoice of invoices) {
+      fxCurrencies.add(normalizeCurrency(invoice.currency));
+      for (const lineItem of invoice.lineItems) {
+        fxCurrencies.add(normalizeCurrency(lineItem.currency || invoice.currency));
+      }
+    }
+    for (const charge of customer.charges) {
+      fxCurrencies.add(normalizeCurrency(charge.settlementCurrency || charge.currency));
+    }
+    for (const bucket of ltvBuckets) {
+      fxCurrencies.add(normalizeCurrency(bucket.currency));
+    }
+
+    const minFxDate = fxDates.length ? new Date(Math.min(...fxDates.map((date) => new Date(date).getTime()))) : currentDate;
+    const maxFxDate = fxDates.length ? new Date(Math.max(...fxDates.map((date) => new Date(date).getTime()))) : currentDate;
+    const { index: fxIndex } = await loadFxRateIndex([...fxCurrencies], minFxDate, maxFxDate, prisma);
+
+    const convertAmount = (amount, sourceCurrency, date = currentDate) =>
+      Number(
+        convertMinorUnitsWithIndex(
+          amount,
+          normalizeCurrency(sourceCurrency),
+          reportingCurrency,
+          date,
+          fxIndex
+        ).amount || 0
+      );
+
+    const reportingMrr = customer.subscriptions.reduce(
+      (sum, subscription) =>
+        sum +
+        convertAmount(
+          Math.max(0, Number(ledgerMrrMap.get(subscription.id) || 0)),
+          latestMovementCurrencyMap.get(subscription.id) || subscription.currency,
+          currentDate
+        ),
+      0
+    );
+
+    const reportingLtv = ltvBuckets.reduce(
+      (sum, bucket) =>
+        sum +
+        convertAmount(
+          Number(bucket.amount || 0),
+          bucket.currency,
+          new Date(`${bucket.fxDate}T00:00:00.000Z`)
+        ),
+      0
+    );
 
     const pagedSubscriptions = customer.subscriptions.slice(0, limit);
     const pagedCharges = customer.charges.slice(0, limit);
@@ -1311,9 +1562,9 @@ router.get("/customer/:customerId", authMiddleware, async (req, res) => {
         firstChargeAt: customer.firstChargeAt,
         lastChargeAt: customer.lastChargeAt,
         churnedAt: customer.churnedAt,
-        mrr,
-        totalMrr: analytics.totalMrr,
-        ltv,
+        mrr: reportingMrr,
+        totalMrr: reportingMrr,
+        ltv: reportingLtv,
         subscriptionCount: analytics.subscriptionCount,
         payingSubscriptionCount: analytics.payingSubscriptionCount,
         trialingSubscriptionCount: analytics.trialingSubscriptionCount,
@@ -1329,8 +1580,13 @@ router.get("/customer/:customerId", authMiddleware, async (req, res) => {
         id: s.id,
         platformId: s.platformId,
         status: statusMap.get(s.id) || s.status,
-        mrr: Math.max(0, Number(ledgerMrrMap.get(s.id) || 0)),
+        mrr: convertAmount(
+          Math.max(0, Number(ledgerMrrMap.get(s.id) || 0)),
+          latestMovementCurrencyMap.get(s.id) || s.currency,
+          currentDate
+        ),
         amount: s.amount,
+        reportingAmount: convertAmount(s.amount, s.currency, currentDate),
         currency: s.currency,
         interval: s.interval,
         intervalCount: s.intervalCount,
@@ -1347,10 +1603,25 @@ router.get("/customer/:customerId", authMiddleware, async (req, res) => {
       charges: pagedCharges.map(c => ({
         id: c.id,
         type: c.isRefund ? 'refund' : 'charge',
-        grossAmount: c.grossAmount,
-        fee: c.fee,
-        netAmount: c.netAmount,
-        currency: c.currency,
+        grossAmount: c.settlementGrossAmount ?? c.grossAmount,
+        fee: c.settlementFee ?? c.fee,
+        netAmount: c.settlementNetAmount ?? c.netAmount,
+        reportingGrossAmount: convertAmount(
+          c.settlementGrossAmount ?? c.grossAmount,
+          c.settlementCurrency || c.currency,
+          c.chargeDate || currentDate
+        ),
+        reportingFee: convertAmount(
+          c.settlementFee ?? c.fee,
+          c.settlementCurrency || c.currency,
+          c.chargeDate || currentDate
+        ),
+        reportingNetAmount: convertAmount(
+          c.settlementNetAmount ?? c.netAmount,
+          c.settlementCurrency || c.currency,
+          c.chargeDate || currentDate
+        ),
+        currency: c.settlementCurrency || c.currency,
         status: c.status,
         date: c.chargeDate,
         description: c.description,
@@ -1363,9 +1634,10 @@ router.get("/customer/:customerId", authMiddleware, async (req, res) => {
         id: m.id,
         date: m.date,
         type: m.type,
-        amount: m.amount,
-        previousMrr: m.previousMrr,
-        newMrr: m.newMrr,
+        amount: convertAmount(m.amount, m.currency, m.date),
+        previousMrr: convertAmount(m.previousMrr, m.currency, m.date),
+        newMrr: convertAmount(m.newMrr, m.currency, m.date),
+        currency: reportingCurrency,
         reason: m.reason,
         source: m.source,
         sourcePlatformId: m.sourcePlatformId,
@@ -1381,8 +1653,10 @@ router.get("/customer/:customerId", authMiddleware, async (req, res) => {
         platformId: inv.platformId,
         billingReason: inv.billingReason,
         subscriptionPlatformId: inv.subscriptionPlatformId,
-        total: inv.total,
-        amountPaid: inv.amountPaid,
+        total: convertAmount(inv.total, inv.currency, inv.invoiceDate || inv.periodStart || currentDate),
+        amountPaid: convertAmount(inv.amountPaid, inv.currency, inv.invoiceDate || inv.periodStart || currentDate),
+        nativeTotal: inv.total,
+        nativeAmountPaid: inv.amountPaid,
         currency: inv.currency,
         status: inv.status,
         invoiceDate: inv.invoiceDate,
@@ -1394,6 +1668,7 @@ router.get("/customer/:customerId", authMiddleware, async (req, res) => {
           id: li.id,
           description: li.description,
           amount: li.amount,
+          currency: li.currency || inv.currency,
           isProration: li.isProration,
           isSubscription: li.isSubscription,
           periodStart: li.periodStart,
@@ -1414,6 +1689,9 @@ router.get("/customer/:customerId", authMiddleware, async (req, res) => {
         invoices: invoices.length > limit
           ? invoices[limit - 1]?.invoiceDate || invoices[limit - 1]?.createdAt || null
           : null,
+      },
+      meta: {
+        reportingCurrency,
       },
     };
 
@@ -1737,6 +2015,7 @@ router.get("/project/:projectId", authMiddleware, async (req, res) => {
   const { projectId } = req.params;
 
   try {
+    const reportingCurrency = req.user.reportingCurrency || "USD";
     // Verify user owns this project
     const project = await prisma.project.findFirst({
       where: { id: projectId, userId: req.user.id },
@@ -1756,59 +2035,70 @@ router.get("/project/:projectId", authMiddleware, async (req, res) => {
     const { start, end } = await resolveDateRangeFromQuery(req.query, integrationIds);
 
     if (integrationIds.length === 0) {
-      return res.json(emptyMetricsResponse());
+      return res.json(emptyMetricsResponse(reportingCurrency));
     }
 
-    // Get latest snapshots for summary (one per integration)
-    const latestSnapshots = await prisma.dailySnapshot.findMany({
-      where: { integrationId: { in: integrationIds } },
-      orderBy: { date: 'desc' },
-      take: integrationIds.length,
-      distinct: ['integrationId'],
-    });
+    const [latestSnapshots, historySnapshots] = await Promise.all([
+      getLatestSnapshotRowsForIntegrations(integrationIds, prisma),
+      prisma.dailySnapshot.findMany({
+        where: { integrationId: { in: integrationIds }, date: { gte: start, lte: end } },
+        orderBy: [{ integrationId: "asc" }, { date: "asc" }, { currency: "asc" }],
+      }),
+    ]);
 
-    // Aggregate summary from latest snapshots
-    const summary = {
-      mrr: 0, arr: 0, activeCustomers: 0, activeSubscriptions: 0,
-      payingCustomers: 0, trialingCustomers: 0, atRiskCustomers: 0,
-      payingSubscriptions: 0, trialingSubscriptions: 0, atRiskSubscriptions: 0,
-      churnRate: 0, mrrChurnRate: 0, arpu: 0,
-      netRevenue: 0, grossRevenue: 0, fees: 0, refunds: 0,
-    };
-    for (const s of latestSnapshots) {
-      summary.mrr += s.mrr || 0;
-      summary.arr += s.arr || 0;
-      summary.activeCustomers += s.activeCustomers || 0;
-      summary.activeSubscriptions += s.activeSubscriptions || 0;
-      summary.payingCustomers += s.payingCustomers || 0;
-      summary.trialingCustomers += s.trialingCustomers || 0;
-      summary.atRiskCustomers += s.atRiskCustomers || 0;
-      summary.payingSubscriptions += s.payingSubscriptions || 0;
-      summary.trialingSubscriptions += s.trialingSubscriptions || 0;
-      summary.atRiskSubscriptions += s.atRiskSubscriptions || 0;
-    }
-
-    // Get history snapshots for the selected period
-    const historySnapshots = await prisma.dailySnapshot.findMany({
-      where: { integrationId: { in: integrationIds }, date: { gte: start, lte: end } },
-      orderBy: { date: 'asc' },
-    });
-
-    // Derived metrics
-    summary.arpu = summary.activeCustomers > 0 ? Math.round(summary.mrr / summary.activeCustomers) : 0;
-    const { churnRate, mrrChurnRate } = await calculateSummaryChurnRatesForRange(
+    const latestSummary = await summarizeLatestSnapshots(
+      latestSnapshots,
+      reportingCurrency,
+      prisma
+    );
+    const historyResult = await buildReportingHistoryFromSnapshots(
+      historySnapshots,
+      reportingCurrency,
+      { start, end },
+      prisma
+    );
+    const churnSummary = await calculateSummaryChurnRatesForRange(
       integrationIds,
       start,
-      end
+      end,
+      reportingCurrency
     );
-    summary.churnRate = churnRate;
-    summary.mrrChurnRate = mrrChurnRate;
-    Object.assign(summary, sumPeriodRevenue(historySnapshots));
 
-    const movement = aggregateSnapshotMovements(historySnapshots);
-    const history = groupSnapshotsByDate(historySnapshots, { start, end });
+    const summary = {
+      ...latestSummary.summary,
+      churnRate: churnSummary.churnRate,
+      mrrChurnRate: churnSummary.mrrChurnRate,
+      arpu:
+        latestSummary.summary.activeCustomers > 0
+          ? Math.round(
+              latestSummary.summary.mrr / latestSummary.summary.activeCustomers
+            )
+          : 0,
+      netRevenue: 0,
+      grossRevenue: 0,
+      fees: 0,
+      refunds: 0,
+    };
+    Object.assign(summary, sumPeriodRevenue(historyResult.history));
 
-    res.json({ summary, movement, history });
+    const movement = aggregateSnapshotMovements(historyResult.history);
+    const meta = buildEmptyMetricsMetadata(reportingCurrency);
+    meta.sourceCurrencies = [
+      ...new Set([
+        ...latestSummary.sourceCurrencies,
+        ...historyResult.sourceCurrencies,
+        ...churnSummary.sourceCurrencies,
+      ]),
+    ];
+    meta.missingConversionCurrencies = [
+      ...new Set([
+        ...latestSummary.missingConversionCurrencies,
+        ...historyResult.missingConversionCurrencies,
+        ...churnSummary.missingConversionCurrencies,
+      ]),
+    ];
+
+    res.json({ summary, movement, history: historyResult.history, meta });
   } catch (error) {
     console.error("[API] Error fetching project metrics:", error);
     res.status(500).json({ error: "Failed to fetch project metrics" });
@@ -1825,6 +2115,7 @@ router.get("/integration/:integrationId", authMiddleware, async (req, res) => {
   const { integrationId } = req.params;
 
   try {
+    const reportingCurrency = req.user.reportingCurrency || "USD";
     // Verify user owns this integration
     const integration = await prisma.integration.findFirst({
       where: { id: integrationId },
@@ -1839,81 +2130,72 @@ router.get("/integration/:integrationId", authMiddleware, async (req, res) => {
 
     const { start, end } = await resolveDateRangeFromQuery(req.query, [integrationId]);
 
-    // Get latest snapshot for summary
-    const latestSnapshot = await prisma.dailySnapshot.findFirst({
-      where: { integrationId },
-      orderBy: { date: 'desc' },
-    });
+    const [latestSnapshots, historySnapshots] = await Promise.all([
+      getLatestSnapshotRowsForIntegrations([integrationId], prisma),
+      prisma.dailySnapshot.findMany({
+        where: { integrationId, date: { gte: start, lte: end } },
+        orderBy: [{ integrationId: "asc" }, { date: "asc" }, { currency: "asc" }],
+      }),
+    ]);
 
-    const summary = latestSnapshot ? {
-      mrr: latestSnapshot.mrr || 0,
-      arr: latestSnapshot.arr || 0,
-      activeCustomers: latestSnapshot.activeCustomers || 0,
-      activeSubscriptions: latestSnapshot.activeSubscriptions || 0,
-      payingCustomers: latestSnapshot.payingCustomers || 0,
-      trialingCustomers: latestSnapshot.trialingCustomers || 0,
-      atRiskCustomers: latestSnapshot.atRiskCustomers || 0,
-      payingSubscriptions: latestSnapshot.payingSubscriptions || 0,
-      trialingSubscriptions: latestSnapshot.trialingSubscriptions || 0,
-      atRiskSubscriptions: latestSnapshot.atRiskSubscriptions || 0,
-      churnRate: 0,
-      mrrChurnRate: 0,
-      arpu: latestSnapshot.activeCustomers > 0 ? Math.round(latestSnapshot.mrr / latestSnapshot.activeCustomers) : 0,
-      netRevenue: 0, grossRevenue: 0, fees: 0, refunds: 0,
-    } : {
-      mrr: 0, arr: 0, activeCustomers: 0, activeSubscriptions: 0,
-      payingCustomers: 0, trialingCustomers: 0, atRiskCustomers: 0,
-      payingSubscriptions: 0, trialingSubscriptions: 0, atRiskSubscriptions: 0,
-      churnRate: 0, mrrChurnRate: 0, arpu: 0,
-      netRevenue: 0, grossRevenue: 0, fees: 0, refunds: 0,
-    };
-
-    // Get history for the selected period
-    const historySnapshots = await prisma.dailySnapshot.findMany({
-      where: { integrationId, date: { gte: start, lte: end } },
-      orderBy: { date: 'asc' },
-    });
-
-    const { churnRate, mrrChurnRate } = await calculateSummaryChurnRatesForRange(
+    const latestSummary = await summarizeLatestSnapshots(
+      latestSnapshots,
+      reportingCurrency,
+      prisma
+    );
+    const historyResult = await buildReportingHistoryFromSnapshots(
+      historySnapshots,
+      reportingCurrency,
+      { start, end },
+      prisma
+    );
+    const churnSummary = await calculateSummaryChurnRatesForRange(
       [integrationId],
       start,
-      end
+      end,
+      reportingCurrency
     );
-    summary.churnRate = churnRate;
-    summary.mrrChurnRate = mrrChurnRate;
 
-    // Revenue: sum across the period
-    Object.assign(summary, sumPeriodRevenue(historySnapshots));
+    const summary = {
+      ...latestSummary.summary,
+      churnRate: churnSummary.churnRate,
+      mrrChurnRate: churnSummary.mrrChurnRate,
+      arpu:
+        latestSummary.summary.activeCustomers > 0
+          ? Math.round(
+              latestSummary.summary.mrr / latestSummary.summary.activeCustomers
+            )
+          : 0,
+      netRevenue: 0,
+      grossRevenue: 0,
+      fees: 0,
+      refunds: 0,
+    };
+    Object.assign(summary, sumPeriodRevenue(historyResult.history));
 
-    const movement = aggregateSnapshotMovements(historySnapshots);
+    const movement = aggregateSnapshotMovements(historyResult.history);
+    const meta = buildEmptyMetricsMetadata(reportingCurrency);
+    meta.sourceCurrencies = [
+      ...new Set([
+        ...latestSummary.sourceCurrencies,
+        ...historyResult.sourceCurrencies,
+        ...churnSummary.sourceCurrencies,
+      ]),
+    ];
+    meta.missingConversionCurrencies = [
+      ...new Set([
+        ...latestSummary.missingConversionCurrencies,
+        ...historyResult.missingConversionCurrencies,
+        ...churnSummary.missingConversionCurrencies,
+      ]),
+    ];
 
-    // Single-integration: no need to group by date, just format
-    let history = historySnapshots.map(s => ({
-      date: s.date.toISOString().split('T')[0],
-      mrr: s.mrr || 0, arr: s.arr || 0,
-      activeCustomers: s.activeCustomers || 0, activeSubscriptions: s.activeSubscriptions || 0,
-      payingCustomers: s.payingCustomers || 0,
-      trialingCustomers: s.trialingCustomers || 0,
-      atRiskCustomers: s.atRiskCustomers || 0,
-      payingSubscriptions: s.payingSubscriptions || 0,
-      trialingSubscriptions: s.trialingSubscriptions || 0,
-      atRiskSubscriptions: s.atRiskSubscriptions || 0,
-      grossRevenue: s.grossRevenue || 0, netRevenue: s.netRevenue || 0,
-      fees: s.fees || 0, refunds: s.refunds || 0,
-      newMrr: s.newMrr || 0, expansionMrr: s.expansionMrr || 0,
-      contractionMrr: s.contractionMrr || 0, churnedMrr: s.churnedMrr || 0,
-      reactivationMrr: s.reactivationMrr || 0,
-      newSubscriptions: s.newSubscriptions || 0,
-      newCustomers: s.newCustomers || 0,
-      churnedCustomers: s.churnedCustomers || 0,
-      churnedSubscriptions: s.churnedSubscriptions || 0,
-      expansionSubscriptions: s.expansionSubscriptions || 0,
-      contractionSubscriptions: s.contractionSubscriptions || 0,
-      reactivationSubscriptions: s.reactivationSubscriptions || 0,
-      mrrChurnRate: s.mrrChurnRate || 0,
-    }));
-
-    res.json({ summary, movement, history });
+    res.json({
+      summary,
+      movement,
+      history: historyResult.history,
+      meta,
+    });
   } catch (error) {
     console.error("[API] Error fetching integration metrics:", error);
     res.status(500).json({ error: "Failed to fetch integration metrics" });
@@ -1936,6 +2218,7 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
   const { priceId } = req.params;
 
   try {
+    const reportingCurrency = req.user.reportingCurrency || "USD";
     // Get the price and verify user owns it
     const price = await prisma.price.findUnique({
       where: { id: priceId },
@@ -1978,7 +2261,7 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
         },
         orderBy: { date: 'desc' },
         distinct: ['subscriptionId'],
-        select: { subscriptionId: true, newMrr: true },
+        select: { subscriptionId: true, newMrr: true, currency: true },
       });
 
       // Sum the newMrr from the latest movement for each subscription
@@ -2079,34 +2362,46 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
     for (const m of historicalMovements) {
       const isTo = m.newPriceId === priceId;
       const isFrom = m.previousPriceId === priceId;
+      const convertedNewMrr = convertPlanAmount(
+        m.newMrr || 0,
+        m.currency || price.currency,
+        m.date
+      );
+      const convertedPreviousMrr = convertPlanAmount(
+        m.previousMrr || 0,
+        m.currency || price.currency,
+        m.date
+      );
 
       if (isTo && isFrom) {
         // Same-plan change (e.g., quantity change)
         if (m.newMrr > m.previousMrr) {
-          movement.expansionMrr += m.newMrr - m.previousMrr;
-          movement.expansionToMrr += m.newMrr - m.previousMrr;
+          const convertedDelta = convertedNewMrr - convertedPreviousMrr;
+          movement.expansionMrr += convertedDelta;
+          movement.expansionToMrr += convertedDelta;
           movement.expansionToSubscriptions += 1;
         } else {
-          movement.contractionMrr += m.previousMrr - m.newMrr;
-          movement.contractionFromMrr += m.previousMrr - m.newMrr;
+          const convertedDelta = convertedPreviousMrr - convertedNewMrr;
+          movement.contractionMrr += convertedDelta;
+          movement.contractionFromMrr += convertedDelta;
           movement.contractionFromSubscriptions += 1;
         }
       } else if (isTo) {
         switch (m.type) {
           case 'NEW':
-            movement.newMrr += m.newMrr;
+            movement.newMrr += convertedNewMrr;
             break;
           case 'REACTIVATION':
-            movement.reactivationMrr += m.newMrr;
+            movement.reactivationMrr += convertedNewMrr;
             break;
           default: // EXPANSION or CONTRACTION landing here = gain for this plan
-            movement.expansionMrr += m.newMrr;
+            movement.expansionMrr += convertedNewMrr;
             if (m.type === 'EXPANSION') {
-              movement.expansionToMrr += m.newMrr;
+              movement.expansionToMrr += convertedNewMrr;
               movement.expansionToSubscriptions += 1;
             }
             if (m.type === 'CONTRACTION') {
-              movement.contractionToMrr += m.newMrr;
+              movement.contractionToMrr += convertedNewMrr;
               movement.contractionToSubscriptions += 1;
             }
             break;
@@ -2114,16 +2409,16 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
       } else if (isFrom) {
         switch (m.type) {
           case 'CHURN':
-            movement.churnedMrr += m.previousMrr;
+            movement.churnedMrr += convertedPreviousMrr;
             break;
           default: // EXPANSION or CONTRACTION leaving here = loss for this plan
-            movement.contractionMrr += m.previousMrr;
+            movement.contractionMrr += convertedPreviousMrr;
             if (m.type === 'EXPANSION') {
-              movement.expansionFromMrr += m.previousMrr;
+              movement.expansionFromMrr += convertedPreviousMrr;
               movement.expansionFromSubscriptions += 1;
             }
             if (m.type === 'CONTRACTION') {
-              movement.contractionFromMrr += m.previousMrr;
+              movement.contractionFromMrr += convertedPreviousMrr;
               movement.contractionFromSubscriptions += 1;
             }
             break;
@@ -2142,7 +2437,17 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
         isRefund: false,
         chargeDate: { gte: start, lte: end },
       },
-      select: { chargeDate: true, grossAmount: true, netAmount: true, fee: true },
+      select: {
+        chargeDate: true,
+        grossAmount: true,
+        netAmount: true,
+        fee: true,
+        currency: true,
+        settlementCurrency: true,
+        settlementGrossAmount: true,
+        settlementNetAmount: true,
+        settlementFee: true,
+      },
     });
 
     // Get historical refunds for this price
@@ -2152,8 +2457,67 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
         isRefund: true,
         chargeDate: { gte: start, lte: end },
       },
-      select: { chargeDate: true, grossAmount: true },
+      select: {
+        chargeDate: true,
+        grossAmount: true,
+        currency: true,
+        settlementCurrency: true,
+        settlementGrossAmount: true,
+      },
     });
+
+    const planSourceCurrencies = [
+      ...new Set(
+        [
+          reportingCurrency,
+          price.currency,
+          ...latestMovements.map((row) => row.currency),
+          ...historicalMovements.map((row) => row.currency),
+          ...historicalCharges.map((row) => row.settlementCurrency || row.currency),
+          ...historicalRefunds.map((row) => row.settlementCurrency || row.currency),
+        ]
+          .filter(Boolean)
+          .map((value) => normalizeCurrency(value, "USD"))
+      ),
+    ];
+    const { index: planFxIndex, unsupportedCurrencies } = await loadFxRateIndex(
+      planSourceCurrencies,
+      start,
+      end,
+      prisma
+    );
+    const missingPlanCurrencies = new Set(unsupportedCurrencies);
+
+    function convertPlanAmount(amount, sourceCurrency, date) {
+      const converted = convertMinorUnitsWithIndex(
+        amount,
+        sourceCurrency || price.currency || reportingCurrency,
+        reportingCurrency,
+        date,
+        planFxIndex
+      );
+      if (converted.missing) {
+        missingPlanCurrencies.add(
+          normalizeCurrency(sourceCurrency || price.currency || reportingCurrency, "USD")
+        );
+        return 0;
+      }
+      return Number(converted.amount || 0);
+    }
+
+    const currentMrrReporting = latestMovements.reduce(
+      (sum, movementRow) =>
+        sum +
+        convertPlanAmount(
+          movementRow.newMrr || 0,
+          movementRow.currency || price.currency,
+          end
+        ),
+      0
+    );
+    summary.mrr = currentMrrReporting;
+    summary.arr = currentMrrReporting * 12;
+    summary.arpu = activeCustomers > 0 ? Math.round(currentMrrReporting / activeCustomers) : 0;
 
     // Calculate the plan-specific impact of each movement.
     // m.amount is the subscription-level delta (newMrr - previousMrr), but for a
@@ -2239,6 +2603,8 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
         contractionFromSubscriptions: 0,
         contractionSubscriptions: 0,
         reactivationSubscriptions: 0,
+        fxAdjustmentMrr: 0,
+        churnRate: 0,
         mrrChurnRate: 0,
       };
     }
@@ -2251,17 +2617,29 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
 
       const isTo = m.newPriceId === priceId;
       const isFrom = m.previousPriceId === priceId;
+      const convertedNewMrr = convertPlanAmount(
+        m.newMrr || 0,
+        m.currency || price.currency,
+        m.date
+      );
+      const convertedPreviousMrr = convertPlanAmount(
+        m.previousMrr || 0,
+        m.currency || price.currency,
+        m.date
+      );
 
       if (isTo && isFrom) {
         // Same-plan change (e.g., quantity change)
         if (m.newMrr > m.previousMrr) {
-          historyByDate[dateKey].expansionMrr += m.newMrr - m.previousMrr;
-          historyByDate[dateKey].expansionToMrr += m.newMrr - m.previousMrr;
+          const convertedDelta = convertedNewMrr - convertedPreviousMrr;
+          historyByDate[dateKey].expansionMrr += convertedDelta;
+          historyByDate[dateKey].expansionToMrr += convertedDelta;
           historyByDate[dateKey].expansionToSubscriptions += 1;
           historyByDate[dateKey].expansionSubscriptions += 1;
         } else {
-          historyByDate[dateKey].contractionMrr += m.previousMrr - m.newMrr;
-          historyByDate[dateKey].contractionFromMrr += m.previousMrr - m.newMrr;
+          const convertedDelta = convertedPreviousMrr - convertedNewMrr;
+          historyByDate[dateKey].contractionMrr += convertedDelta;
+          historyByDate[dateKey].contractionFromMrr += convertedDelta;
           historyByDate[dateKey].contractionFromSubscriptions += 1;
           historyByDate[dateKey].contractionSubscriptions += 1;
         }
@@ -2269,21 +2647,21 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
         // Movement TO this plan (gain)
         switch (m.type) {
           case 'NEW':
-            historyByDate[dateKey].newMrr += m.newMrr;
+            historyByDate[dateKey].newMrr += convertedNewMrr;
             break;
           case 'REACTIVATION':
-            historyByDate[dateKey].reactivationMrr += m.newMrr;
+            historyByDate[dateKey].reactivationMrr += convertedNewMrr;
             historyByDate[dateKey].reactivationSubscriptions += 1;
             break;
           default: // EXPANSION or CONTRACTION landing here
-            historyByDate[dateKey].expansionMrr += m.newMrr;
+            historyByDate[dateKey].expansionMrr += convertedNewMrr;
             if (m.type === 'EXPANSION') {
-              historyByDate[dateKey].expansionToMrr += m.newMrr;
+              historyByDate[dateKey].expansionToMrr += convertedNewMrr;
               historyByDate[dateKey].expansionToSubscriptions += 1;
               historyByDate[dateKey].expansionSubscriptions += 1;
             }
             if (m.type === 'CONTRACTION') {
-              historyByDate[dateKey].contractionToMrr += m.newMrr;
+              historyByDate[dateKey].contractionToMrr += convertedNewMrr;
               historyByDate[dateKey].contractionToSubscriptions += 1;
               historyByDate[dateKey].contractionSubscriptions += 1;
             }
@@ -2293,16 +2671,16 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
         // Movement FROM this plan (loss)
         switch (m.type) {
           case 'CHURN':
-            historyByDate[dateKey].churnedMrr += m.previousMrr;
+            historyByDate[dateKey].churnedMrr += convertedPreviousMrr;
             break;
           default: // EXPANSION or CONTRACTION leaving here
-            historyByDate[dateKey].contractionMrr += m.previousMrr;
+            historyByDate[dateKey].contractionMrr += convertedPreviousMrr;
             if (m.type === 'EXPANSION') {
-              historyByDate[dateKey].expansionFromMrr += m.previousMrr;
+              historyByDate[dateKey].expansionFromMrr += convertedPreviousMrr;
               historyByDate[dateKey].expansionFromSubscriptions += 1;
             }
             if (m.type === 'CONTRACTION') {
-              historyByDate[dateKey].contractionFromMrr += m.previousMrr;
+              historyByDate[dateKey].contractionFromMrr += convertedPreviousMrr;
               historyByDate[dateKey].contractionFromSubscriptions += 1;
               historyByDate[dateKey].contractionSubscriptions += 1;
             }
@@ -2315,9 +2693,22 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
     for (const charge of historicalCharges) {
       const dateKey = charge.chargeDate.toISOString().split('T')[0];
       if (historyByDate[dateKey]) {
-        historyByDate[dateKey].grossRevenue += charge.grossAmount || 0;
-        historyByDate[dateKey].netRevenue += charge.netAmount || 0;
-        historyByDate[dateKey].fees += charge.fee || 0;
+        const chargeCurrency = charge.settlementCurrency || charge.currency || reportingCurrency;
+        historyByDate[dateKey].grossRevenue += convertPlanAmount(
+          charge.settlementGrossAmount != null ? charge.settlementGrossAmount : charge.grossAmount || 0,
+          chargeCurrency,
+          charge.chargeDate
+        );
+        historyByDate[dateKey].netRevenue += convertPlanAmount(
+          charge.settlementNetAmount != null ? charge.settlementNetAmount : charge.netAmount || 0,
+          chargeCurrency,
+          charge.chargeDate
+        );
+        historyByDate[dateKey].fees += convertPlanAmount(
+          charge.settlementFee != null ? charge.settlementFee : charge.fee || 0,
+          chargeCurrency,
+          charge.chargeDate
+        );
       }
     }
 
@@ -2325,25 +2716,47 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
     for (const refund of historicalRefunds) {
       const dateKey = refund.chargeDate.toISOString().split('T')[0];
       if (historyByDate[dateKey]) {
-        historyByDate[dateKey].refunds += Math.abs(refund.grossAmount || 0);
+        historyByDate[dateKey].refunds += Math.abs(
+          convertPlanAmount(
+            refund.settlementGrossAmount != null
+              ? refund.settlementGrossAmount
+              : refund.grossAmount || 0,
+            refund.settlementCurrency || refund.currency || reportingCurrency,
+            refund.chargeDate
+          )
+        );
       }
     }
 
     // Walk forward to fill in running MRR per day
     for (const dateKey of dates) {
+      const dayDate = new Date(`${dateKey}T00:00:00.000Z`);
+      const startingMrrBase = convertPlanAmount(runningMrr, price.currency, dayDate);
       const dayMovements = historicalMovements.filter(
         m => m.date.toISOString().split('T')[0] === dateKey
       );
       for (const m of dayMovements) {
         runningMrr += getPlanImpact(m);
       }
-      historyByDate[dateKey].mrr = Math.max(0, runningMrr);
+      historyByDate[dateKey].mrr = convertPlanAmount(
+        Math.max(0, runningMrr),
+        price.currency,
+        dayDate
+      );
       historyByDate[dateKey].arr = historyByDate[dateKey].mrr * 12;
 
       // Derive cancellation MRR churn from this day's starting plan MRR.
       const d = historyByDate[dateKey];
-      const previousMrr = d.mrr - d.newMrr - d.expansionMrr - d.reactivationMrr + d.contractionMrr + d.churnedMrr;
+      const previousMrr = startingMrrBase;
+      const movementNet =
+        d.newMrr +
+        d.expansionMrr +
+        d.reactivationMrr -
+        d.contractionMrr -
+        d.churnedMrr;
+      d.fxAdjustmentMrr = d.mrr - (startingMrrBase + movementNet);
       d.mrrChurnRate = previousMrr > 0 ? (d.churnedMrr / previousMrr) * 100 : 0;
+      d.churnRate = d.mrrChurnRate;
     }
 
     let history = Object.values(historyByDate).sort((a, b) => a.date.localeCompare(b.date));
@@ -2625,23 +3038,32 @@ router.get("/plan/:priceId", authMiddleware, async (req, res) => {
       }));
     }
 
-    const { churnRate, mrrChurnRate } = calculatePeriodChurnRates(history);
-    summary.churnRate = churnRate;
-    summary.mrrChurnRate = mrrChurnRate;
+	    const { churnRate, mrrChurnRate } = calculatePeriodChurnRates(history);
+	    summary.churnRate = churnRate;
+	    summary.mrrChurnRate = mrrChurnRate;
+	    Object.assign(summary, sumPeriodRevenue(history));
+	    movement.fxAdjustmentMrr = history.reduce(
+	      (sum, row) => sum + Number(row.fxAdjustmentMrr || 0),
+	      0
+	    );
+	    const meta = buildEmptyMetricsMetadata(reportingCurrency);
+	    meta.sourceCurrencies = [...planSourceCurrencies];
+	    meta.missingConversionCurrencies = [...missingPlanCurrencies];
 
-    res.json({
-      plan: {
-        id: price.id,
+	    res.json({
+	      plan: {
+	        id: price.id,
         name: price.nickname || price.product?.name || 'Unknown Plan',
         productName: price.product?.name,
         amount: price.amount,
         currency: price.currency,
         interval: price.interval,
-      },
-      summary,
-      movement,
-      history,
-    });
+	      },
+	      summary,
+	      movement,
+	      history,
+	      meta,
+	    });
   } catch (error) {
     console.error("[API] Error fetching plan metrics:", error);
     res.status(500).json({ error: "Failed to fetch plan metrics" });
@@ -2847,9 +3269,13 @@ router.get("/portfolio/cashflow-breakdown", authMiddleware, async (req, res) => 
 
   try {
     const integrationIds = await getUserIntegrationIds(req.user.id);
+    const reportingCurrency = req.user.reportingCurrency || "USD";
 
     if (integrationIds.length === 0) {
-      return res.json({ monthly: [] });
+      return res.json({
+        monthly: [],
+        meta: buildEmptyMetricsMetadata(reportingCurrency),
+      });
     }
 
     const { start, end } = await resolveDateRangeFromQuery(req.query, integrationIds);
@@ -2865,9 +3291,9 @@ router.get("/portfolio/cashflow-breakdown", authMiddleware, async (req, res) => 
     });
 
     const intervalMap = await buildSubscriptionIntervalMap(charges, { integrationId: { in: integrationIds } });
-    const monthly = buildMonthlyCashflow(charges, intervalMap);
+    const result = await buildMonthlyCashflow(charges, intervalMap, reportingCurrency);
 
-    res.json({ monthly });
+    res.json(result);
   } catch (error) {
     console.error("[API] Error fetching cashflow breakdown:", error);
     res.status(500).json({ error: "Failed to fetch cashflow breakdown" });
@@ -2883,13 +3309,17 @@ router.get("/project/:projectId/cashflow-breakdown", authMiddleware, async (req,
   const { projectId } = req.params;
 
   try {
+    const reportingCurrency = req.user.reportingCurrency || "USD";
     const integrations = await prisma.integration.findMany({
       where: { projectId, isActive: true },
       select: { id: true },
     });
 
     if (integrations.length === 0) {
-      return res.json({ monthly: [] });
+      return res.json({
+        monthly: [],
+        meta: buildEmptyMetricsMetadata(reportingCurrency),
+      });
     }
 
     const integrationIds = integrations.map(i => i.id);
@@ -2906,9 +3336,9 @@ router.get("/project/:projectId/cashflow-breakdown", authMiddleware, async (req,
     });
 
     const intervalMap = await buildSubscriptionIntervalMap(charges, { integrationId: { in: integrationIds } });
-    const monthly = buildMonthlyCashflow(charges, intervalMap);
+    const result = await buildMonthlyCashflow(charges, intervalMap, reportingCurrency);
 
-    res.json({ monthly });
+    res.json(result);
   } catch (error) {
     console.error("[API] Error fetching project cashflow breakdown:", error);
     res.status(500).json({ error: "Failed to fetch cashflow breakdown" });
@@ -2924,6 +3354,7 @@ router.get("/integration/:integrationId/cashflow-breakdown", authMiddleware, asy
   const { integrationId } = req.params;
 
   try {
+    const reportingCurrency = req.user.reportingCurrency || "USD";
     // Verify user owns this integration
     const integration = await prisma.integration.findFirst({
       where: { id: integrationId },
@@ -2949,9 +3380,9 @@ router.get("/integration/:integrationId/cashflow-breakdown", authMiddleware, asy
     });
 
     const intervalMap = await buildSubscriptionIntervalMap(charges, { integrationId });
-    const monthly = buildMonthlyCashflow(charges, intervalMap);
+    const result = await buildMonthlyCashflow(charges, intervalMap, reportingCurrency);
 
-    res.json({ monthly });
+    res.json(result);
   } catch (error) {
     console.error("[API] Error fetching integration cashflow breakdown:", error);
     res.status(500).json({ error: "Failed to fetch cashflow breakdown" });
@@ -2976,6 +3407,7 @@ router.get("/plan/:planId/cashflow-breakdown", authMiddleware, async (req, res) 
   res.set('Pragma', 'no-cache');
 
   try {
+    const reportingCurrency = req.user.reportingCurrency || "USD";
     // Verify user owns this plan (price) via integration -> project -> user
     const price = await prisma.price.findFirst({
       where: { id: planId },
@@ -3005,6 +3437,26 @@ router.get("/plan/:planId/cashflow-breakdown", authMiddleware, async (req, res) 
     });
 
     // Plan-level cashflow uses grossRevenue instead of yearly/monthly/onetime
+    const sourceCurrencies = [
+      ...new Set(
+        charges.map((charge) =>
+          normalizeCurrency(charge.settlementCurrency || charge.currency, "USD")
+        )
+      ),
+    ];
+    const meta = buildEmptyMetricsMetadata(reportingCurrency);
+    meta.sourceCurrencies = sourceCurrencies;
+    const dates = charges.map((charge) => new Date(charge.chargeDate).getTime());
+    const { index, unsupportedCurrencies } =
+      charges.length > 0
+        ? await loadFxRateIndex(
+            [...sourceCurrencies, reportingCurrency],
+            new Date(Math.min(...dates)),
+            new Date(Math.max(...dates)),
+            prisma
+          )
+        : { index: new Map(), unsupportedCurrencies: [] };
+    const missingSet = new Set(unsupportedCurrencies);
     const monthlyMap = new Map();
     for (const charge of charges) {
       const date = new Date(charge.chargeDate);
@@ -3013,11 +3465,42 @@ router.get("/plan/:planId/cashflow-breakdown", authMiddleware, async (req, res) 
         monthlyMap.set(monthKey, { month: monthKey, grossRevenue: 0, fees: 0, refunds: 0, netCash: 0 });
       }
       const bucket = monthlyMap.get(monthKey);
+      const sourceCurrency = normalizeCurrency(
+        charge.settlementCurrency || charge.currency,
+        "USD"
+      );
+      const grossAmountRaw =
+        charge.settlementGrossAmount != null
+          ? Number(charge.settlementGrossAmount)
+          : Number(charge.grossAmount || 0);
+      const feeAmountRaw =
+        charge.settlementFee != null
+          ? Number(charge.settlementFee)
+          : Number(charge.fee || 0);
+      const convertedGross = convertMinorUnitsWithIndex(
+        grossAmountRaw,
+        sourceCurrency,
+        reportingCurrency,
+        date,
+        index
+      );
+      const convertedFee = convertMinorUnitsWithIndex(
+        feeAmountRaw,
+        sourceCurrency,
+        reportingCurrency,
+        date,
+        index
+      );
+
+      if (convertedGross.missing || convertedFee.missing) {
+        missingSet.add(sourceCurrency);
+        continue;
+      }
       if (charge.isRefund) {
-        bucket.refunds += Math.abs(charge.grossAmount || 0);
+        bucket.refunds += Math.abs(convertedGross.amount || 0);
       } else {
-        bucket.grossRevenue += charge.grossAmount || 0;
-        bucket.fees += charge.fee || 0;
+        bucket.grossRevenue += convertedGross.amount || 0;
+        bucket.fees += convertedFee.amount || 0;
       }
     }
     for (const b of monthlyMap.values()) {
@@ -3025,7 +3508,8 @@ router.get("/plan/:planId/cashflow-breakdown", authMiddleware, async (req, res) 
     }
 
     const monthly = Array.from(monthlyMap.values()).sort((a, b) => a.month.localeCompare(b.month));
-    res.json({ monthly, isPlanLevel: true });
+    meta.missingConversionCurrencies = [...missingSet];
+    res.json({ monthly, isPlanLevel: true, meta });
   } catch (error) {
     console.error("[API] Error fetching plan cashflow breakdown:", error);
     res.status(500).json({ error: "Failed to fetch cashflow breakdown" });

@@ -1,5 +1,7 @@
 'use client'
 
+import { formatMinorCurrency, formatMinorCurrencyCompact } from '@/lib/format-money'
+import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
 import { cn } from '@/lib/utils'
 
 interface ChurnSummaryProps {
@@ -8,20 +10,11 @@ interface ChurnSummaryProps {
   className?: string
 }
 
-function formatCurrency(amount: number): string {
-  const absAmount = Math.abs(amount)
-  if (absAmount >= 100000000) {
-    return `$${(amount / 100000000).toFixed(2)}M`
+function formatCurrency(amount: number, currency: string): string {
+  if (Math.abs(amount) >= 100000) {
+    return formatMinorCurrencyCompact(amount, currency)
   }
-  if (absAmount >= 100000) {
-    return `$${(amount / 100000).toFixed(1)}K`
-  }
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  }).format(amount / 100)
+  return formatMinorCurrency(amount, currency)
 }
 
 export function ChurnSummary({
@@ -29,6 +22,7 @@ export function ChurnSummary({
   churnedMrr,
   className,
 }: ChurnSummaryProps) {
+  const reportingCurrency = useReportingCurrency()
   const items = [
     {
       label: 'Churned Subscriptions',
@@ -59,7 +53,7 @@ export function ChurnSummary({
         <div className="flex items-center justify-between">
           <span className="text-sm font-semibold">Churned MRR</span>
           <span className="font-mono text-sm font-semibold text-red-600 dark:text-red-400">
-            {formatCurrency(churnedMrr)}
+            {formatCurrency(churnedMrr, reportingCurrency)}
           </span>
         </div>
       </div>

@@ -4,6 +4,8 @@ import { useMemo } from 'react'
 import { Loader2, Info } from 'lucide-react'
 import { useMetricsContext } from '@/lib/context/metrics-context'
 import { useContextMetrics } from '@/lib/hooks/use-metrics'
+import { formatMinorCurrency, formatMinorCurrencyCompact } from '@/lib/format-money'
+import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
 import { MetricHero } from '@/components/dashboard/metric-hero'
 import { CashflowLineChart, CashflowMovementChart } from '@/components/charts'
 import { CashflowFormulaBar, CashflowSummary } from '@/components/dashboard/cashflow-formula-bar'
@@ -11,27 +13,19 @@ import { Badge } from '@/components/ui/badge'
 
 const EMPTY_HISTORY = [] as const
 
-function formatCurrency(amount: number): string {
-    return new Intl.NumberFormat('en-US', {
-        style: 'currency',
-        currency: 'USD',
-        minimumFractionDigits: 0,
-        maximumFractionDigits: 0,
-    }).format(amount / 100)
+function formatCurrency(amount: number, currency: string): string {
+    return formatMinorCurrency(amount, currency)
 }
 
-function formatLargeCurrency(amount: number): string {
-    const absAmount = Math.abs(amount)
-    if (absAmount >= 100000000) {
-        return `$${(amount / 100000000).toFixed(2)}M`
+function formatLargeCurrency(amount: number, currency: string): string {
+    if (Math.abs(amount) >= 100000) {
+        return formatMinorCurrencyCompact(amount, currency)
     }
-    if (absAmount >= 100000) {
-        return `$${(amount / 100000).toFixed(0)}K`
-    }
-    return formatCurrency(amount)
+    return formatCurrency(amount, currency)
 }
 
 export default function CashflowPage() {
+    const reportingCurrency = useReportingCurrency()
     const {
         scope,
         selectedProjectId,
@@ -114,7 +108,7 @@ export default function CashflowPage() {
                         <div className="lg:col-span-2 p-6 bg-card border border-border rounded-lg">
                             <MetricHero
                                 title="Net Revenue"
-                                value={formatLargeCurrency(periodTotals.netRevenue)}
+                                value={formatLargeCurrency(periodTotals.netRevenue, reportingCurrency)}
                                 subtitle={`Total ${getDateRangeLabel({ lowercase: true })}`}
                                 info="Net Revenue is your take-home money after payment processor fees and refunds are deducted."
                             />
@@ -123,11 +117,11 @@ export default function CashflowPage() {
                             <div className="mt-6 pt-6 border-t border-border grid grid-cols-2 gap-4">
                                 <div>
                                     <p className="text-xs text-muted-foreground uppercase tracking-wider">Gross Revenue</p>
-                                    <p className="text-xl font-bold">{formatLargeCurrency(periodTotals.grossRevenue)}</p>
+                                    <p className="text-xl font-bold">{formatLargeCurrency(periodTotals.grossRevenue, reportingCurrency)}</p>
                                 </div>
                                 <div>
                                     <p className="text-xs text-muted-foreground uppercase tracking-wider">Total Fees</p>
-                                    <p className="text-xl font-bold text-destructive">-{formatLargeCurrency(periodTotals.fees)}</p>
+                                    <p className="text-xl font-bold text-destructive">-{formatLargeCurrency(periodTotals.fees, reportingCurrency)}</p>
                                 </div>
                             </div>
                         </div>

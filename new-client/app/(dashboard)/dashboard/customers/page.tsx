@@ -15,15 +15,8 @@ import { CustomerMovementChart } from '@/components/charts/customer-movement-cha
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-
-function formatCurrency(amount: number): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  }).format(amount / 100)
-}
+import { formatMinorCurrency } from '@/lib/format-money'
+import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
 
 function formatDate(dateStr: string | null): string {
   if (!dateStr) return '—'
@@ -37,6 +30,7 @@ function formatDate(dateStr: string | null): string {
 
 export default function CustomersPage() {
   const router = useRouter()
+  const reportingCurrency = useReportingCurrency()
   const {
     scope,
     selectedProjectId,
@@ -365,12 +359,12 @@ export default function CustomersPage() {
                         </td>
                         <td className="px-6 py-4 text-right">
                           <span className="text-sm font-mono font-medium">
-                            {formatCurrency(customer.mrr)}
+                            {formatMinorCurrency(customer.mrr, reportingCurrency)}
                           </span>
                         </td>
                         <td className="px-6 py-4 text-right">
                           <span className="text-sm font-mono text-muted-foreground">
-                            {formatCurrency(customer.ltv)}
+                            {formatMinorCurrency(customer.ltv, reportingCurrency)}
                           </span>
                         </td>
                         <td className="px-6 py-4">

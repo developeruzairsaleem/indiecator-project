@@ -14,6 +14,7 @@ import {
 } from 'recharts'
 import type { DailySnapshot } from '@/lib/api'
 import { getMonthKey, formatMonth, formatFullMonth } from '@/lib/chart-utils'
+import { formatMinorCurrencyAuto, formatMinorCurrencyCompactAuto } from '@/lib/format-money'
 
 // Hook to detect dark mode
 function useIsDarkMode() {
@@ -43,18 +44,11 @@ interface NewMrrBreakdownChartProps {
 }
 
 function formatCurrency(value: number): string {
-  const absValue = Math.abs(value)
-  if (absValue >= 100000000) {
-    return `$${(value / 100000000).toFixed(1)}M`
-  }
-  if (absValue >= 100000) {
-    return `$${(value / 100000).toFixed(0)}K`
-  }
-  return `$${Math.round(value / 100).toLocaleString()}`
+  return formatMinorCurrencyCompactAuto(value)
 }
 
 function formatFullCurrency(value: number): string {
-  return `$${Math.round(Math.abs(value) / 100).toLocaleString()}`
+  return formatMinorCurrencyAuto(Math.abs(value))
 }
 
 interface MonthlyData {

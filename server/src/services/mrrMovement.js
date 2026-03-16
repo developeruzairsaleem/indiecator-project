@@ -18,6 +18,7 @@
  */
 
 const prisma = require("../lib/prisma");
+const { normalizeCurrency } = require("./currency");
 
 // Default Stripe fee rate (2.9%)
 const DEFAULT_FEE_RATE = 0.029;
@@ -213,6 +214,7 @@ function getReasonText(type, churnReason = null) {
  * @param {string} [params.newPriceId] - Price ID after the change (where they moved TO)
  * @param {string} [params.chargeId] - Charge ID (optional, for real fee)
  * @param {string} [params.churnReason] - For churn: "voluntary" or "payment_failed"
+ * @param {string|null} [params.currency] - Native currency for this movement
  * @param {Date} [params.date] - When movement occurred (defaults to now)
  * @param {string|null} [params.type] - Optional explicit movement type
  * @param {string} [params.source] - invoice | event_churn
@@ -234,6 +236,7 @@ async function createMrrMovement(params) {
     newPriceId = null,
     chargeId = null,
     churnReason = null,
+    currency = null,
     date = new Date(),
     type: providedType = null,
     source = "invoice",
@@ -342,9 +345,19 @@ async function createMrrMovement(params) {
   // Create the movement record
   // Wrapped in try-catch to handle unique constraint violations (race conditions)
   try {
+    let resolvedCurrency = currency ? normalizeCurrency(currency) : null;
+    if (!resolvedCurrency && subscriptionId) {
+      const subscriptionCurrency = await dbClient.subscription.findUnique({
+        where: { id: subscriptionId },
+        select: { currency: true },
+      });
+      resolvedCurrency = normalizeCurrency(subscriptionCurrency?.currency, "USD");
+    }
+
     const movement = await dbClient.mrrMovement.create({
       data: {
         date,
+        currency: resolvedCurrency || "USD",
         type,
         amount,
         estimatedFeeRate,
@@ -488,6 +501,85 @@ async function aggregateMovements(integrationId, startDate, endDate) {
     churnCount: getMovement("CHURN")?._count.id || 0,
     reactivationCount: getMovement("REACTIVATION")?._count.id || 0,
   };
+}
+
+async function aggregateMovementsByCurrency(integrationId, startDate, endDate) {
+  const movements = await prisma.mrrMovement.groupBy({
+    by: ["currency", "type"],
+    where: {
+      integrationId,
+      date: {
+        gte: startDate,
+        lte: endDate,
+      },
+    },
+    _sum: {
+      amount: true,
+      netAmount: true,
+    },
+    _count: {
+      id: true,
+    },
+  });
+
+  const byCurrency = new Map();
+
+  for (const row of movements) {
+    const currency = normalizeCurrency(row.currency, "USD");
+    if (!byCurrency.has(currency)) {
+      byCurrency.set(currency, {
+        currency,
+        newMrr: 0,
+        expansionMrr: 0,
+        contractionMrr: 0,
+        churnedMrr: 0,
+        reactivationMrr: 0,
+        newMrrNet: 0,
+        expansionMrrNet: 0,
+        contractionMrrNet: 0,
+        churnedMrrNet: 0,
+        reactivationMrrNet: 0,
+        newCount: 0,
+        expansionCount: 0,
+        contractionCount: 0,
+        churnCount: 0,
+        reactivationCount: 0,
+      });
+    }
+
+    const bucket = byCurrency.get(currency);
+    switch (row.type) {
+      case "NEW":
+        bucket.newMrr += row._sum.amount || 0;
+        bucket.newMrrNet += row._sum.netAmount || 0;
+        bucket.newCount += row._count.id || 0;
+        break;
+      case "EXPANSION":
+        bucket.expansionMrr += row._sum.amount || 0;
+        bucket.expansionMrrNet += row._sum.netAmount || 0;
+        bucket.expansionCount += row._count.id || 0;
+        break;
+      case "CONTRACTION":
+        bucket.contractionMrr += Math.abs(row._sum.amount || 0);
+        bucket.contractionMrrNet += Math.abs(row._sum.netAmount || 0);
+        bucket.contractionCount += row._count.id || 0;
+        break;
+      case "CHURN":
+        bucket.churnedMrr += Math.abs(row._sum.amount || 0);
+        bucket.churnedMrrNet += Math.abs(row._sum.netAmount || 0);
+        bucket.churnCount += row._count.id || 0;
+        break;
+      case "REACTIVATION":
+        bucket.reactivationMrr += row._sum.amount || 0;
+        bucket.reactivationMrrNet += row._sum.netAmount || 0;
+        bucket.reactivationCount += row._count.id || 0;
+        break;
+      default:
+        break;
+    }
+  }
+
+  return Array.from(byCurrency.values());
 }
 
 /**
@@ -785,6 +877,7 @@ module.exports = {
   calculateEstimatedFee,
   linkMovementToCharge,
   aggregateMovements,
+  aggregateMovementsByCurrency,
   getChurnBreakdown,
   aggregateMovementsByPrice,
   calculateHistoricalMrrByPrice,

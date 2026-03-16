@@ -40,6 +40,7 @@ export interface User {
   name: string | null
   avatarUrl: string | null
   supabaseId: string | null
+  reportingCurrency: string
   trialStartedAt: string | null
   trialEndsAt: string | null
   subscriptionStatus: string
@@ -63,6 +64,18 @@ export async function syncUser(token: string, userData: {
     method: 'POST',
     token,
     body: JSON.stringify(userData),
+  })
+}
+
+export async function updateUserPreferences(token: string, data: {
+  supabaseId: string
+  name?: string
+  reportingCurrency?: string
+}): Promise<User> {
+  return fetchAPI<User>('/api/auth/me/preferences', {
+    method: 'PATCH',
+    token,
+    body: JSON.stringify(data),
   })
 }
 
@@ -300,6 +313,7 @@ export interface MrrMovementSummary {
   contractionMrr: number
   churnedMrr: number
   reactivationMrr: number
+  fxAdjustmentMrr?: number
   netMrr: number
   expansionToMrr?: number
   expansionFromMrr?: number
@@ -333,6 +347,7 @@ export interface DailySnapshot {
   contractionMrr: number
   churnedMrr: number
   reactivationMrr: number
+  fxAdjustmentMrr?: number
   newSubscriptions?: number
   newCustomers?: number
   churnedCustomers?: number
@@ -349,6 +364,16 @@ export interface DailySnapshot {
   contractionFromSubscriptions?: number
   reactivationSubscriptions?: number
   mrrChurnRate?: number
+  churnRate?: number
+  currency?: string
+}
+
+export interface MetricsMeta {
+  reportingCurrency: string
+  sourceCurrencies: string[]
+  missingConversionCurrencies: string[]
+  conversionSource: string
+  conversionDatePolicy: string
 }
 
 type DateRangeInput = MetricsDateInput | undefined
@@ -375,6 +400,7 @@ export async function getPortfolioMetrics(token: string, period?: DateRangeInput
   summary: MetricsSummary
   movement: MrrMovementSummary
   history: DailySnapshot[]
+  meta: MetricsMeta
 }> {
   return fetchAPI(`/api/metrics/portfolio${buildDateRangeParams(period)}`, { token })
 }
@@ -383,6 +409,7 @@ export async function getProjectMetrics(token: string, projectId: string, period
   summary: MetricsSummary
   movement: MrrMovementSummary
   history: DailySnapshot[]
+  meta: MetricsMeta
 }> {
   return fetchAPI(`/api/metrics/project/${projectId}${buildDateRangeParams(period)}`, { token })
 }
@@ -391,6 +418,7 @@ export async function getIntegrationMetrics(token: string, integrationId: string
   summary: MetricsSummary
   movement: MrrMovementSummary
   history: DailySnapshot[]
+  meta: MetricsMeta
 }> {
   return fetchAPI(`/api/metrics/integration/${integrationId}${buildDateRangeParams(period)}`, { token })
 }
@@ -421,6 +449,7 @@ export interface ArpuAnalyticsResponse {
   summary: ArpuAnalyticsSummary
   comparison: ArpuAnalyticsComparison
   history: ArpuAnalyticsPoint[]
+  meta: MetricsMeta
 }
 
 export async function getPortfolioArpu(token: string, period?: DateRangeInput): Promise<ArpuAnalyticsResponse> {
@@ -479,7 +508,7 @@ export interface LtvTopCustomer {
   ltv: number
   totalLtv?: number
   mrr: number
-  status: 'active' | 'churned'
+  status: 'paying' | 'trialing' | 'at_risk' | 'churned'
   isPaying: boolean
   isTrialing: boolean
   firstChargeAt: string | null
@@ -497,6 +526,7 @@ export interface LtvAnalyticsResponse {
     limit: number
     total: number
   }
+  meta: MetricsMeta
 }
 
 type LtvQueryOptions = {
@@ -584,6 +614,7 @@ export interface CustomerSubscription {
   status: string
   mrr: number
   amount: number
+  reportingAmount?: number
   currency: string
   interval: string
   intervalCount: number
@@ -604,6 +635,9 @@ export interface CustomerCharge {
   grossAmount: number
   fee: number
   netAmount: number
+  reportingGrossAmount?: number
+  reportingFee?: number
+  reportingNetAmount?: number
   currency: string
   status: string
   date: string
@@ -621,6 +655,7 @@ export interface CustomerMrrMovement {
   amount: number
   previousMrr: number
   newMrr: number
+  currency?: string
   reason: string | null
   source?: string | null
   planName: string | null
@@ -637,6 +672,8 @@ export interface CustomerInvoice {
   subscriptionPlatformId: string | null
   total: number
   amountPaid: number
+  nativeTotal?: number
+  nativeAmountPaid?: number
   currency: string
   status: string
   invoiceDate: string | null
@@ -651,6 +688,7 @@ export interface CustomerInvoiceLineItem {
   id: string
   description: string | null
   amount: number
+  currency?: string
   isProration: boolean
   isSubscription: boolean
   periodStart: string | null
@@ -664,6 +702,9 @@ export interface CustomerDetail {
   charges: CustomerCharge[]
   mrrMovements: CustomerMrrMovement[]
   invoices: CustomerInvoice[]
+  meta?: {
+    reportingCurrency: string
+  }
   cursors?: {
     subscriptions: string | null
     charges: string | null

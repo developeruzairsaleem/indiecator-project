@@ -1,12 +1,21 @@
+"use strict";
+
 const prisma = require("../lib/prisma");
+const { getPlanCustomerIds } = require("./customerAnalytics");
+const { normalizeCurrency } = require("./currency");
 const {
-  getLatestLedgerMrrMap,
-  getLatestStatusMap,
-  resolveCustomerStatusFlags,
-  getPlanCustomerIds,
-} = require("./customerAnalytics");
+  buildEmptyMetricsMetadata,
+} = require("./reportingMetrics");
+const { loadFxRateIndex, convertMinorUnitsWithIndex } = require("./fxRates");
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const TERMINAL_NON_PAYING_STATUSES = new Set([
+  "canceled",
+  "unpaid",
+  "incomplete",
+  "incomplete_expired",
+  "paused",
+]);
 
 function toDate(value) {
   if (!value) return null;
@@ -60,7 +69,16 @@ function safeDelta(current, previous) {
   return ((current - previous) / previous) * 100;
 }
 
-function buildEmptyResponse(page = 1, limit = 20) {
+function buildMeta(reportingCurrency, sourceCurrencies = [], missingConversionCurrencies = []) {
+  const meta = buildEmptyMetricsMetadata(reportingCurrency);
+  meta.sourceCurrencies = [...new Set(sourceCurrencies.map((value) => normalizeCurrency(value, "USD")))];
+  meta.missingConversionCurrencies = [
+    ...new Set(missingConversionCurrencies.map((value) => normalizeCurrency(value, "USD"))),
+  ];
+  return meta;
+}
+
+function buildEmptyResponse(page = 1, limit = 20, reportingCurrency = "USD") {
   return {
     summary: {
       averageLtv: 0,
@@ -84,6 +102,7 @@ function buildEmptyResponse(page = 1, limit = 20) {
       limit,
       total: 0,
     },
+    meta: buildMeta(reportingCurrency),
   };
 }
 
@@ -139,109 +158,13 @@ function summarizeRecords(records) {
   };
 }
 
-async function buildChargeLtvMap({
-  customerIds,
-  integrationIds,
-  cutoff,
-  planId = null,
-  dbClient,
-}) {
-  if (!customerIds || customerIds.length === 0) {
-    return new Map();
+function mergeCurrencyMeta(target, sourceCurrencies = [], missingConversionCurrencies = []) {
+  for (const currency of sourceCurrencies) {
+    target.sourceCurrencies.add(normalizeCurrency(currency, "USD"));
   }
-
-  const whereBase = {
-    integrationId: { in: integrationIds },
-    customerId: { in: customerIds },
-    chargeDate: { lte: cutoff },
-  };
-
-  if (planId) {
-    whereBase.priceId = planId;
+  for (const currency of missingConversionCurrencies) {
+    target.missingConversionCurrencies.add(normalizeCurrency(currency, "USD"));
   }
-
-  const [grossRows, refundRows] = await Promise.all([
-    dbClient.charge.groupBy({
-      by: ["customerId"],
-      where: {
-        ...whereBase,
-        status: "succeeded",
-        isRefund: false,
-      },
-      _sum: { grossAmount: true },
-    }),
-    dbClient.charge.groupBy({
-      by: ["customerId"],
-      where: {
-        ...whereBase,
-        isRefund: true,
-      },
-      _sum: { grossAmount: true },
-    }),
-  ]);
-
-  const map = new Map();
-
-  for (const row of grossRows) {
-    map.set(row.customerId, Number(row._sum.grossAmount || 0));
-  }
-
-  for (const row of refundRows) {
-    map.set(row.customerId, Number(map.get(row.customerId) || 0) - Math.abs(Number(row._sum.grossAmount || 0)));
-  }
-
-  return map;
-}
-
-async function buildCustomerFlags({ customers, integrationIds, dbClient }) {
-  const customerIds = customers.map((c) => c.id);
-
-  if (customerIds.length === 0) {
-    return new Map();
-  }
-
-  const subscriptions = await dbClient.subscription.findMany({
-    where: {
-      customerId: { in: customerIds },
-      integrationId: { in: integrationIds },
-    },
-    select: {
-      id: true,
-      customerId: true,
-      status: true,
-      price: {
-        select: {
-          nickname: true,
-          product: { select: { name: true } },
-        },
-      },
-    },
-  });
-
-  const byCustomer = new Map();
-  for (const sub of subscriptions) {
-    if (!byCustomer.has(sub.customerId)) {
-      byCustomer.set(sub.customerId, []);
-    }
-    byCustomer.get(sub.customerId).push(sub);
-  }
-
-  const [ledgerMrrMap, statusMap] = await Promise.all([
-    getLatestLedgerMrrMap(integrationIds, dbClient),
-    getLatestStatusMap(integrationIds, dbClient),
-  ]);
-
-  const result = new Map();
-
-  for (const customer of customers) {
-    const subs = byCustomer.get(customer.id) || [];
-    result.set(
-      customer.id,
-      resolveCustomerStatusFlags(subs, ledgerMrrMap, statusMap)
-    );
-  }
-
-  return result;
 }
 
 async function resolveScopedCustomers({
@@ -289,6 +212,296 @@ async function resolveScopedCustomers({
   });
 }
 
+async function loadChargeRows({
+  customerIds,
+  integrationIds,
+  cutoff,
+  planId = null,
+  dbClient,
+}) {
+  if (!customerIds?.length) {
+    return [];
+  }
+
+  const where = {
+    integrationId: { in: integrationIds },
+    customerId: { in: customerIds },
+    chargeDate: { lte: cutoff },
+    OR: [{ isRefund: true }, { isRefund: false, status: "succeeded" }],
+  };
+
+  if (planId) {
+    where.priceId = planId;
+  }
+
+  return dbClient.charge.findMany({
+    where,
+    select: {
+      customerId: true,
+      chargeDate: true,
+      grossAmount: true,
+      currency: true,
+      settlementGrossAmount: true,
+      settlementCurrency: true,
+      isRefund: true,
+      status: true,
+    },
+    orderBy: [{ chargeDate: "asc" }, { createdAt: "asc" }],
+  });
+}
+
+async function buildChargeLtvMaps({
+  rows,
+  reportingCurrency,
+  currentCutoff,
+  previousCutoff,
+  dbClient,
+}) {
+  const sourceCurrencies = [
+    ...new Set(
+      rows
+        .map((row) => row.settlementCurrency || row.currency)
+        .filter(Boolean)
+        .map((currency) => normalizeCurrency(currency, "USD"))
+    ),
+  ];
+
+  if (!rows.length) {
+    return {
+      current: new Map(),
+      previous: new Map(),
+      sourceCurrencies,
+      missingConversionCurrencies: [],
+    };
+  }
+
+  const minDate = rows.reduce((earliest, row) => {
+    if (!earliest) return row.chargeDate;
+    return row.chargeDate < earliest ? row.chargeDate : earliest;
+  }, null);
+  const { index: fxIndex, unsupportedCurrencies } = await loadFxRateIndex(
+    [...sourceCurrencies, reportingCurrency],
+    startOfUtcDay(minDate || currentCutoff),
+    startOfUtcDay(currentCutoff),
+    dbClient
+  );
+  const missingSet = new Set(unsupportedCurrencies);
+
+  const current = new Map();
+  const previous = new Map();
+
+  for (const row of rows) {
+    const nativeCurrency = normalizeCurrency(
+      row.settlementCurrency || row.currency,
+      "USD"
+    );
+    const nativeAmount =
+      row.settlementGrossAmount != null ? row.settlementGrossAmount : row.grossAmount;
+
+    const converted = convertMinorUnitsWithIndex(
+      nativeAmount,
+      nativeCurrency,
+      reportingCurrency,
+      row.chargeDate,
+      fxIndex
+    );
+
+    if (converted.missing) {
+      missingSet.add(nativeCurrency);
+      continue;
+    }
+
+    const signedAmount = row.isRefund
+      ? -Math.abs(Number(converted.amount || 0))
+      : Number(converted.amount || 0);
+    const currentTotal = Number(current.get(row.customerId) || 0);
+    current.set(row.customerId, currentTotal + signedAmount);
+
+    if (row.chargeDate <= previousCutoff) {
+      const previousTotal = Number(previous.get(row.customerId) || 0);
+      previous.set(row.customerId, previousTotal + signedAmount);
+    }
+  }
+
+  return {
+    current,
+    previous,
+    sourceCurrencies,
+    missingConversionCurrencies: [...missingSet],
+  };
+}
+
+async function buildCustomerStateMap({
+  customers,
+  integrationIds,
+  reportingCurrency,
+  asOf,
+  dbClient,
+}) {
+  const customerIds = customers.map((customer) => customer.id);
+  if (!customerIds.length) {
+    return {
+      flagsByCustomer: new Map(),
+      sourceCurrencies: [],
+      missingConversionCurrencies: [],
+    };
+  }
+
+  const subscriptions = await dbClient.subscription.findMany({
+    where: {
+      customerId: { in: customerIds },
+      integrationId: { in: integrationIds },
+    },
+    select: {
+      id: true,
+      customerId: true,
+      status: true,
+      currency: true,
+    },
+  });
+
+  const subscriptionIds = subscriptions.map((subscription) => subscription.id);
+  const [movements, statuses] = await Promise.all([
+    dbClient.mrrMovement.findMany({
+      where: {
+        integrationId: { in: integrationIds },
+        subscriptionId: { in: subscriptionIds },
+        date: { lte: asOf },
+      },
+      select: {
+        subscriptionId: true,
+        date: true,
+        newMrr: true,
+        currency: true,
+      },
+      orderBy: [{ subscriptionId: "asc" }, { date: "asc" }, { createdAt: "asc" }],
+    }),
+    dbClient.subscriptionStatusHistory.findMany({
+      where: {
+        integrationId: { in: integrationIds },
+        subscriptionId: { in: subscriptionIds },
+        effectiveAt: { lte: asOf },
+      },
+      select: {
+        subscriptionId: true,
+        status: true,
+        effectiveAt: true,
+      },
+      orderBy: [{ subscriptionId: "asc" }, { effectiveAt: "asc" }, { createdAt: "asc" }],
+    }),
+  ]);
+
+  const sourceCurrencies = [
+    ...new Set(
+      subscriptions
+        .map((subscription) => subscription.currency)
+        .concat(movements.map((movement) => movement.currency))
+        .filter(Boolean)
+        .map((currency) => normalizeCurrency(currency, "USD"))
+    ),
+  ];
+
+  const { index: fxIndex, unsupportedCurrencies } = await loadFxRateIndex(
+    [...sourceCurrencies, reportingCurrency],
+    startOfUtcDay(asOf),
+    startOfUtcDay(asOf),
+    dbClient
+  );
+  const missingSet = new Set(unsupportedCurrencies);
+
+  const latestMovementBySubscription = new Map();
+  for (const movement of movements) {
+    latestMovementBySubscription.set(movement.subscriptionId, movement);
+  }
+
+  const latestStatusBySubscription = new Map();
+  for (const row of statuses) {
+    latestStatusBySubscription.set(row.subscriptionId, row.status);
+  }
+
+  const stateByCustomer = new Map();
+  for (const customer of customers) {
+    stateByCustomer.set(customer.id, {
+      mrr: 0,
+      hasPaying: false,
+      hasTrialing: false,
+      hasAtRisk: false,
+    });
+  }
+
+  for (const subscription of subscriptions) {
+    const latestMovement = latestMovementBySubscription.get(subscription.id);
+    const latestStatus =
+      latestStatusBySubscription.get(subscription.id) || subscription.status;
+    const rawMrr = latestMovement ? Math.max(0, Number(latestMovement.newMrr || 0)) : 0;
+    const mrrCurrency = normalizeCurrency(
+      latestMovement?.currency || subscription.currency || reportingCurrency,
+      "USD"
+    );
+    const customerState = stateByCustomer.get(subscription.customerId);
+    if (!customerState) continue;
+
+    if (latestStatus === "past_due") {
+      customerState.hasAtRisk = true;
+    }
+
+    const isPayingStatus = !TERMINAL_NON_PAYING_STATUSES.has(latestStatus);
+
+    if (rawMrr > 0 && isPayingStatus) {
+      const converted = convertMinorUnitsWithIndex(
+        rawMrr,
+        mrrCurrency,
+        reportingCurrency,
+        asOf,
+        fxIndex
+      );
+      if (converted.missing) {
+        missingSet.add(mrrCurrency);
+      } else {
+        customerState.mrr += Number(converted.amount || 0);
+      }
+      customerState.hasPaying = true;
+      continue;
+    }
+
+    if (latestStatus === "trialing") {
+      customerState.hasTrialing = true;
+    }
+  }
+
+  const flagsByCustomer = new Map();
+  for (const customer of customers) {
+    const state = stateByCustomer.get(customer.id) || {
+      mrr: 0,
+      hasPaying: false,
+      hasTrialing: false,
+      hasAtRisk: false,
+    };
+
+    let status = "churned";
+    if (state.hasPaying && state.hasAtRisk) {
+      status = "at_risk";
+    } else if (state.hasPaying) {
+      status = "paying";
+    } else if (state.hasTrialing) {
+      status = "trialing";
+    }
+
+    flagsByCustomer.set(customer.id, {
+      status,
+      isPaying: state.hasPaying,
+      isTrialing: !state.hasPaying && state.hasTrialing,
+      mrr: state.mrr,
+    });
+  }
+
+  return {
+    flagsByCustomer,
+    sourceCurrencies,
+    missingConversionCurrencies: [...missingSet],
+  };
+}
+
 async function getLtvAnalytics(options = {}, dbClient = prisma) {
   const {
     integrationIds,
@@ -299,13 +512,15 @@ async function getLtvAnalytics(options = {}, dbClient = prisma) {
     limit = 20,
     planId = null,
     membership = "current",
+    reportingCurrency = "USD",
   } = options;
 
   const startDate = toDate(start);
   const endDate = toDate(end);
+  const normalizedReportingCurrency = normalizeCurrency(reportingCurrency, "USD");
 
   if (!integrationIds || integrationIds.length === 0 || !startDate || !endDate) {
-    return buildEmptyResponse(Number(page), Number(limit));
+    return buildEmptyResponse(Number(page), Number(limit), normalizedReportingCurrency);
   }
 
   const pageNumber = Math.max(1, Number(page) || 1);
@@ -321,51 +536,93 @@ async function getLtvAnalytics(options = {}, dbClient = prisma) {
   });
 
   if (customers.length === 0) {
-    return buildEmptyResponse(pageNumber, limitNumber);
+    return buildEmptyResponse(pageNumber, limitNumber, normalizedReportingCurrency);
   }
 
   const customerIds = customers.map((c) => c.id);
 
-  const [currentPrimaryLtv, previousPrimaryLtv, currentTotalLtv, flagsByCustomer] =
-    await Promise.all([
-      buildChargeLtvMap({
-        customerIds,
-        integrationIds,
-        cutoff: endOfUtcDay(endDate),
-        planId,
-        dbClient,
-      }),
-      buildChargeLtvMap({
-        customerIds,
-        integrationIds,
-        cutoff: endOfUtcDay(prevEnd),
-        planId,
-        dbClient,
-      }),
-      planId
-        ? buildChargeLtvMap({
-            customerIds,
-            integrationIds,
-            cutoff: endOfUtcDay(endDate),
-            planId: null,
-            dbClient,
-          })
-        : Promise.resolve(null),
-      buildCustomerFlags({ customers, integrationIds, dbClient }),
-    ]);
+  const [primaryRows, totalRows, stateResult] = await Promise.all([
+    loadChargeRows({
+      customerIds,
+      integrationIds,
+      cutoff: endOfUtcDay(endDate),
+      planId,
+      dbClient,
+    }),
+    planId
+      ? loadChargeRows({
+          customerIds,
+          integrationIds,
+          cutoff: endOfUtcDay(endDate),
+          planId: null,
+          dbClient,
+        })
+      : Promise.resolve([]),
+    buildCustomerStateMap({
+      customers,
+      integrationIds,
+      reportingCurrency: normalizedReportingCurrency,
+      asOf: endOfUtcDay(endDate),
+      dbClient,
+    }),
+  ]);
+
+  const [primaryLtvMaps, totalLtvMaps] = await Promise.all([
+    buildChargeLtvMaps({
+      rows: primaryRows,
+      reportingCurrency: normalizedReportingCurrency,
+      currentCutoff: endOfUtcDay(endDate),
+      previousCutoff: endOfUtcDay(prevEnd),
+      dbClient,
+    }),
+    planId
+      ? buildChargeLtvMaps({
+          rows: totalRows,
+          reportingCurrency: normalizedReportingCurrency,
+          currentCutoff: endOfUtcDay(endDate),
+          previousCutoff: endOfUtcDay(prevEnd),
+          dbClient,
+        })
+      : Promise.resolve({
+          current: null,
+          previous: null,
+          sourceCurrencies: [],
+          missingConversionCurrencies: [],
+        }),
+  ]);
+
+  const metaAccumulator = {
+    sourceCurrencies: new Set([normalizedReportingCurrency]),
+    missingConversionCurrencies: new Set(),
+  };
+  mergeCurrencyMeta(
+    metaAccumulator,
+    primaryLtvMaps.sourceCurrencies,
+    primaryLtvMaps.missingConversionCurrencies
+  );
+  mergeCurrencyMeta(
+    metaAccumulator,
+    totalLtvMaps.sourceCurrencies,
+    totalLtvMaps.missingConversionCurrencies
+  );
+  mergeCurrencyMeta(
+    metaAccumulator,
+    stateResult.sourceCurrencies,
+    stateResult.missingConversionCurrencies
+  );
 
   const records = customers.map((customer) => {
-    const flags = flagsByCustomer.get(customer.id) || {
+    const flags = stateResult.flagsByCustomer.get(customer.id) || {
       status: "churned",
       isPaying: false,
       isTrialing: false,
       mrr: 0,
     };
 
-    const ltv = Number(currentPrimaryLtv.get(customer.id) || 0);
-    const previousLtv = Number(previousPrimaryLtv.get(customer.id) || 0);
+    const ltv = Number(primaryLtvMaps.current.get(customer.id) || 0);
+    const previousLtv = Number(primaryLtvMaps.previous.get(customer.id) || 0);
     const totalLtv = planId
-      ? Number(currentTotalLtv?.get(customer.id) || 0)
+      ? Number(totalLtvMaps.current?.get(customer.id) || 0)
       : undefined;
 
     return {
@@ -460,6 +717,11 @@ async function getLtvAnalytics(options = {}, dbClient = prisma) {
       limit: limitNumber,
       total: totalTop,
     },
+    meta: buildMeta(
+      normalizedReportingCurrency,
+      [...metaAccumulator.sourceCurrencies],
+      [...metaAccumulator.missingConversionCurrencies]
+    ),
   };
 }
 

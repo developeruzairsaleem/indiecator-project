@@ -11,19 +11,12 @@ import {
   YAxis,
 } from 'recharts'
 import type { LtvAnalyticsDistributionBand } from '@/lib/api'
+import { formatMinorCurrency } from '@/lib/format-money'
+import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
 
 interface LtvDistributionChartProps {
   data: LtvAnalyticsDistributionBand[]
   height?: number
-}
-
-function formatCurrency(cents: number): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  }).format(cents / 100)
 }
 
 interface TooltipProps {
@@ -32,6 +25,7 @@ interface TooltipProps {
 }
 
 function CustomTooltip({ active, payload }: TooltipProps) {
+  const reportingCurrency = useReportingCurrency()
   if (!active || !payload?.length) return null
 
   const point = payload[0].payload
@@ -46,7 +40,7 @@ function CustomTooltip({ active, payload }: TooltipProps) {
         </div>
         <div className="flex items-center justify-between">
           <span className="text-zinc-600 dark:text-zinc-400">Total LTV</span>
-          <span className="font-semibold text-emerald-600">{formatCurrency(point.totalLtv)}</span>
+          <span className="font-semibold text-emerald-600">{formatMinorCurrency(point.totalLtv, reportingCurrency)}</span>
         </div>
       </div>
     </div>
@@ -54,6 +48,7 @@ function CustomTooltip({ active, payload }: TooltipProps) {
 }
 
 export function LtvDistributionChart({ data, height = 320 }: LtvDistributionChartProps) {
+  const reportingCurrency = useReportingCurrency()
   if (!data.length) {
     return (
       <div className="flex items-center justify-center text-zinc-500 dark:text-zinc-400" style={{ height }}>
@@ -89,7 +84,7 @@ export function LtvDistributionChart({ data, height = 320 }: LtvDistributionChar
         <YAxis
           yAxisId="value"
           orientation="right"
-          tickFormatter={(value) => `$${Math.round(value / 100)}`}
+          tickFormatter={(value) => formatMinorCurrency(value, reportingCurrency)}
           tick={{ fill: '#71717a', fontSize: 12 }}
           tickLine={false}
           axisLine={false}

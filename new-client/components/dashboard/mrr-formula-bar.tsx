@@ -1,5 +1,7 @@
 'use client'
 
+import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
+import { formatMinorCurrency, formatMinorCurrencyCompact } from '@/lib/format-money'
 import { cn } from '@/lib/utils'
 
 type MetricType = 'mrr' | 'arr'
@@ -12,42 +14,28 @@ interface MrrFormulaBarProps {
   existingMrr: number
   contractionMrr: number
   churnedMrr: number
+  fxAdjustmentMrr?: number
   metric?: MetricType
   className?: string
-}
-
-function formatCurrency(amount: number): string {
-  const absAmount = Math.abs(amount)
-  if (absAmount >= 100000000) {
-    return `$${(amount / 100000000).toFixed(2)}M`
-  }
-  if (absAmount >= 100000) {
-    return `$${(amount / 100000).toFixed(1)}K`
-  }
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  }).format(amount / 100)
 }
 
 interface FormulaItemProps {
   value: number
   label: string
   color: string
+  currency: string
   isNegative?: boolean
   isResult?: boolean
 }
 
-function FormulaItem({ value, label, color, isNegative, isResult }: FormulaItemProps) {
+function FormulaItem({ value, label, color, currency, isNegative, isResult }: FormulaItemProps) {
   return (
     <div className="flex flex-col items-center">
       <div className={cn(
         "text-lg md:text-xl font-bold tabular-nums",
         isResult ? "text-foreground" : color
       )}>
-        {formatCurrency(value)}
+        {Math.abs(value) >= 100000 ? formatMinorCurrencyCompact(value, currency) : formatMinorCurrency(value, currency)}
       </div>
       <div className={cn(
         "h-1 w-full rounded-full mt-2",
@@ -76,9 +64,11 @@ export function MrrFormulaBar({
   existingMrr,
   contractionMrr,
   churnedMrr,
+  fxAdjustmentMrr = 0,
   metric = 'mrr',
   className,
 }: MrrFormulaBarProps) {
+  const currency = useReportingCurrency()
   const metricLabel = metric === 'arr' ? 'ARR' : 'MRR'
   
   return (
@@ -92,6 +82,7 @@ export function MrrFormulaBar({
           value={mrr} 
           label={metricLabel} 
           color="text-primary"
+          currency={currency}
           isResult
         />
         
@@ -102,6 +93,7 @@ export function MrrFormulaBar({
           value={newMrr} 
           label="New" 
           color="text-emerald-500"
+          currency={currency}
         />
         
         <Operator symbol="+" />
@@ -111,6 +103,7 @@ export function MrrFormulaBar({
           value={reactivationMrr} 
           label="Reactivations" 
           color="text-violet-500"
+          currency={currency}
         />
         
         <Operator symbol="+" />
@@ -120,6 +113,7 @@ export function MrrFormulaBar({
           value={expansionMrr} 
           label="Upgrades" 
           color="text-blue-500"
+          currency={currency}
         />
         
         <Operator symbol="+" />
@@ -129,7 +123,20 @@ export function MrrFormulaBar({
           value={existingMrr} 
           label="Starting" 
           color="text-cyan-500"
+          currency={currency}
         />
+        
+        {fxAdjustmentMrr !== 0 ? (
+          <>
+            <Operator symbol={fxAdjustmentMrr >= 0 ? '+' : '-'} />
+            <FormulaItem
+              value={Math.abs(fxAdjustmentMrr)}
+              label="FX"
+              color="text-fuchsia-500"
+              currency={currency}
+            />
+          </>
+        ) : null}
         
         <Operator symbol="-" />
         
@@ -138,6 +145,7 @@ export function MrrFormulaBar({
           value={contractionMrr} 
           label="Downgrades" 
           color="text-amber-500"
+          currency={currency}
           isNegative
         />
         
@@ -148,6 +156,7 @@ export function MrrFormulaBar({
           value={churnedMrr} 
           label="Churn" 
           color="text-destructive"
+          currency={currency}
           isNegative
         />
       </div>
@@ -162,6 +171,7 @@ interface MrrMovementSummaryProps {
   contractionMrr: number
   churnedMrr: number
   reactivationMrr: number
+  fxAdjustmentMrr?: number
   className?: string
 }
 
@@ -171,9 +181,11 @@ export function MrrMovementSummary({
   contractionMrr,
   churnedMrr,
   reactivationMrr,
+  fxAdjustmentMrr = 0,
   className,
 }: MrrMovementSummaryProps) {
-  const netMrr = newMrr + expansionMrr + reactivationMrr - contractionMrr - churnedMrr
+  const currency = useReportingCurrency()
+  const netMrr = newMrr + expansionMrr + reactivationMrr - contractionMrr - churnedMrr + fxAdjustmentMrr
   
   const items = [
     { label: 'New', value: newMrr, color: 'bg-emerald-500', isPositive: true },
@@ -181,11 +193,12 @@ export function MrrMovementSummary({
     { label: 'Reactivation', value: reactivationMrr, color: 'bg-violet-500', isPositive: true },
     { label: 'Contraction', value: contractionMrr, color: 'bg-amber-500', isPositive: false },
     { label: 'Churn', value: churnedMrr, color: 'bg-destructive', isPositive: false },
+    { label: 'FX Adjustment', value: Math.abs(fxAdjustmentMrr), color: 'bg-fuchsia-500', isPositive: fxAdjustmentMrr >= 0, hidden: fxAdjustmentMrr === 0 },
   ]
   
   return (
     <div className={cn("space-y-3", className)}>
-      {items.map((item) => (
+      {items.filter((item) => !item.hidden).map((item) => (
         <div key={item.label} className="flex items-center justify-between">
           <div className="flex items-center gap-3">
             <div className={cn("w-3 h-3 rounded", item.color)} />
@@ -195,7 +208,7 @@ export function MrrMovementSummary({
             "font-mono text-sm font-medium",
             item.isPositive ? "text-emerald-600 dark:text-emerald-400" : "text-destructive"
           )}>
-            {item.isPositive ? '+' : '-'}{formatCurrency(item.value)}
+            {item.isPositive ? '+' : '-'}{formatMinorCurrency(item.value, currency)}
           </span>
         </div>
       ))}
@@ -207,7 +220,7 @@ export function MrrMovementSummary({
             "font-mono font-bold",
             netMrr >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-destructive"
           )}>
-            {netMrr >= 0 ? '+' : ''}{formatCurrency(netMrr)}
+            {netMrr >= 0 ? '+' : ''}{formatMinorCurrency(netMrr, currency)}
           </span>
         </div>
       </div>

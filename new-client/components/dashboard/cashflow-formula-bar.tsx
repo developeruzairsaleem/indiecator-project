@@ -1,5 +1,7 @@
 'use client'
 
+import { formatMinorCurrency, formatMinorCurrencyCompact } from '@/lib/format-money'
+import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
 import { cn } from '@/lib/utils'
 
 interface CashflowFormulaBarProps {
@@ -10,38 +12,23 @@ interface CashflowFormulaBarProps {
     className?: string
 }
 
-function formatCurrency(amount: number): string {
-    const absAmount = Math.abs(amount)
-    if (absAmount >= 100000000) {
-        return `$${(amount / 100000000).toFixed(2)}M`
-    }
-    if (absAmount >= 100000) {
-        return `$${(amount / 100000).toFixed(1)}K`
-    }
-    return new Intl.NumberFormat('en-US', {
-        style: 'currency',
-        currency: 'USD',
-        minimumFractionDigits: 0,
-        maximumFractionDigits: 0,
-    }).format(amount / 100)
-}
-
 interface FormulaItemProps {
     value: number
     label: string
     color: string
+    currency: string
     isNegative?: boolean
     isResult?: boolean
 }
 
-function FormulaItem({ value, label, color, isNegative, isResult }: FormulaItemProps) {
+function FormulaItem({ value, label, color, currency, isNegative, isResult }: FormulaItemProps) {
     return (
         <div className="flex flex-col items-center">
             <div className={cn(
                 "text-lg md:text-xl font-bold tabular-nums",
                 isResult ? "text-foreground" : color
             )}>
-                {formatCurrency(value)}
+                {Math.abs(value) >= 100000 ? formatMinorCurrencyCompact(value, currency) : formatMinorCurrency(value, currency)}
             </div>
             <div className={cn(
                 "h-1 w-full rounded-full mt-2",
@@ -70,6 +57,7 @@ export function CashflowFormulaBar({
     netRevenue,
     className,
 }: CashflowFormulaBarProps) {
+    const currency = useReportingCurrency()
     return (
         <div className={cn(
             "p-4 md:p-6 bg-card border border-border rounded-lg overflow-x-auto",
@@ -81,6 +69,7 @@ export function CashflowFormulaBar({
                     value={netRevenue}
                     label="Net Revenue"
                     color="text-emerald-500"
+                    currency={currency}
                     isResult
                 />
 
@@ -91,6 +80,7 @@ export function CashflowFormulaBar({
                     value={grossRevenue}
                     label="Gross Revenue"
                     color="text-blue-500"
+                    currency={currency}
                 />
 
                 <Operator symbol="-" />
@@ -100,6 +90,7 @@ export function CashflowFormulaBar({
                     value={fees}
                     label="Fees"
                     color="text-destructive"
+                    currency={currency}
                     isNegative
                 />
 
@@ -110,6 +101,7 @@ export function CashflowFormulaBar({
                     value={refunds}
                     label="Refunds"
                     color="text-amber-500"
+                    currency={currency}
                     isNegative
                 />
             </div>
@@ -133,6 +125,7 @@ export function CashflowSummary({
     netRevenue,
     className,
 }: CashflowSummaryProps) {
+    const currency = useReportingCurrency()
     const items = [
         { label: 'Gross Revenue', value: grossRevenue, color: 'bg-blue-500', isPositive: true },
         { label: 'Fees', value: fees, color: 'bg-destructive', isPositive: false },
@@ -151,7 +144,7 @@ export function CashflowSummary({
                         "font-mono text-sm font-medium",
                         item.isPositive ? "text-blue-600 dark:text-blue-400" : "text-destructive"
                     )}>
-                        {item.isPositive ? '+' : '-'}{formatCurrency(item.value)}
+                        {item.isPositive ? '+' : '-'}{formatMinorCurrency(item.value, currency)}
                     </span>
                 </div>
             ))}
@@ -163,7 +156,7 @@ export function CashflowSummary({
                         "font-mono font-bold",
                         netRevenue >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-destructive"
                     )}>
-                        {netRevenue >= 0 ? '+' : ''}{formatCurrency(netRevenue)}
+                        {netRevenue >= 0 ? '+' : ''}{formatMinorCurrency(netRevenue, currency)}
                     </span>
                 </div>
             </div>

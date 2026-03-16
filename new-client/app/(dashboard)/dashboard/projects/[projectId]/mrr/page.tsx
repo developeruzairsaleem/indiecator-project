@@ -6,9 +6,12 @@ import { useMetricsContext } from '@/lib/context/metrics-context'
 import { useContextMetrics } from '@/lib/hooks/use-metrics'
 import { MetricsCard } from '@/components/dashboard/metrics-card'
 import { Loader2, TrendingUp } from 'lucide-react'
+import { formatMinorCurrency } from '@/lib/format-money'
+import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
 
 export default function ProjectMrrPage({ params }: { params: Promise<{ projectId: string }> }) {
   const { projectId } = use(params)
+  const reportingCurrency = useReportingCurrency()
   const { project, isLoading: projectLoading } = useProject(projectId)
   const { dateRange, getDateRangeLabel } = useMetricsContext()
   const { data: metrics, isLoading: metricsLoading } = useContextMetrics({
@@ -25,15 +28,6 @@ export default function ProjectMrrPage({ params }: { params: Promise<{ projectId
         <Loader2 className="h-8 w-8 animate-spin text-primary" />
       </div>
     )
-  }
-
-  const formatCurrency = (amount: number) => {
-    return new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency: 'USD',
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 0,
-    }).format(amount / 100)
   }
 
   const hasMetrics = metrics && metrics.summary && metrics.summary.mrr > 0
@@ -56,17 +50,17 @@ export default function ProjectMrrPage({ params }: { params: Promise<{ projectId
           <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
             <MetricsCard
               title="Current MRR"
-              value={formatCurrency(metrics.summary.mrr)}
+              value={formatMinorCurrency(metrics.summary.mrr, reportingCurrency)}
               loading={metricsLoading}
             />
             <MetricsCard
               title="Annual Run Rate"
-              value={formatCurrency(metrics.summary.arr)}
+              value={formatMinorCurrency(metrics.summary.arr, reportingCurrency)}
               loading={metricsLoading}
             />
             <MetricsCard
               title="ARPU"
-              value={formatCurrency(metrics.summary.arpu)}
+              value={formatMinorCurrency(metrics.summary.arpu, reportingCurrency)}
               loading={metricsLoading}
             />
             <MetricsCard
@@ -87,7 +81,7 @@ export default function ProjectMrrPage({ params }: { params: Promise<{ projectId
                   <span className="text-sm">New MRR</span>
                 </div>
                 <span className="font-mono text-sm text-emerald-500">
-                  +{formatCurrency(metrics.movement.newMrr)}
+                  +{formatMinorCurrency(metrics.movement.newMrr, reportingCurrency)}
                 </span>
               </div>
               <div className="flex items-center justify-between">
@@ -96,7 +90,7 @@ export default function ProjectMrrPage({ params }: { params: Promise<{ projectId
                   <span className="text-sm">Expansion MRR</span>
                 </div>
                 <span className="font-mono text-sm text-blue-500">
-                  +{formatCurrency(metrics.movement.expansionMrr)}
+                  +{formatMinorCurrency(metrics.movement.expansionMrr, reportingCurrency)}
                 </span>
               </div>
               <div className="flex items-center justify-between">
@@ -105,7 +99,7 @@ export default function ProjectMrrPage({ params }: { params: Promise<{ projectId
                   <span className="text-sm">Reactivation MRR</span>
                 </div>
                 <span className="font-mono text-sm text-purple-500">
-                  +{formatCurrency(metrics.movement.reactivationMrr)}
+                  +{formatMinorCurrency(metrics.movement.reactivationMrr, reportingCurrency)}
                 </span>
               </div>
               <div className="flex items-center justify-between">
@@ -114,7 +108,7 @@ export default function ProjectMrrPage({ params }: { params: Promise<{ projectId
                   <span className="text-sm">Contraction MRR</span>
                 </div>
                 <span className="font-mono text-sm text-amber-500">
-                  -{formatCurrency(metrics.movement.contractionMrr)}
+                  -{formatMinorCurrency(metrics.movement.contractionMrr, reportingCurrency)}
                 </span>
               </div>
               <div className="flex items-center justify-between">
@@ -123,7 +117,7 @@ export default function ProjectMrrPage({ params }: { params: Promise<{ projectId
                   <span className="text-sm">Churned MRR</span>
                 </div>
                 <span className="font-mono text-sm text-destructive">
-                  -{formatCurrency(metrics.movement.churnedMrr)}
+                  -{formatMinorCurrency(metrics.movement.churnedMrr, reportingCurrency)}
                 </span>
               </div>
               
@@ -131,7 +125,7 @@ export default function ProjectMrrPage({ params }: { params: Promise<{ projectId
                 <div className="flex items-center justify-between">
                   <span className="font-bold">Net MRR Movement</span>
                   <span className={`font-mono font-bold ${metrics.movement.netMrr >= 0 ? 'text-emerald-500' : 'text-destructive'}`}>
-                    {metrics.movement.netMrr >= 0 ? '+' : ''}{formatCurrency(metrics.movement.netMrr)}
+                    {metrics.movement.netMrr >= 0 ? '+' : ''}{formatMinorCurrency(metrics.movement.netMrr, reportingCurrency)}
                   </span>
                 </div>
               </div>

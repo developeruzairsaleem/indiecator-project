@@ -932,6 +932,7 @@ async function main() {
         integrationId,
         previousMrr: lastMrr,
         newMrr: 0,
+        currency: "USD",
         customerId: dbCustomerMap[cust.stripeCustomerId],
         previousPriceId: dbPriceMap[lastTierIdx][interval].dbPriceId,
         newPriceId: null,
@@ -972,9 +973,12 @@ async function main() {
     where: { integrationId },
     _count: { id: true },
   });
-  const finalSnapshots = await prisma.dailySnapshot.count({
-    where: { integrationId },
-  });
+  const finalSnapshotsResult = await prisma.$queryRaw`
+    SELECT COUNT(DISTINCT ds.date)::int AS count
+    FROM "DailySnapshot" ds
+    WHERE ds."integrationId" = ${integrationId}
+  `;
+  const finalSnapshots = Number(finalSnapshotsResult?.[0]?.count || 0);
   const monthlyPriceCount = await prisma.price.count({
     where: { integrationId, interval: 'month' },
   });

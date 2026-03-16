@@ -2,10 +2,13 @@
 
 import { useMetricsContext } from '@/lib/context/metrics-context'
 import { useContextMetrics } from '@/lib/hooks/use-metrics'
+import { formatMinorCurrency } from '@/lib/format-money'
+import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
 import { MetricsCard } from '@/components/dashboard/metrics-card'
 import { Loader2 } from 'lucide-react'
 
 export default function RevenuePage() {
+  const reportingCurrency = useReportingCurrency()
   const { dateRange, getDateRangeLabel } = useMetricsContext()
   const { data: metrics, isLoading } = useContextMetrics({
     scope: 'portfolio',
@@ -16,12 +19,7 @@ export default function RevenuePage() {
   })
 
   const formatCurrency = (amount: number) => {
-    return new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency: 'USD',
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 0,
-    }).format(amount / 100)
+    return formatMinorCurrency(amount, reportingCurrency)
   }
 
   if (isLoading) {

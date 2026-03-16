@@ -1,3 +1,4 @@
+const { Prisma } = require("@prisma/client");
 const prisma = require("../lib/prisma");
 const { buildSyncStatusPayload } = require("./syncJobState");
 
@@ -22,6 +23,12 @@ function buildLatestJobMap(syncJobs) {
 function mapCountRows(rows) {
   return new Map(
     rows.map((row) => [row.integrationId, row._count?._all || 0])
+  );
+}
+
+function mapRawCountRows(rows) {
+  return new Map(
+    rows.map((row) => [row.integrationId, Number(row.count || 0)])
   );
 }
 
@@ -113,13 +120,16 @@ async function loadIntegrationOverviewRows(integrationIds) {
       where: { integrationId: { in: integrationIds } },
       _count: { _all: true },
     }),
-    prisma.dailySnapshot.groupBy({
-      by: ["integrationId"],
-      where: { integrationId: { in: integrationIds } },
-      _count: { _all: true },
-      _min: { date: true },
-      _max: { date: true },
-    }),
+    prisma.$queryRaw`
+      SELECT
+        ds."integrationId",
+        COUNT(DISTINCT ds.date)::int AS count,
+        MIN(ds.date) AS "minDate",
+        MAX(ds.date) AS "maxDate"
+      FROM "DailySnapshot" ds
+      WHERE ds."integrationId" IN (${Prisma.join(integrationIds)})
+      GROUP BY ds."integrationId"
+    `,
   ]);
 
   return {
@@ -134,13 +144,13 @@ async function loadIntegrationOverviewRows(integrationIds) {
     invoiceCounts: mapCountRows(invoiceRows),
     chargeCounts: mapCountRows(chargeRows),
     movementCounts: mapCountRows(movementRows),
-    snapshotCounts: mapCountRows(snapshotRows),
+    snapshotCounts: mapRawCountRows(snapshotRows),
     snapshotRanges: new Map(
       snapshotRows.map((row) => [
         row.integrationId,
         {
-          firstSnapshotAt: row._min?.date || null,
-          lastSnapshotAt: row._max?.date || null,
+          firstSnapshotAt: row.minDate || null,
+          lastSnapshotAt: row.maxDate || null,
         },
       ])
     ),
