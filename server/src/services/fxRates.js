@@ -27,8 +27,28 @@ function shiftUtcDate(date, days) {
   return value;
 }
 
+function rangeIncludesWeekday(startDate, endDate) {
+  const cursor = getUtcStartOfDay(startDate);
+  const end = getUtcStartOfDay(endDate);
+
+  while (cursor <= end) {
+    const day = cursor.getUTCDay();
+    if (day !== 0 && day !== 6) {
+      return true;
+    }
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+  }
+
+  return false;
+}
+
 async function fetchEcbSeries(currency, startDate, endDate) {
   const normalized = normalizeCurrency(currency);
+
+  if (!rangeIncludesWeekday(startDate, endDate)) {
+    return { supported: true, rows: [] };
+  }
+
   const url =
     `https://data-api.ecb.europa.eu/service/data/EXR/` +
     `D.${normalized}.${ECB_BASE_CURRENCY}.SP00.A` +
@@ -65,9 +85,6 @@ async function fetchEcbSeries(currency, startDate, endDate) {
   }
 
   if (!body.trim()) {
-    console.warn(
-      `[FX] ECB returned empty body for ${normalized} ${formatDateOnly(startDate)}..${formatDateOnly(endDate)}`
-    );
     return { supported: true, rows: [] };
   }
 
