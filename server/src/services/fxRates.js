@@ -42,12 +42,20 @@ async function fetchEcbSeries(currency, startDate, endDate) {
     },
   });
 
+  if (response.status === 204) {
+    console.warn(
+      `[FX] ECB returned 204 for ${normalized} ${formatDateOnly(startDate)}..${formatDateOnly(endDate)}`
+    );
+    return { supported: true, rows: [] };
+  }
+
   if (response.status === 404 || response.status === 400) {
     return { supported: false, rows: [] };
   }
 
+  const body = await response.text().catch(() => "");
+
   if (!response.ok) {
-    const body = await response.text().catch(() => "");
     throw new Error(
       `[FX] ECB request failed for ${normalized}: ${response.status} ${body.slice(
         0,
@@ -56,7 +64,23 @@ async function fetchEcbSeries(currency, startDate, endDate) {
     );
   }
 
-  const payload = await response.json();
+  if (!body.trim()) {
+    console.warn(
+      `[FX] ECB returned empty body for ${normalized} ${formatDateOnly(startDate)}..${formatDateOnly(endDate)}`
+    );
+    return { supported: true, rows: [] };
+  }
+
+  let payload = null;
+  try {
+    payload = JSON.parse(body);
+  } catch (error) {
+    console.warn(
+      `[FX] ECB returned invalid JSON for ${normalized} ${formatDateOnly(startDate)}..${formatDateOnly(endDate)}: ${error.message}`
+    );
+    return { supported: true, rows: [] };
+  }
+
   const observationValues =
     payload?.structure?.dimensions?.observation?.[0]?.values || [];
   const series = payload?.dataSets?.[0]?.series || {};
