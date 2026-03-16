@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useUser } from '@/lib/hooks/use-user'
 import { updateUserPreferences } from '@/lib/api'
 import { createClient } from '@/lib/supabase/client'
+import { ECB_SUPPORTED_CURRENCIES, isEcbSupportedCurrency } from '@/lib/ecb-supported-currencies'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -18,33 +19,24 @@ import {
 } from '@/components/ui/select'
 import { Loader2, User, Mail, Save } from 'lucide-react'
 
-const FALLBACK_CURRENCIES = ['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY', 'CHF', 'SEK', 'NOK', 'DKK']
-
 export default function SettingsPage() {
   const { user, supabaseUser, isLoading, refresh } = useUser()
   const [name, setName] = useState(user?.name || '')
   const [reportingCurrency, setReportingCurrency] = useState(user?.reportingCurrency || 'USD')
   const [isSaving, setIsSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
+  const hasUnsupportedReportingCurrency = !!user?.reportingCurrency && !isEcbSupportedCurrency(user.reportingCurrency)
 
   useEffect(() => {
     setName(user?.name || '')
-    setReportingCurrency(user?.reportingCurrency || 'USD')
+    const normalizedReportingCurrency =
+      typeof user?.reportingCurrency === 'string' ? user.reportingCurrency.trim().toUpperCase() : 'USD'
+    setReportingCurrency(
+      isEcbSupportedCurrency(normalizedReportingCurrency) ? normalizedReportingCurrency : 'USD'
+    )
   }, [user?.name, user?.reportingCurrency])
-
-  const currencyOptions = useMemo(() => {
-    if (typeof Intl !== 'undefined' && 'supportedValuesOf' in Intl) {
-      try {
-        return (Intl as typeof Intl & { supportedValuesOf: (key: string) => string[] })
-          .supportedValuesOf('currency')
-          .map((currency) => currency.toUpperCase())
-      } catch {
-        return FALLBACK_CURRENCIES
-      }
-    }
-
-    return FALLBACK_CURRENCIES
-  }, [])
+  
+  const currencyOptions = useMemo(() => ECB_SUPPORTED_CURRENCIES, [])
 
   if (isLoading) {
     return (
@@ -166,8 +158,13 @@ export default function SettingsPage() {
                 </SelectContent>
               </Select>
               <p className="text-xs text-muted-foreground">
-                Analytics across portfolio, project, and integration views will all use this currency.
+                Analytics across portfolio, project, and integration views will all use this currency. Only ECB-supported currencies are available.
               </p>
+              {hasUnsupportedReportingCurrency ? (
+                <p className="text-xs text-amber-600">
+                  Your current reporting currency is unsupported by ECB rates. Pick a supported currency and save to restore converted analytics.
+                </p>
+              ) : null}
             </div>
           </div>
 

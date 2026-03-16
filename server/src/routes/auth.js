@@ -10,6 +10,7 @@ const express = require('express');
 const router = express.Router();
 const prisma = require('../lib/prisma');
 const { verifySupabaseAccessToken } = require('../lib/requestAuth');
+const { isEcbSupportedCurrency } = require('../lib/ecbSupportedCurrencies');
 
 /**
  * Middleware to verify Supabase auth token
@@ -161,7 +162,14 @@ router.patch('/me/preferences', authMiddleware, async (req, res) => {
       data.name = name.trim() || null;
     }
     if (typeof reportingCurrency === 'string' && reportingCurrency.trim()) {
-      data.reportingCurrency = reportingCurrency.trim().toUpperCase();
+      const normalizedReportingCurrency = reportingCurrency.trim().toUpperCase();
+      if (!isEcbSupportedCurrency(normalizedReportingCurrency)) {
+        return res.status(400).json({
+          error: 'Reporting currency must be ECB-supported',
+          code: 'unsupported_reporting_currency',
+        });
+      }
+      data.reportingCurrency = normalizedReportingCurrency;
     }
 
     const updated = await prisma.user.update({
