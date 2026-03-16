@@ -12,8 +12,8 @@ generator client {
 }
 
 datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
   directUrl = env("DIRECT_URL")
 }
 
@@ -24,11 +24,11 @@ datasource db {
 // User: The indie developer using our platform
 // Why: Platform authentication and ownership
 model User {
-  id        String  @id @default(uuid())
-  email     String  @unique
-  name      String?
-  avatarUrl String? // Profile picture from OAuth
-  reportingCurrency String @default("USD")
+  id                String  @id @default(uuid())
+  email             String  @unique
+  name              String?
+  avatarUrl         String? // Profile picture from OAuth
+  reportingCurrency String  @default("USD")
 
   // Supabase Auth Integration
   supabaseId String? @unique // Links to Supabase Auth user
@@ -110,18 +110,19 @@ model Integration {
   project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
   // All business data belongs to an integration
-  products            Product[]
-  prices              Price[]
-  customers           Customer[]
-  subscriptions       Subscription[]
-  charges             Charge[]
-  invoices            Invoice[]
-  dailySnapshots      DailySnapshot[]
-  mrrMovements        MrrMovement[]
+  products                  Product[]
+  prices                    Price[]
+  customers                 Customer[]
+  subscriptions             Subscription[]
+  charges                   Charge[]
+  invoices                  Invoice[]
+  dailySnapshots            DailySnapshot[]
+  planDailySnapshots        PlanDailySnapshot[]
+  mrrMovements              MrrMovement[]
   subscriptionStatusHistory SubscriptionStatusHistory[]
-  syncCursor          SyncCursor?
-  webhookReceipts     WebhookReceipt[]
-  pendingChurnReasons PendingChurnReason[]
+  syncCursor                SyncCursor?
+  webhookReceipts           WebhookReceipt[]
+  pendingChurnReasons       PendingChurnReason[]
 
   // Unique constraint: one platform account per project
   // (can't connect same Stripe account twice to same project)
@@ -191,8 +192,9 @@ model Price {
   mrrMovementsFrom MrrMovement[] @relation("PreviousPrice")
 
   // Invoice relations - for plan-based revenue tracking
-  invoices         Invoice[]
-  invoiceLineItems InvoiceLineItem[]
+  invoices           Invoice[]
+  invoiceLineItems   InvoiceLineItem[]
+  planDailySnapshots PlanDailySnapshot[]
 
   @@unique([platformId, integrationId])
 }
@@ -309,11 +311,11 @@ model Charge {
   status String
 
   // Money amounts (in smallest currency unit - cents)
-  grossAmount Int // What customer paid
-  fee         Int    @default(0) // Payment processor fee (Stripe's cut)
-  netAmount   Int    @default(0) // What indie dev takes home = gross - fee
-  tax         Int    @default(0) // Tax amount (if applicable)
-  currency    String
+  grossAmount            Int // What customer paid
+  fee                    Int     @default(0) // Payment processor fee (Stripe's cut)
+  netAmount              Int     @default(0) // What indie dev takes home = gross - fee
+  tax                    Int     @default(0) // Tax amount (if applicable)
+  currency               String
   settlementCurrency     String?
   settlementGrossAmount  Int?
   settlementFee          Int?
@@ -453,7 +455,7 @@ model InvoiceLineItem {
   calculatedMrr Int @default(0)
 
   // Raw amount from Stripe (may include discounts)
-  amount Int @default(0)
+  amount   Int    @default(0)
   currency String @default("usd")
 
   // Description for debugging
@@ -473,9 +475,9 @@ model InvoiceLineItem {
 // Why: Calculating metrics on-the-fly is expensive. We snapshot daily.
 // Belongs to INTEGRATION because each integration has independent data
 model DailySnapshot {
-  id   String   @id @default(uuid())
-  date DateTime // UTC start of day (00:00:00.000)
-  currency String @default("usd")
+  id       String   @id @default(uuid())
+  date     DateTime // UTC start of day (00:00:00.000)
+  currency String   @default("usd")
 
   // === MRR METRICS (from active subscriptions at end of day) ===
   // Why: MRR is the #1 SaaS metric - shows recurring revenue health
@@ -542,13 +544,90 @@ model DailySnapshot {
   @@index([integrationId, currency, date])
 }
 
+// PlanDailySnapshot: Pre-calculated plan metrics for each day
+// Why: Plan scope should use the same prebuilt snapshot model as integration scope
+// instead of reconstructing history on every request.
+model PlanDailySnapshot {
+  id       String   @id @default(uuid())
+  date     DateTime
+  currency String   @default("usd")
+
+  // === PLAN MRR STATE ===
+  mrr Int @default(0)
+  arr Int @default(0)
+
+  // === PLAN CASHFLOW ===
+  grossRevenue Int @default(0)
+  fees         Int @default(0)
+  refunds      Int @default(0)
+  netRevenue   Int @default(0)
+
+  // === PLAN MOVEMENTS ===
+  newMrr          Int @default(0)
+  expansionMrr    Int @default(0)
+  contractionMrr  Int @default(0)
+  churnedMrr      Int @default(0)
+  reactivationMrr Int @default(0)
+
+  newMrrNet          Int @default(0)
+  expansionMrrNet    Int @default(0)
+  contractionMrrNet  Int @default(0)
+  churnedMrrNet      Int @default(0)
+  reactivationMrrNet Int @default(0)
+
+  // Directional plan change detail
+  expansionToMrr               Int @default(0)
+  expansionFromMrr             Int @default(0)
+  expansionToSubscriptions     Int @default(0)
+  expansionFromSubscriptions   Int @default(0)
+  contractionToMrr             Int @default(0)
+  contractionFromMrr           Int @default(0)
+  contractionToSubscriptions   Int @default(0)
+  contractionFromSubscriptions Int @default(0)
+
+  // === PLAN CUSTOMER STATE ===
+  activeSubscriptions       Int @default(0)
+  activeCustomers           Int @default(0)
+  payingSubscriptions       Int @default(0)
+  trialingSubscriptions     Int @default(0)
+  atRiskSubscriptions       Int @default(0)
+  payingCustomers           Int @default(0)
+  trialingCustomers         Int @default(0)
+  atRiskCustomers           Int @default(0)
+  newCustomers              Int @default(0)
+  newSubscriptions          Int @default(0)
+  churnedCustomers          Int @default(0)
+  churnedSubscriptions      Int @default(0)
+  expansionSubscriptions    Int @default(0)
+  contractionSubscriptions  Int @default(0)
+  reactivationSubscriptions Int @default(0)
+
+  // === PLAN RATES ===
+  churnRate    Float @default(0)
+  mrrChurnRate Float @default(0)
+  arpu         Int   @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  priceId String
+  price   Price  @relation(fields: [priceId], references: [id], onDelete: Cascade)
+
+  integrationId String
+  integration   Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+
+  @@unique([date, integrationId, priceId, currency])
+  @@index([priceId, currency, date])
+  @@index([integrationId, date])
+}
+
 // MrrMovement: Individual MRR changes
 // Why: Detailed audit trail of every MRR change for debugging and analysis
 // Also powers the MRR movement breakdown in DailySnapshot
 model MrrMovement {
-  id   String   @id @default(uuid())
-  date DateTime // When this movement occurred
-  currency String @default("usd")
+  id       String   @id @default(uuid())
+  date     DateTime // When this movement occurred
+  currency String   @default("usd")
 
   // Type of MRR change
   // NEW: New subscription from new customer
@@ -621,14 +700,14 @@ model MrrMovement {
 }
 
 model FxRateDaily {
-  id            String   @id @default(uuid())
+  id            String    @id @default(uuid())
   date          DateTime
   quoteCurrency String
-  rate          Decimal  @db.Decimal(20, 10)
-  source        String   @default("ECB_EXR")
+  rate          Decimal   @db.Decimal(20, 10)
+  source        String    @default("ECB_EXR")
   publishedAt   DateTime?
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
 
   @@unique([date, quoteCurrency, source])
   @@index([quoteCurrency, date])
@@ -646,9 +725,9 @@ model SubscriptionStatusHistory {
 
   status      String
   effectiveAt DateTime
-  source      String @default("backfill") // backfill | webhook | daily_sync | manual
+  source      String   @default("backfill") // backfill | webhook | daily_sync | manual
   sourceId    String?
-  dedupeKey   String? @unique
+  dedupeKey   String?  @unique
 
   createdAt DateTime @default(now())
 
@@ -720,12 +799,12 @@ model PendingChurnReason {
 // SyncJob: Track each sync operation
 // Why: Audit trail for debugging and knowing data freshness
 model SyncJob {
-  id        String    @id @default(uuid())
-  type      String // "backfill" (initial), "daily" (scheduled), "webhook" (real-time)
-  status    String // "pending", "running", "completed", "failed"
-  startedAt DateTime  @default(now())
-  endedAt   DateTime?
-  error     String? // Error message if failed
+  id               String    @id @default(uuid())
+  type             String // "backfill" (initial), "daily" (scheduled), "webhook" (real-time)
+  status           String // "pending", "running", "completed", "failed"
+  startedAt        DateTime  @default(now())
+  endedAt          DateTime?
+  error            String? // Error message if failed
   currentStepKey   String?
   currentStepLabel String?
   currentStepOrder Int?

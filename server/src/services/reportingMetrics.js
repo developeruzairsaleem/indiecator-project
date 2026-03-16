@@ -26,6 +26,13 @@ const PERIOD_MONEY_FIELDS = [
   "churnedMrrNet",
   "reactivationMrrNet",
 ];
+const PLAN_PERIOD_MONEY_FIELDS = [
+  ...PERIOD_MONEY_FIELDS,
+  "expansionToMrr",
+  "expansionFromMrr",
+  "contractionToMrr",
+  "contractionFromMrr",
+];
 const STATE_COUNT_FIELDS = [
   "activeCustomers",
   "activeSubscriptions",
@@ -44,6 +51,13 @@ const PERIOD_COUNT_FIELDS = [
   "expansionSubscriptions",
   "contractionSubscriptions",
   "reactivationSubscriptions",
+];
+const PLAN_PERIOD_COUNT_FIELDS = [
+  ...PERIOD_COUNT_FIELDS,
+  "expansionToSubscriptions",
+  "expansionFromSubscriptions",
+  "contractionToSubscriptions",
+  "contractionFromSubscriptions",
 ];
 
 function buildEmptyMetricsMetadata(reportingCurrency) {
@@ -158,20 +172,22 @@ async function loadFxContextForSnapshots(rows, reportingCurrency, dbClient = pri
   };
 }
 
-function buildIntegrationSeries(rows) {
-  const byIntegration = new Map();
+function buildSeriesByKey(rows, keyField = "integrationId") {
+  const bySeries = new Map();
   for (const row of rows) {
-    if (!byIntegration.has(row.integrationId)) {
-      byIntegration.set(row.integrationId, new Map());
+    const seriesKey = row[keyField];
+    if (!seriesKey) continue;
+    if (!bySeries.has(seriesKey)) {
+      bySeries.set(seriesKey, new Map());
     }
-    const byDate = byIntegration.get(row.integrationId);
+    const byDate = bySeries.get(seriesKey);
     const dateKey = formatDateKey(row.date);
     if (!byDate.has(dateKey)) {
       byDate.set(dateKey, []);
     }
     byDate.get(dateKey).push(row);
   }
-  return byIntegration;
+  return bySeries;
 }
 
 function buildEmptyGroupedSnapshot(dateKey) {
@@ -211,39 +227,61 @@ function buildEmptyGroupedSnapshot(dateKey) {
   };
 }
 
-async function buildReportingHistoryFromSnapshots(
+function buildEmptyPlanGroupedSnapshot(dateKey) {
+  return {
+    ...buildEmptyGroupedSnapshot(dateKey),
+    expansionToMrr: 0,
+    expansionFromMrr: 0,
+    contractionToMrr: 0,
+    contractionFromMrr: 0,
+    expansionToSubscriptions: 0,
+    expansionFromSubscriptions: 0,
+    contractionToSubscriptions: 0,
+    contractionFromSubscriptions: 0,
+  };
+}
+
+async function buildReportingHistoryFromRows(
   rows,
   reportingCurrency,
   options = {},
   dbClient = prisma
 ) {
-  const { start = null, end = null } = options;
+  const {
+    start = null,
+    end = null,
+    keyField = "integrationId",
+    stateCountFields = STATE_COUNT_FIELDS,
+    periodMoneyFields = PERIOD_MONEY_FIELDS,
+    periodCountFields = PERIOD_COUNT_FIELDS,
+    buildEmptySnapshot = buildEmptyGroupedSnapshot,
+  } = options;
   const { fxIndex, sourceCurrencies, missingConversionCurrencies } =
     await loadFxContextForSnapshots(rows, reportingCurrency, dbClient);
   const missingSet = new Set(missingConversionCurrencies);
 
   const dateKeys = buildDateKeys(start, end, rows);
-  const byIntegration = buildIntegrationSeries(rows);
-  const latestStateByIntegration = new Map();
-  const latestCountByIntegration = new Map();
-  const previousReportedByIntegration = new Map();
+  const bySeries = buildSeriesByKey(rows, keyField);
+  const latestStateBySeries = new Map();
+  const latestCountBySeries = new Map();
+  const previousReportedBySeries = new Map();
 
   const history = [];
 
   for (const dateKey of dateKeys) {
     const dayDate = new Date(`${dateKey}T00:00:00.000Z`);
-    const day = buildEmptyGroupedSnapshot(dateKey);
+    const day = buildEmptySnapshot(dateKey);
 
-    for (const [integrationId, rowsByDate] of byIntegration.entries()) {
+    for (const [seriesKey, rowsByDate] of bySeries.entries()) {
       const actualRows = rowsByDate.get(dateKey) || [];
       const latestStateByCurrency =
-        latestStateByIntegration.get(integrationId) || new Map();
+        latestStateBySeries.get(seriesKey) || new Map();
 
-      let integrationStartingMrr = previousReportedByIntegration.get(integrationId);
-      if (integrationStartingMrr == null) {
-        integrationStartingMrr = 0;
+      let seriesStartingMrr = previousReportedBySeries.get(seriesKey);
+      if (seriesStartingMrr == null) {
+        seriesStartingMrr = 0;
         for (const row of latestStateByCurrency.values()) {
-          integrationStartingMrr += convertFieldAmount(
+          seriesStartingMrr += convertFieldAmount(
             row.mrr || 0,
             row.currency,
             reportingCurrency,
@@ -253,20 +291,20 @@ async function buildReportingHistoryFromSnapshots(
           );
         }
       }
-      day.__startingMrrBase += integrationStartingMrr;
+      day.__startingMrrBase += seriesStartingMrr;
 
       if (actualRows.length > 0) {
         for (const row of actualRows) {
           latestStateByCurrency.set(normalizeCurrency(row.currency, "USD"), row);
         }
-        latestCountByIntegration.set(integrationId, actualRows[0]);
+        latestCountBySeries.set(seriesKey, actualRows[0]);
       }
 
-      latestStateByIntegration.set(integrationId, latestStateByCurrency);
+      latestStateBySeries.set(seriesKey, latestStateByCurrency);
 
-      let integrationEndingMrr = 0;
+      let seriesEndingMrr = 0;
       for (const row of latestStateByCurrency.values()) {
-        integrationEndingMrr += convertFieldAmount(
+        seriesEndingMrr += convertFieldAmount(
           row.mrr || 0,
           row.currency,
           reportingCurrency,
@@ -275,19 +313,19 @@ async function buildReportingHistoryFromSnapshots(
           missingSet
         );
       }
-      day.mrr += integrationEndingMrr;
-      previousReportedByIntegration.set(integrationId, integrationEndingMrr);
+      day.mrr += seriesEndingMrr;
+      previousReportedBySeries.set(seriesKey, seriesEndingMrr);
 
-      const latestCountRow = latestCountByIntegration.get(integrationId);
+      const latestCountRow = latestCountBySeries.get(seriesKey);
       if (latestCountRow) {
-        for (const field of STATE_COUNT_FIELDS) {
+        for (const field of stateCountFields) {
           day[field] += Number(latestCountRow[field] || 0);
         }
       }
 
       if (actualRows.length > 0) {
         for (const row of actualRows) {
-          for (const field of PERIOD_MONEY_FIELDS) {
+          for (const field of periodMoneyFields) {
             day[field] += convertFieldAmount(
               row[field] || 0,
               row.currency,
@@ -299,7 +337,7 @@ async function buildReportingHistoryFromSnapshots(
           }
         }
 
-        for (const field of PERIOD_COUNT_FIELDS) {
+        for (const field of periodCountFields) {
           day[field] += Number(actualRows[0][field] || 0);
         }
       }
@@ -332,21 +370,56 @@ async function buildReportingHistoryFromSnapshots(
   };
 }
 
-async function summarizeLatestSnapshots(
+async function buildReportingHistoryFromSnapshots(
   rows,
   reportingCurrency,
+  options = {},
   dbClient = prisma
 ) {
+  return buildReportingHistoryFromRows(rows, reportingCurrency, options, dbClient);
+}
+
+async function buildReportingHistoryFromPlanSnapshots(
+  rows,
+  reportingCurrency,
+  options = {},
+  dbClient = prisma
+) {
+  return buildReportingHistoryFromRows(
+    rows,
+    reportingCurrency,
+    {
+      ...options,
+      periodMoneyFields: PLAN_PERIOD_MONEY_FIELDS,
+      periodCountFields: PLAN_PERIOD_COUNT_FIELDS,
+      buildEmptySnapshot: buildEmptyPlanGroupedSnapshot,
+    },
+    dbClient
+  );
+}
+
+async function summarizeLatestRows(
+  rows,
+  reportingCurrency,
+  options = {},
+  dbClient = prisma
+) {
+  const {
+    keyField = "integrationId",
+    stateCountFields = STATE_COUNT_FIELDS,
+  } = options;
   const { fxIndex, sourceCurrencies, missingConversionCurrencies } =
     await loadFxContextForSnapshots(rows, reportingCurrency, dbClient);
   const missingSet = new Set(missingConversionCurrencies);
 
-  const rowsByIntegration = new Map();
+  const rowsBySeries = new Map();
   for (const row of rows) {
-    if (!rowsByIntegration.has(row.integrationId)) {
-      rowsByIntegration.set(row.integrationId, []);
+    const seriesKey = row[keyField];
+    if (!seriesKey) continue;
+    if (!rowsBySeries.has(seriesKey)) {
+      rowsBySeries.set(seriesKey, []);
     }
-    rowsByIntegration.get(row.integrationId).push(row);
+    rowsBySeries.get(seriesKey).push(row);
   }
 
   const summary = {
@@ -362,10 +435,10 @@ async function summarizeLatestSnapshots(
     atRiskSubscriptions: 0,
   };
 
-  for (const integrationRows of rowsByIntegration.values()) {
-    if (!integrationRows.length) continue;
-    const latestDate = integrationRows[0].date;
-    for (const row of integrationRows) {
+  for (const seriesRows of rowsBySeries.values()) {
+    if (!seriesRows.length) continue;
+    const latestDate = seriesRows[0].date;
+    for (const row of seriesRows) {
       summary.mrr += convertFieldAmount(
         row.mrr || 0,
         row.currency,
@@ -376,8 +449,8 @@ async function summarizeLatestSnapshots(
       );
     }
 
-    const countRow = integrationRows[0];
-    for (const field of STATE_COUNT_FIELDS) {
+    const countRow = seriesRows[0];
+    for (const field of stateCountFields) {
       summary[field] += Number(countRow[field] || 0);
     }
   }
@@ -389,6 +462,22 @@ async function summarizeLatestSnapshots(
     sourceCurrencies,
     missingConversionCurrencies: [...missingSet],
   };
+}
+
+async function summarizeLatestSnapshots(
+  rows,
+  reportingCurrency,
+  dbClient = prisma
+) {
+  return summarizeLatestRows(rows, reportingCurrency, {}, dbClient);
+}
+
+async function summarizeLatestPlanSnapshots(
+  rows,
+  reportingCurrency,
+  dbClient = prisma
+) {
+  return summarizeLatestRows(rows, reportingCurrency, { keyField: "priceId" }, dbClient);
 }
 
 async function convertChurnDataToReporting(
@@ -483,11 +572,44 @@ async function getLatestSnapshotRowsForIntegrations(
   });
 }
 
+async function getLatestPlanSnapshotRowsForPrices(priceIds, dbClient = prisma) {
+  if (!priceIds?.length) {
+    return [];
+  }
+
+  const latestByPrice = await dbClient.planDailySnapshot.groupBy({
+    by: ["priceId"],
+    where: { priceId: { in: priceIds } },
+    _max: { date: true },
+  });
+
+  const filters = latestByPrice
+    .filter((row) => row._max?.date)
+    .map((row) => ({
+      priceId: row.priceId,
+      date: row._max.date,
+    }));
+
+  if (!filters.length) {
+    return [];
+  }
+
+  return dbClient.planDailySnapshot.findMany({
+    where: {
+      OR: filters,
+    },
+    orderBy: [{ priceId: "asc" }, { currency: "asc" }],
+  });
+}
+
 module.exports = {
   buildEmptyMetricsMetadata,
   buildEmptyMetricsResponse,
   buildReportingHistoryFromSnapshots,
+  buildReportingHistoryFromPlanSnapshots,
   summarizeLatestSnapshots,
+  summarizeLatestPlanSnapshots,
   convertChurnDataToReporting,
   getLatestSnapshotRowsForIntegrations,
+  getLatestPlanSnapshotRowsForPrices,
 };

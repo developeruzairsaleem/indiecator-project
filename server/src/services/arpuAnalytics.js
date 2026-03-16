@@ -5,8 +5,8 @@ const { normalizeCurrency } = require("./currency");
 const {
   buildEmptyMetricsMetadata,
   buildReportingHistoryFromSnapshots,
+  buildReportingHistoryFromPlanSnapshots,
 } = require("./reportingMetrics");
-const { loadFxRateIndex, convertMinorUnitsWithIndex } = require("./fxRates");
 
 function toDate(value) {
   if (!value) return null;
@@ -79,33 +79,6 @@ function buildMeta(reportingCurrency, sourceCurrencies = [], missingConversionCu
   return meta;
 }
 
-function findLatestBeforeOrOn(rows, date) {
-  if (!rows || rows.length === 0) return null;
-
-  let result = null;
-  const target = date.getTime();
-
-  for (const row of rows) {
-    const ts = new Date(row.date || row.effectiveAt).getTime();
-    if (ts <= target) {
-      result = row;
-    } else {
-      break;
-    }
-  }
-
-  return result;
-}
-
-function resolvePlanStatusForDay(subscription, statusRows, dayEnd) {
-  const latestStatus = findLatestBeforeOrOn(statusRows, dayEnd);
-  return latestStatus?.status || subscription.status;
-}
-
-function resolvePlanMovementForDay(movementRows, dayEnd) {
-  return findLatestBeforeOrOn(movementRows, dayEnd);
-}
-
 async function buildNonPlanHistory({ integrationIds, start, end, reportingCurrency, dbClient }) {
   if (!integrationIds || integrationIds.length === 0) {
     return {
@@ -147,187 +120,29 @@ async function buildPlanHistory({
   reportingCurrency,
   dbClient,
 }) {
-  const dayKeys = enumerateDayKeys(start, end);
-
-  const subscriptions = await dbClient.subscription.findMany({
+  const snapshots = await dbClient.planDailySnapshot.findMany({
     where: {
       integrationId,
-      OR: [
-        { priceId: planId },
-        {
-          mrrMovements: {
-            some: {
-              OR: [{ newPriceId: planId }, { previousPriceId: planId }],
-            },
-          },
-        },
-      ],
+      priceId: planId,
+      date: { gte: startOfUtcDay(start), lte: endOfUtcDay(end) },
     },
-    select: {
-      id: true,
-      customerId: true,
-      status: true,
-      priceId: true,
-      currency: true,
-    },
+    orderBy: [{ date: "asc" }, { currency: "asc" }],
   });
 
-  if (subscriptions.length === 0) {
-    return {
-      history: dayKeys.map((date) =>
-        normalizeArpuPoint({
-          date,
-          mrr: 0,
-          activeCustomers: 0,
-          payingCustomers: 0,
-          trialingCustomers: 0,
-        })
-      ),
-      meta: buildMeta(reportingCurrency),
-    };
-  }
-
-  const subscriptionIds = subscriptions.map((s) => s.id);
-
-  const [movements, statuses] = await Promise.all([
-    dbClient.mrrMovement.findMany({
-      where: {
-        integrationId,
-        subscriptionId: { in: subscriptionIds },
-        date: { lte: endOfUtcDay(end) },
-      },
-      select: {
-        subscriptionId: true,
-        date: true,
-        newMrr: true,
-        newPriceId: true,
-        currency: true,
-      },
-      orderBy: [{ subscriptionId: "asc" }, { date: "asc" }, { createdAt: "asc" }],
-    }),
-    dbClient.subscriptionStatusHistory.findMany({
-      where: {
-        integrationId,
-        subscriptionId: { in: subscriptionIds },
-        effectiveAt: { lte: endOfUtcDay(end) },
-      },
-      select: {
-        subscriptionId: true,
-        status: true,
-        effectiveAt: true,
-      },
-      orderBy: [{ subscriptionId: "asc" }, { effectiveAt: "asc" }, { createdAt: "asc" }],
-    }),
-  ]);
-
-  const sourceCurrencies = [
-    ...new Set(
-      [
-        reportingCurrency,
-        ...subscriptions.map((row) => row.currency),
-        ...movements.map((row) => row.currency),
-      ]
-        .filter(Boolean)
-        .map((value) => normalizeCurrency(value, "USD"))
-    ),
-  ];
-  const { index: fxIndex, unsupportedCurrencies } = await loadFxRateIndex(
-    sourceCurrencies,
-    startOfUtcDay(start),
-    startOfUtcDay(end),
+  const result = await buildReportingHistoryFromPlanSnapshots(
+    snapshots,
+    reportingCurrency,
+    { start: startOfUtcDay(start), end: startOfUtcDay(end) },
     dbClient
   );
-  const missingSet = new Set(unsupportedCurrencies);
-
-  const movementsBySubscription = new Map();
-  for (const movement of movements) {
-    if (!movementsBySubscription.has(movement.subscriptionId)) {
-      movementsBySubscription.set(movement.subscriptionId, []);
-    }
-    movementsBySubscription.get(movement.subscriptionId).push(movement);
-  }
-
-  const statusesBySubscription = new Map();
-  for (const row of statuses) {
-    if (!statusesBySubscription.has(row.subscriptionId)) {
-      statusesBySubscription.set(row.subscriptionId, []);
-    }
-    statusesBySubscription.get(row.subscriptionId).push(row);
-  }
-
-  const convertAmount = (amount, sourceCurrency, date) => {
-    const converted = convertMinorUnitsWithIndex(
-      amount,
-      sourceCurrency,
-      reportingCurrency,
-      date,
-      fxIndex
-    );
-    if (converted.missing) {
-      missingSet.add(normalizeCurrency(sourceCurrency, "USD"));
-      return 0;
-    }
-    return Number(converted.amount || 0);
-  };
-
-  const history = [];
-
-  for (const date of dayKeys) {
-    const dayEnd = endOfUtcDay(new Date(`${date}T00:00:00.000Z`));
-
-    const payingCustomerIds = new Set();
-    const trialingCustomerIds = new Set();
-
-    let mrr = 0;
-
-    for (const subscription of subscriptions) {
-      const movementRows = movementsBySubscription.get(subscription.id) || [];
-      const statusRows = statusesBySubscription.get(subscription.id) || [];
-
-      const latestMovement = resolvePlanMovementForDay(movementRows, dayEnd);
-      const latestStatus = resolvePlanStatusForDay(subscription, statusRows, dayEnd);
-
-      const fallbackOnPlan = !latestMovement && subscription.priceId === planId;
-      const onPlan =
-        (latestMovement && latestMovement.newPriceId === planId) || fallbackOnPlan;
-
-      if (!onPlan) {
-        continue;
-      }
-
-      const ledgerMrr = latestMovement ? Math.max(0, Number(latestMovement.newMrr || 0)) : 0;
-      const ledgerCurrency =
-        latestMovement?.currency || subscription.currency || reportingCurrency;
-
-      if (ledgerMrr > 0) {
-        mrr += convertAmount(ledgerMrr, ledgerCurrency, dayEnd);
-        payingCustomerIds.add(subscription.customerId);
-        continue;
-      }
-
-      if (latestStatus === "trialing") {
-        trialingCustomerIds.add(subscription.customerId);
-      }
-    }
-
-    for (const customerId of payingCustomerIds) {
-      trialingCustomerIds.delete(customerId);
-    }
-
-    history.push(
-      normalizeArpuPoint({
-        date,
-        mrr,
-        activeCustomers: payingCustomerIds.size + trialingCustomerIds.size,
-        payingCustomers: payingCustomerIds.size,
-        trialingCustomers: trialingCustomerIds.size,
-      })
-    );
-  }
 
   return {
-    history,
-    meta: buildMeta(reportingCurrency, sourceCurrencies, [...missingSet]),
+    history: result.history.map((point) => normalizeArpuPoint(point)),
+    meta: buildMeta(
+      reportingCurrency,
+      result.sourceCurrencies,
+      result.missingConversionCurrencies
+    ),
   };
 }
 

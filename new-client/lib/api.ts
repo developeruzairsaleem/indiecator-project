@@ -55,7 +55,6 @@ export async function getCurrentUser(token: string): Promise<User> {
 }
 
 export async function syncUser(token: string, userData: {
-  supabaseId: string
   email: string
   name?: string
   avatarUrl?: string
@@ -68,7 +67,6 @@ export async function syncUser(token: string, userData: {
 }
 
 export async function updateUserPreferences(token: string, data: {
-  supabaseId: string
   name?: string
   reportingCurrency?: string
 }): Promise<User> {
@@ -931,6 +929,7 @@ export interface PlanMetrics {
   summary: MetricsSummary
   movement: MrrMovementSummary
   history: DailySnapshot[]
+  meta: MetricsMeta
 }
 
 export async function getPlanMetrics(token: string, priceId: string, period?: DateRangeInput): Promise<PlanMetrics> {

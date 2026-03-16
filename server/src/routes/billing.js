@@ -8,76 +8,13 @@
 const express = require('express');
 const router = express.Router();
 const prisma = require('../lib/prisma');
-const { handleAuthDatabaseError } = require('../lib/authDb');
+const { createAuthMiddleware } = require('../lib/requestAuth');
 const Stripe = require('stripe');
 
 // This is Indiecator's own Stripe account (not the user's connected accounts)
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 
-/**
- * Middleware to verify auth and get user
- */
-async function resolveSupabaseUserFromToken(token) {
-  const supabaseUrl = process.env.SUPABASE_URL;
-  const supabaseApiKey =
-    process.env.SUPABASE_ANON_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
-
-  if (!supabaseUrl || !supabaseApiKey) {
-    throw new Error(
-      "Supabase auth config missing. Set SUPABASE_URL and SUPABASE_ANON_KEY/SUPABASE_SERVICE_ROLE_KEY."
-    );
-  }
-
-  const response = await fetch(`${supabaseUrl}/auth/v1/user`, {
-    method: "GET",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      apikey: supabaseApiKey,
-    },
-  });
-
-  if (!response.ok) {
-    return null;
-  }
-
-  return response.json();
-}
-
-async function authMiddleware(req, res, next) {
-  const token = req.headers.authorization?.replace('Bearer ', '');
-  
-  if (!token) {
-    return res.status(401).json({ error: 'No token provided' });
-  }
-
-  let supabaseUser = null;
-  try {
-    supabaseUser = await resolveSupabaseUserFromToken(token);
-  } catch (error) {
-    console.error("[Billing] Failed to validate Supabase token:", error.message);
-    return res.status(500).json({ error: "Auth configuration error" });
-  }
-
-  if (!supabaseUser?.id) {
-    return res.status(401).json({ error: "Invalid token" });
-  }
-
-  let user = null;
-  try {
-    user = await prisma.user.findUnique({
-      where: { supabaseId: supabaseUser.id },
-    });
-  } catch (error) {
-    return handleAuthDatabaseError(res, 'Billing', error);
-  }
-
-  if (!user) {
-    return res.status(404).json({ error: 'User not found' });
-  }
-
-  req.user = user;
-  next();
-}
+const authMiddleware = createAuthMiddleware('Billing');
 
 /**
  * POST /api/billing/checkout

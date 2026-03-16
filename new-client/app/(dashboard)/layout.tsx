@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 import { usePathname } from 'next/navigation'
 import Link from 'next/link'
 import { useTheme } from 'next-themes'
@@ -72,10 +72,6 @@ function DashboardLayoutContent({
   const { user, isLoading: userLoading, trialDaysRemaining, isTrialExpired, isSubscriptionActive } = useUser()
   
   const supabase = createClient()
-
-  useEffect(() => {
-    document.documentElement.dataset.reportingCurrency = user?.reportingCurrency || 'USD'
-  }, [user?.reportingCurrency])
 
   const handleSignOut = async () => {
     await supabase.auth.signOut()

@@ -22,7 +22,6 @@
 
 const prisma = require("../lib/prisma");
 const { subDays } = require("date-fns");
-const { aggregateMovementsByCurrency } = require("./mrrMovement");
 const { normalizeCurrency } = require("./currency");
 
 const RETRYABLE_PRISMA_ERROR_CODES = new Set(["P1001", "P1017", "P2024"]);
@@ -271,14 +270,178 @@ function resolveSubscriptionStatusFallback(subscription, asOf) {
   return subscription.status;
 }
 
+function ensureMapValue(map, key, createValue) {
+  if (!map.has(key)) {
+    map.set(key, createValue());
+  }
+  return map.get(key);
+}
+
+function createStateBucket() {
+  return {
+    mrrByCurrency: new Map(),
+    currencies: new Set(),
+    payingSubscriptionIds: new Set(),
+    payingCustomerIds: new Set(),
+    trialingSubscriptionIds: new Set(),
+    trialingCustomerIdsRaw: new Set(),
+    atRiskSubscriptionIds: new Set(),
+    atRiskCustomerIds: new Set(),
+  };
+}
+
+function applySubscriptionToStateBucket(bucket, options = {}) {
+  const {
+    subscriptionId = null,
+    customerId = null,
+    status = "canceled",
+    movementMrr = 0,
+    currency = "USD",
+  } = options;
+
+  const normalizedCurrency = normalizeCurrency(currency, "USD");
+  bucket.currencies.add(normalizedCurrency);
+
+  const nonPayingStatuses = new Set([
+    "canceled",
+    "unpaid",
+    "incomplete",
+    "incomplete_expired",
+    "paused",
+  ]);
+
+  if (status === "past_due") {
+    if (subscriptionId) bucket.atRiskSubscriptionIds.add(subscriptionId);
+    if (customerId) bucket.atRiskCustomerIds.add(customerId);
+  }
+
+  if (movementMrr > 0 && !nonPayingStatuses.has(status)) {
+    bucket.mrrByCurrency.set(
+      normalizedCurrency,
+      (bucket.mrrByCurrency.get(normalizedCurrency) || 0) + Number(movementMrr || 0)
+    );
+
+    if (subscriptionId) bucket.payingSubscriptionIds.add(subscriptionId);
+    if (customerId) bucket.payingCustomerIds.add(customerId);
+  }
+
+  if (status === "trialing" && subscriptionId && !bucket.payingSubscriptionIds.has(subscriptionId)) {
+    bucket.trialingSubscriptionIds.add(subscriptionId);
+    if (customerId) {
+      bucket.trialingCustomerIdsRaw.add(customerId);
+    }
+  }
+}
+
+function finalizeStateBucket(bucket) {
+  const trialingOnlyCustomerIds = new Set(
+    [...bucket.trialingCustomerIdsRaw].filter(
+      (customerId) => customerId && !bucket.payingCustomerIds.has(customerId)
+    )
+  );
+
+  return {
+    mrrByCurrency: bucket.mrrByCurrency,
+    currencies: Array.from(bucket.currencies),
+    payingCustomerIds: bucket.payingCustomerIds,
+    trialingOnlyCustomerIds,
+    atRiskCustomerIds: bucket.atRiskCustomerIds,
+    activeCustomerIds: new Set([
+      ...bucket.payingCustomerIds,
+      ...trialingOnlyCustomerIds,
+    ]),
+    activeSubscriptions:
+      bucket.payingSubscriptionIds.size + bucket.trialingSubscriptionIds.size,
+    payingSubscriptions: bucket.payingSubscriptionIds.size,
+    trialingSubscriptions: bucket.trialingSubscriptionIds.size,
+    atRiskSubscriptions: bucket.atRiskSubscriptionIds.size,
+  };
+}
+
+function createRevenueBucket() {
+  return {
+    grossRevenue: 0,
+    fees: 0,
+    refunds: 0,
+    netRevenue: 0,
+  };
+}
+
+function createMovementBucket() {
+  return {
+    newMrr: 0,
+    expansionMrr: 0,
+    contractionMrr: 0,
+    churnedMrr: 0,
+    reactivationMrr: 0,
+    newMrrNet: 0,
+    expansionMrrNet: 0,
+    contractionMrrNet: 0,
+    churnedMrrNet: 0,
+    reactivationMrrNet: 0,
+    newCount: 0,
+    expansionCount: 0,
+    contractionCount: 0,
+    churnCount: 0,
+    reactivationCount: 0,
+  };
+}
+
+function createPlanMovementBucket() {
+  return {
+    ...createMovementBucket(),
+    expansionToMrr: 0,
+    expansionFromMrr: 0,
+    expansionToSubscriptions: 0,
+    expansionFromSubscriptions: 0,
+    contractionToMrr: 0,
+    contractionFromMrr: 0,
+    contractionToSubscriptions: 0,
+    contractionFromSubscriptions: 0,
+  };
+}
+
+function createPlanCountBucket() {
+  return {
+    newCustomerIds: new Set(),
+    churnedCustomerIds: new Set(),
+    newSubscriptions: 0,
+    churnedSubscriptions: 0,
+    expansionSubscriptions: 0,
+    contractionSubscriptions: 0,
+    reactivationSubscriptions: 0,
+    expansionToSubscriptions: 0,
+    expansionFromSubscriptions: 0,
+    contractionToSubscriptions: 0,
+    contractionFromSubscriptions: 0,
+  };
+}
+
+function summarizePlanCountBucket(bucket = createPlanCountBucket()) {
+  return {
+    newCustomers: bucket.newCustomerIds.size,
+    churnedCustomers: bucket.churnedCustomerIds.size,
+    newSubscriptions: bucket.newSubscriptions,
+    churnedSubscriptions: bucket.churnedSubscriptions,
+    expansionSubscriptions: bucket.expansionSubscriptions,
+    contractionSubscriptions: bucket.contractionSubscriptions,
+    reactivationSubscriptions: bucket.reactivationSubscriptions,
+    expansionToSubscriptions: bucket.expansionToSubscriptions,
+    expansionFromSubscriptions: bucket.expansionFromSubscriptions,
+    contractionToSubscriptions: bucket.contractionToSubscriptions,
+    contractionFromSubscriptions: bucket.contractionFromSubscriptions,
+  };
+}
+
 async function getCustomerStateAsOf(integrationId, asOf) {
-  /** @type {Array<{subscriptionId: string, newMrr: number, currency: string|null, customerId: string}>} */
+  /** @type {Array<{subscriptionId: string, newMrr: number, currency: string|null, customerId: string, newPriceId: string|null}>} */
   const [mrrData, statusRows, subscriptions] = await Promise.all([
     prisma.$queryRaw`
       SELECT DISTINCT ON (m."subscriptionId")
         m."subscriptionId",
         m."newMrr",
         m.currency,
+        m."newPriceId",
         s."customerId"
       FROM "MrrMovement" m
       INNER JOIN "Subscription" s ON m."subscriptionId" = s.id
@@ -311,6 +474,7 @@ async function getCustomerStateAsOf(integrationId, asOf) {
       select: {
         id: true,
         customerId: true,
+        priceId: true,
         currency: true,
         status: true,
         createdAt: true,
@@ -328,34 +492,17 @@ async function getCustomerStateAsOf(integrationId, asOf) {
     statusRows.map((row) => [row.subscriptionId, row.status])
   );
 
-  const subscriptionCustomerMap = new Map();
-  for (const subscription of subscriptions) {
-    subscriptionCustomerMap.set(subscription.id, subscription.customerId);
-  }
-
   const latestMovementBySubscription = new Map();
   for (const row of mrrData) {
     latestMovementBySubscription.set(row.subscriptionId, row);
   }
 
-  const nonPayingStatuses = new Set([
-    "canceled",
-    "unpaid",
-    "incomplete",
-    "incomplete_expired",
-    "paused",
-  ]);
+  const overallState = createStateBucket();
+  const planStates = new Map();
 
-  const mrrByCurrency = new Map();
-  const observedCurrencies = new Set();
-  const payingSubscriptionIds = new Set();
-  const payingCustomerIds = new Set();
-
-  const atRiskSubscriptionIds = new Set();
-  const trialingSubscriptionIds = new Set();
   for (const subscription of subscriptions) {
     if (subscription.currency) {
-      observedCurrencies.add(normalizeCurrency(subscription.currency));
+      overallState.currencies.add(normalizeCurrency(subscription.currency));
     }
 
     const resolvedStatus =
@@ -371,66 +518,39 @@ async function getCustomerStateAsOf(integrationId, asOf) {
     const movementCurrency = normalizeCurrency(
       latestMovement?.currency || subscription.currency || "USD"
     );
-    if (
-      movementMrr > 0 &&
-      !nonPayingStatuses.has(resolvedStatus)
-    ) {
-      mrrByCurrency.set(
-        movementCurrency,
-        (mrrByCurrency.get(movementCurrency) || 0) + movementMrr
-      );
-      observedCurrencies.add(movementCurrency);
-      payingSubscriptionIds.add(subscription.id);
-      if (subscription.customerId) {
-        payingCustomerIds.add(subscription.customerId);
+
+    applySubscriptionToStateBucket(overallState, {
+      subscriptionId: subscription.id,
+      customerId: subscription.customerId,
+      status: resolvedStatus,
+      movementMrr,
+      currency: movementCurrency,
+    });
+
+    const currentPriceId = latestMovement?.newPriceId || subscription.priceId || null;
+    if (currentPriceId) {
+      const planState = ensureMapValue(planStates, currentPriceId, createStateBucket);
+      if (subscription.currency) {
+        planState.currencies.add(normalizeCurrency(subscription.currency));
       }
-      if (!subscriptionCustomerMap.has(subscription.id) && subscription.customerId) {
-        subscriptionCustomerMap.set(subscription.id, subscription.customerId);
-      }
-    }
-
-    if (resolvedStatus === "trialing" && !payingSubscriptionIds.has(subscription.id)) {
-      trialingSubscriptionIds.add(subscription.id);
-    }
-  }
-
-  const activeSubscriptionIds = new Set([
-    ...payingSubscriptionIds,
-    ...trialingSubscriptionIds,
-  ]);
-
-  const trialingOnlyCustomerIds = new Set();
-  for (const subscriptionId of trialingSubscriptionIds) {
-    const customerId = subscriptionCustomerMap.get(subscriptionId);
-    if (customerId && !payingCustomerIds.has(customerId)) {
-      trialingOnlyCustomerIds.add(customerId);
+      applySubscriptionToStateBucket(planState, {
+        subscriptionId: subscription.id,
+        customerId: subscription.customerId,
+        status: resolvedStatus,
+        movementMrr,
+        currency: movementCurrency,
+      });
     }
   }
 
-  const atRiskCustomerIds = new Set();
-  for (const subscriptionId of atRiskSubscriptionIds) {
-    const customerId = subscriptionCustomerMap.get(subscriptionId);
-    if (customerId) {
-      atRiskCustomerIds.add(customerId);
-    }
+  const finalizedPlanStates = new Map();
+  for (const [priceId, planState] of planStates.entries()) {
+    finalizedPlanStates.set(priceId, finalizeStateBucket(planState));
   }
-
-  const activeCustomerIds = new Set([
-    ...payingCustomerIds,
-    ...trialingOnlyCustomerIds,
-  ]);
 
   return {
-    mrrByCurrency,
-    currencies: Array.from(observedCurrencies),
-    activeCustomerIds,
-    payingCustomerIds,
-    trialingOnlyCustomerIds,
-    atRiskCustomerIds,
-    activeSubscriptions: activeSubscriptionIds.size,
-    payingSubscriptions: payingSubscriptionIds.size,
-    trialingSubscriptions: trialingSubscriptionIds.size,
-    atRiskSubscriptions: atRiskSubscriptionIds.size,
+    ...finalizeStateBucket(overallState),
+    planStateByPrice: finalizedPlanStates,
   };
 }
 
@@ -485,18 +605,26 @@ async function calculateDailySnapshot(integrationId, date) {
   });
 
   const revenueByCurrency = new Map();
+  const planRevenueByPriceCurrency = new Map();
+
   const applyRevenue = (currency, updates = {}) => {
     const normalized = normalizeCurrency(currency, "USD");
-    if (!revenueByCurrency.has(normalized)) {
-      revenueByCurrency.set(normalized, {
-        grossRevenue: 0,
-        fees: 0,
-        refunds: 0,
-        netRevenue: 0,
-      });
-    }
+    const bucket = ensureMapValue(revenueByCurrency, normalized, createRevenueBucket);
+    bucket.grossRevenue += Number(updates.grossRevenue || 0);
+    bucket.fees += Number(updates.fees || 0);
+    bucket.refunds += Number(updates.refunds || 0);
+    bucket.netRevenue += Number(updates.netRevenue || 0);
+  };
 
-    const bucket = revenueByCurrency.get(normalized);
+  const applyPlanRevenue = (priceId, currency, updates = {}) => {
+    if (!priceId) return;
+    const normalized = normalizeCurrency(currency, "USD");
+    const currencyBuckets = ensureMapValue(
+      planRevenueByPriceCurrency,
+      priceId,
+      () => new Map()
+    );
+    const bucket = ensureMapValue(currencyBuckets, normalized, createRevenueBucket);
     bucket.grossRevenue += Number(updates.grossRevenue || 0);
     bucket.fees += Number(updates.fees || 0);
     bucket.refunds += Number(updates.refunds || 0);
@@ -526,6 +654,11 @@ async function calculateDailySnapshot(integrationId, date) {
       fees: feeAmount,
       netRevenue: netAmount,
     });
+    applyPlanRevenue(charge.priceId, revenueCurrency, {
+      grossRevenue: grossAmount,
+      fees: feeAmount,
+      netRevenue: netAmount,
+    });
   }
 
   for (const refund of dayRefunds) {
@@ -541,35 +674,28 @@ async function calculateDailySnapshot(integrationId, date) {
       refunds: refundAmount,
       netRevenue: -refundAmount,
     });
+    applyPlanRevenue(refund.priceId, refundCurrency, {
+      refunds: refundAmount,
+      netRevenue: -refundAmount,
+    });
   }
 
   // === 3. CALCULATE MRR MOVEMENTS ===
   // Aggregate from MrrMovement table (populated by backfill, webhooks, daily sync)
-
-  // Get MRR movements from the MrrMovement table
-  const movementBuckets = await aggregateMovementsByCurrency(
-    integrationId,
-    dayStart,
-    dayEnd
-  );
-  const movementByCurrency = new Map(
-    movementBuckets.map((bucket) => [
-      normalizeCurrency(bucket.currency, "USD"),
-      bucket,
-    ])
-  );
-
-  // === 4. CALCULATE CUSTOMER CHANGES ===
-  // Use gross customer movements from the canonical ledger so same-day new/churn
-  // customers are preserved in history instead of disappearing in net day-end sets.
-  const customerMovementRows = await prisma.mrrMovement.findMany({
+  const dayMovements = await prisma.mrrMovement.findMany({
     where: {
       integrationId,
       date: { gte: dayStart, lte: dayEnd },
-      type: { in: ["NEW", "CHURN"] },
     },
     select: {
       type: true,
+      currency: true,
+      amount: true,
+      netAmount: true,
+      previousMrr: true,
+      newMrr: true,
+      previousPriceId: true,
+      newPriceId: true,
       subscription: {
         select: {
           customerId: true,
@@ -578,11 +704,109 @@ async function calculateDailySnapshot(integrationId, date) {
     },
   });
 
+  const movementByCurrency = new Map();
+  const planMovementByPriceCurrency = new Map();
+  const planCountBuckets = new Map();
   const newCustomerIds = new Set();
   const churnedCustomerIds = new Set();
+  let newSubscriptionsCount = 0;
+  let churnedSubscriptionsCount = 0;
+  let expansionSubscriptionsCount = 0;
+  let contractionSubscriptionsCount = 0;
+  let reactivationSubscriptionsCount = 0;
 
-  for (const row of customerMovementRows) {
+  const applyMovementTotals = (bucket, movementType, row, options = {}) => {
+    const {
+      usePreviousMrr = false,
+      useNewMrr = false,
+      recordExpansionTo = false,
+      recordExpansionFrom = false,
+      recordContractionTo = false,
+      recordContractionFrom = false,
+    } = options;
+
+    const amount = Number(row.amount || 0);
+    const netAmount = Number(row.netAmount || 0);
+    const previousMrr = Number(row.previousMrr || 0);
+    const newMrr = Number(row.newMrr || 0);
+
+    switch (movementType) {
+      case "NEW":
+        bucket.newMrr += amount;
+        bucket.newMrrNet += netAmount;
+        bucket.newCount += 1;
+        break;
+      case "REACTIVATION":
+        bucket.reactivationMrr += amount;
+        bucket.reactivationMrrNet += netAmount;
+        bucket.reactivationCount += 1;
+        break;
+      case "CHURN":
+        bucket.churnedMrr += Math.abs(amount);
+        bucket.churnedMrrNet += Math.abs(netAmount);
+        bucket.churnCount += 1;
+        break;
+      case "EXPANSION":
+        if (usePreviousMrr) {
+          bucket.contractionMrr += previousMrr;
+          bucket.contractionCount += 1;
+        }
+        if (useNewMrr) {
+          bucket.expansionMrr += newMrr;
+          bucket.expansionCount += 1;
+        }
+        if (recordExpansionTo) {
+          bucket.expansionToMrr += newMrr;
+          bucket.expansionToSubscriptions += 1;
+        }
+        if (recordExpansionFrom) {
+          bucket.expansionFromMrr += previousMrr;
+          bucket.expansionFromSubscriptions += 1;
+        }
+        break;
+      case "CONTRACTION":
+        if (usePreviousMrr) {
+          bucket.contractionMrr += previousMrr;
+          bucket.contractionCount += 1;
+        }
+        if (useNewMrr) {
+          bucket.expansionMrr += newMrr;
+          bucket.expansionCount += 1;
+        }
+        if (recordContractionTo) {
+          bucket.contractionToMrr += newMrr;
+          bucket.contractionToSubscriptions += 1;
+        }
+        if (recordContractionFrom) {
+          bucket.contractionFromMrr += previousMrr;
+          bucket.contractionFromSubscriptions += 1;
+        }
+        break;
+      default:
+        break;
+    }
+  };
+
+  for (const row of dayMovements) {
     const customerId = row.subscription?.customerId;
+    const movementCurrency = normalizeCurrency(row.currency, "USD");
+    const currencyBucket = ensureMapValue(
+      movementByCurrency,
+      movementCurrency,
+      createMovementBucket
+    );
+
+    applyMovementTotals(currencyBucket, row.type, row, {
+      usePreviousMrr: row.type === "CONTRACTION" || row.type === "EXPANSION",
+      useNewMrr: row.type === "CONTRACTION" || row.type === "EXPANSION",
+    });
+
+    if (row.type === "NEW") newSubscriptionsCount += 1;
+    if (row.type === "CHURN") churnedSubscriptionsCount += 1;
+    if (row.type === "EXPANSION") expansionSubscriptionsCount += 1;
+    if (row.type === "CONTRACTION") contractionSubscriptionsCount += 1;
+    if (row.type === "REACTIVATION") reactivationSubscriptionsCount += 1;
+
     if (!customerId) continue;
 
     if (row.type === "NEW") {
@@ -592,33 +816,139 @@ async function calculateDailySnapshot(integrationId, date) {
     if (row.type === "CHURN") {
       churnedCustomerIds.add(customerId);
     }
+
+    const currentPlanCountBucket = row.newPriceId
+      ? ensureMapValue(planCountBuckets, row.newPriceId, createPlanCountBucket)
+      : null;
+    const previousPlanCountBucket = row.previousPriceId
+      ? ensureMapValue(planCountBuckets, row.previousPriceId, createPlanCountBucket)
+      : null;
+
+    if (row.type === "NEW" && row.newPriceId) {
+      currentPlanCountBucket.newSubscriptions += 1;
+      currentPlanCountBucket.newCustomerIds.add(customerId);
+    }
+
+    if (row.type === "REACTIVATION" && row.newPriceId) {
+      currentPlanCountBucket.reactivationSubscriptions += 1;
+    }
+
+    if (row.type === "CHURN" && row.previousPriceId) {
+      previousPlanCountBucket.churnedSubscriptions += 1;
+      previousPlanCountBucket.churnedCustomerIds.add(customerId);
+    }
+
+    if (row.newPriceId) {
+      const planCurrencyBucket = ensureMapValue(
+        ensureMapValue(planMovementByPriceCurrency, row.newPriceId, () => new Map()),
+        movementCurrency,
+        createPlanMovementBucket
+      );
+
+      if (row.newPriceId === row.previousPriceId) {
+        if (Number(row.newMrr || 0) >= Number(row.previousMrr || 0)) {
+          const delta = Number(row.newMrr || 0) - Number(row.previousMrr || 0);
+          planCurrencyBucket.expansionMrr += delta;
+          planCurrencyBucket.expansionToMrr += delta;
+          const planCountBucket = ensureMapValue(
+            planCountBuckets,
+            row.newPriceId,
+            createPlanCountBucket
+          );
+          planCountBucket.expansionSubscriptions += 1;
+          planCountBucket.expansionToSubscriptions += 1;
+        } else {
+          const delta = Number(row.previousMrr || 0) - Number(row.newMrr || 0);
+          planCurrencyBucket.contractionMrr += delta;
+          planCurrencyBucket.contractionFromMrr += delta;
+          const planCountBucket = ensureMapValue(
+            planCountBuckets,
+            row.newPriceId,
+            createPlanCountBucket
+          );
+          planCountBucket.contractionSubscriptions += 1;
+          planCountBucket.contractionFromSubscriptions += 1;
+        }
+      } else {
+        if (row.type === "NEW") {
+          applyMovementTotals(planCurrencyBucket, "NEW", row);
+        } else if (row.type === "REACTIVATION") {
+          applyMovementTotals(planCurrencyBucket, "REACTIVATION", row);
+        } else if (row.type === "EXPANSION") {
+          applyMovementTotals(planCurrencyBucket, "EXPANSION", row, {
+            useNewMrr: true,
+            recordExpansionTo: true,
+          });
+          const planCountBucket = ensureMapValue(
+            planCountBuckets,
+            row.newPriceId,
+            createPlanCountBucket
+          );
+          planCountBucket.expansionSubscriptions += 1;
+          planCountBucket.expansionToSubscriptions += 1;
+        } else if (row.type === "CONTRACTION") {
+          applyMovementTotals(planCurrencyBucket, "CONTRACTION", row, {
+            useNewMrr: true,
+            recordContractionTo: true,
+          });
+          const planCountBucket = ensureMapValue(
+            planCountBuckets,
+            row.newPriceId,
+            createPlanCountBucket
+          );
+          planCountBucket.contractionSubscriptions += 1;
+          planCountBucket.contractionToSubscriptions += 1;
+        }
+      }
+    }
+
+    if (
+      row.previousPriceId &&
+      row.previousPriceId !== row.newPriceId &&
+      (row.type === "CHURN" || row.type === "EXPANSION" || row.type === "CONTRACTION")
+    ) {
+      const planCurrencyBucket = ensureMapValue(
+        ensureMapValue(
+          planMovementByPriceCurrency,
+          row.previousPriceId,
+          () => new Map()
+        ),
+        movementCurrency,
+        createPlanMovementBucket
+      );
+
+      if (row.type === "CHURN") {
+        applyMovementTotals(planCurrencyBucket, "CHURN", row);
+      } else if (row.type === "EXPANSION") {
+        applyMovementTotals(planCurrencyBucket, "EXPANSION", row, {
+          usePreviousMrr: true,
+          recordExpansionFrom: true,
+        });
+        const planCountBucket = ensureMapValue(
+          planCountBuckets,
+          row.previousPriceId,
+          createPlanCountBucket
+        );
+        planCountBucket.expansionSubscriptions += 1;
+        planCountBucket.expansionFromSubscriptions += 1;
+      } else if (row.type === "CONTRACTION") {
+        applyMovementTotals(planCurrencyBucket, "CONTRACTION", row, {
+          usePreviousMrr: true,
+          recordContractionFrom: true,
+        });
+        const planCountBucket = ensureMapValue(
+          planCountBuckets,
+          row.previousPriceId,
+          createPlanCountBucket
+        );
+        planCountBucket.contractionSubscriptions += 1;
+        planCountBucket.contractionFromSubscriptions += 1;
+      }
+    }
   }
 
   const newCustomers = newCustomerIds.size;
   const churnedCustomers = churnedCustomerIds.size;
-
-  // === 5. CALCULATE NEW & CHURNED SUBSCRIPTIONS ===
-  // Count NEW MrrMovement records for this day
-  const newSubscriptionsCount = movementBuckets.reduce(
-    (sum, bucket) => sum + Number(bucket.newCount || 0),
-    0
-  );
-  const churnedSubscriptionsCount = movementBuckets.reduce(
-    (sum, bucket) => sum + Number(bucket.churnCount || 0),
-    0
-  );
-  const expansionSubscriptionsCount = movementBuckets.reduce(
-    (sum, bucket) => sum + Number(bucket.expansionCount || 0),
-    0
-  );
-  const contractionSubscriptionsCount = movementBuckets.reduce(
-    (sum, bucket) => sum + Number(bucket.contractionCount || 0),
-    0
-  );
-  const reactivationSubscriptionsCount = movementBuckets.reduce(
-    (sum, bucket) => sum + Number(bucket.reactivationCount || 0),
-    0
-  );
 
   const currencies = new Set([
     ...stateToday.currencies,
@@ -627,10 +957,108 @@ async function calculateDailySnapshot(integrationId, date) {
     ...Array.from(movementByCurrency.keys()),
   ]);
 
-  if (!currencies.size) {
-    await prisma.dailySnapshot.deleteMany({
-      where: { integrationId, date: dayStart },
-    });
+  const planSnapshotRows = [];
+  const planIds = new Set([
+    ...stateToday.planStateByPrice.keys(),
+    ...Array.from(planRevenueByPriceCurrency.keys()),
+    ...Array.from(planMovementByPriceCurrency.keys()),
+  ]);
+
+  for (const priceId of planIds) {
+    const todayPlanState = stateToday.planStateByPrice.get(priceId) || finalizeStateBucket(createStateBucket());
+    const priceRevenueByCurrency = planRevenueByPriceCurrency.get(priceId) || new Map();
+    const priceMovementByCurrency = planMovementByPriceCurrency.get(priceId) || new Map();
+    const planCounts = summarizePlanCountBucket(
+      planCountBuckets.get(priceId) || createPlanCountBucket()
+    );
+
+    const planCurrencies = new Set([
+      ...todayPlanState.currencies,
+      ...Array.from(priceRevenueByCurrency.keys()),
+      ...Array.from(priceMovementByCurrency.keys()),
+    ]);
+
+    for (const currency of planCurrencies) {
+      const normalizedCurrency = normalizeCurrency(currency, "USD");
+      const mrr = Number(todayPlanState.mrrByCurrency.get(normalizedCurrency) || 0);
+      const arr = mrr * 12;
+      const revenue = priceRevenueByCurrency.get(normalizedCurrency) || createRevenueBucket();
+      const movement = priceMovementByCurrency.get(normalizedCurrency) || createPlanMovementBucket();
+      const previousMrrBase = Math.max(
+        0,
+        mrr -
+          Number(movement.newMrr || 0) -
+          Number(movement.expansionMrr || 0) -
+          Number(movement.reactivationMrr || 0) +
+          Number(movement.contractionMrr || 0) +
+          Number(movement.churnedMrr || 0)
+      );
+      const mrrChurnRate =
+        previousMrrBase > 0
+          ? (Number(movement.churnedMrr || 0) / previousMrrBase) * 100
+          : 0;
+      const activePlanCustomers = todayPlanState.activeCustomerIds?.size || 0;
+
+      planSnapshotRows.push({
+        date: dayStart,
+        integrationId,
+        priceId,
+        currency: normalizedCurrency,
+        mrr,
+        arr,
+        grossRevenue: Number(revenue.grossRevenue || 0),
+        fees: Number(revenue.fees || 0),
+        refunds: Number(revenue.refunds || 0),
+        netRevenue: Number(revenue.netRevenue || 0),
+        newMrr: Number(movement.newMrr || 0),
+        expansionMrr: Number(movement.expansionMrr || 0),
+        contractionMrr: Number(movement.contractionMrr || 0),
+        churnedMrr: Number(movement.churnedMrr || 0),
+        reactivationMrr: Number(movement.reactivationMrr || 0),
+        newMrrNet: Number(movement.newMrrNet || 0),
+        expansionMrrNet: Number(movement.expansionMrrNet || 0),
+        contractionMrrNet: Number(movement.contractionMrrNet || 0),
+        churnedMrrNet: Number(movement.churnedMrrNet || 0),
+        reactivationMrrNet: Number(movement.reactivationMrrNet || 0),
+        expansionToMrr: Number(movement.expansionToMrr || 0),
+        expansionFromMrr: Number(movement.expansionFromMrr || 0),
+        expansionToSubscriptions: Number(planCounts.expansionToSubscriptions || 0),
+        expansionFromSubscriptions: Number(planCounts.expansionFromSubscriptions || 0),
+        contractionToMrr: Number(movement.contractionToMrr || 0),
+        contractionFromMrr: Number(movement.contractionFromMrr || 0),
+        contractionToSubscriptions: Number(planCounts.contractionToSubscriptions || 0),
+        contractionFromSubscriptions: Number(planCounts.contractionFromSubscriptions || 0),
+        activeSubscriptions: Number(todayPlanState.activeSubscriptions || 0),
+        activeCustomers: activePlanCustomers,
+        payingSubscriptions: Number(todayPlanState.payingSubscriptions || 0),
+        trialingSubscriptions: Number(todayPlanState.trialingSubscriptions || 0),
+        atRiskSubscriptions: Number(todayPlanState.atRiskSubscriptions || 0),
+        payingCustomers: Number(todayPlanState.payingCustomerIds?.size || 0),
+        trialingCustomers: Number(todayPlanState.trialingOnlyCustomerIds?.size || 0),
+        atRiskCustomers: Number(todayPlanState.atRiskCustomerIds?.size || 0),
+        newCustomers: Number(planCounts.newCustomers || 0),
+        newSubscriptions: Number(planCounts.newSubscriptions || 0),
+        churnedCustomers: Number(planCounts.churnedCustomers || 0),
+        churnedSubscriptions: Number(planCounts.churnedSubscriptions || 0),
+        expansionSubscriptions: Number(planCounts.expansionSubscriptions || 0),
+        contractionSubscriptions: Number(planCounts.contractionSubscriptions || 0),
+        reactivationSubscriptions: Number(planCounts.reactivationSubscriptions || 0),
+        churnRate: mrrChurnRate,
+        mrrChurnRate,
+        arpu: activePlanCustomers > 0 ? Math.round(mrr / activePlanCustomers) : 0,
+      });
+    }
+  }
+
+  if (!currencies.size && !planSnapshotRows.length) {
+    await prisma.$transaction([
+      prisma.dailySnapshot.deleteMany({
+        where: { integrationId, date: dayStart },
+      }),
+      prisma.planDailySnapshot.deleteMany({
+        where: { integrationId, date: dayStart },
+      }),
+    ]);
     return;
   }
 
@@ -715,29 +1143,25 @@ async function calculateDailySnapshot(integrationId, date) {
     });
   }
 
-  await prisma.dailySnapshot.deleteMany({
-    where: {
-      integrationId,
-      date: dayStart,
-      currency: {
-        notIn: snapshotRows.map((row) => row.currency),
-      },
-    },
-  });
-
-  for (const row of snapshotRows) {
-    await prisma.dailySnapshot.upsert({
-      where: {
-        date_integrationId_currency: {
-          date: row.date,
-          integrationId: row.integrationId,
-          currency: row.currency,
-        },
-      },
-      update: row,
-      create: row,
+  await prisma.$transaction(async (tx) => {
+    await tx.dailySnapshot.deleteMany({
+      where: { integrationId, date: dayStart },
     });
-  }
+    if (snapshotRows.length > 0) {
+      await tx.dailySnapshot.createMany({
+        data: snapshotRows,
+      });
+    }
+
+    await tx.planDailySnapshot.deleteMany({
+      where: { integrationId, date: dayStart },
+    });
+    if (planSnapshotRows.length > 0) {
+      await tx.planDailySnapshot.createMany({
+        data: planSnapshotRows,
+      });
+    }
+  });
 }
 
 /**

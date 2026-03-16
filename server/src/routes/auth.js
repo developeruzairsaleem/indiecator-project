@@ -9,6 +9,7 @@
 const express = require('express');
 const router = express.Router();
 const prisma = require('../lib/prisma');
+const { verifySupabaseAccessToken } = require('../lib/requestAuth');
 
 /**
  * Middleware to verify Supabase auth token
@@ -20,11 +21,18 @@ async function authMiddleware(req, res, next) {
     return res.status(401).json({ error: 'No token provided' });
   }
 
-  // In production, you'd verify the JWT with Supabase
-  // For now, we trust the token and extract user info from the request
-  // The frontend sends the user data after Supabase auth
-  req.authToken = token;
-  next();
+  try {
+    const payload = await verifySupabaseAccessToken(token);
+    if (!payload?.sub) {
+      return res.status(401).json({ error: 'Invalid token' });
+    }
+    req.authToken = token;
+    req.auth = payload;
+    next();
+  } catch (error) {
+    console.error('[Auth] Token verification error:', error.message);
+    return res.status(500).json({ error: 'Auth configuration error' });
+  }
 }
 
 /**
@@ -35,10 +43,11 @@ async function authMiddleware(req, res, next) {
  */
 router.post('/sync', authMiddleware, async (req, res) => {
   try {
-    const { supabaseId, email, name, avatarUrl } = req.body;
+    const { email, name, avatarUrl } = req.body;
+    const supabaseId = req.auth?.sub;
 
     if (!supabaseId || !email) {
-      return res.status(400).json({ error: 'supabaseId and email are required' });
+      return res.status(400).json({ error: 'Verified user and email are required' });
     }
 
     // Find or create user
@@ -105,11 +114,7 @@ router.post('/sync', authMiddleware, async (req, res) => {
  */
 router.get('/me', authMiddleware, async (req, res) => {
   try {
-    const { supabaseId } = req.query;
-
-    if (!supabaseId) {
-      return res.status(400).json({ error: 'supabaseId is required' });
-    }
+    const supabaseId = req.auth?.sub;
 
     const user = await prisma.user.findUnique({
       where: { supabaseId },
@@ -140,11 +145,8 @@ router.get('/me', authMiddleware, async (req, res) => {
  */
 router.patch('/me/preferences', authMiddleware, async (req, res) => {
   try {
-    const { supabaseId, name, reportingCurrency } = req.body;
-
-    if (!supabaseId) {
-      return res.status(400).json({ error: 'supabaseId is required' });
-    }
+    const { name, reportingCurrency } = req.body;
+    const supabaseId = req.auth?.sub;
 
     const user = await prisma.user.findUnique({
       where: { supabaseId },

@@ -67,7 +67,6 @@ export default function SettingsPage() {
       }
 
       await updateUserPreferences(session.access_token, {
-        supabaseId: supabaseUser.id,
         name,
         reportingCurrency,
       })

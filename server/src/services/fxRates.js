@@ -11,8 +11,28 @@ const ECB_SOURCE = "ECB_EXR";
 const ECB_BASE_CURRENCY = "EUR";
 const ECB_LOOKBACK_DAYS = 10;
 
+function isValidDate(value) {
+  return value instanceof Date && !Number.isNaN(value.getTime());
+}
+
+function coerceValidDate(value, fallback = null) {
+  if (value == null) {
+    return fallback;
+  }
+
+  const candidate = value instanceof Date ? new Date(value) : new Date(value);
+  if (!isValidDate(candidate)) {
+    return fallback;
+  }
+
+  return candidate;
+}
+
 function getUtcStartOfDay(date) {
-  const value = new Date(date);
+  const value = coerceValidDate(date);
+  if (!value) {
+    return new Date(NaN);
+  }
   value.setUTCHours(0, 0, 0, 0);
   return value;
 }
@@ -224,6 +244,13 @@ async function loadFxRateIndex(
   endDate,
   dbClient = prisma
 ) {
+  const validStartDate = coerceValidDate(startDate, new Date());
+  const validEndDate = coerceValidDate(endDate, validStartDate);
+  const normalizedStartDate =
+    validStartDate <= validEndDate ? validStartDate : validEndDate;
+  const normalizedEndDate =
+    validEndDate >= validStartDate ? validEndDate : validStartDate;
+
   const normalizedCurrencies = [...new Set(
     (quoteCurrencies || [])
       .map((currency) => normalizeCurrency(currency))
@@ -232,8 +259,8 @@ async function loadFxRateIndex(
 
   const { unsupportedCurrencies } = await ensureFxRates(
     normalizedCurrencies,
-    startDate,
-    endDate,
+    normalizedStartDate,
+    normalizedEndDate,
     dbClient
   );
 
@@ -244,8 +271,8 @@ async function loadFxRateIndex(
         in: normalizedCurrencies.filter((currency) => currency !== ECB_BASE_CURRENCY),
       },
       date: {
-        gte: shiftUtcDate(startDate, -ECB_LOOKBACK_DAYS),
-        lte: getUtcStartOfDay(endDate),
+        gte: shiftUtcDate(normalizedStartDate, -ECB_LOOKBACK_DAYS),
+        lte: getUtcStartOfDay(normalizedEndDate),
       },
     },
     orderBy: [{ quoteCurrency: "asc" }, { date: "asc" }],
@@ -342,4 +369,5 @@ module.exports = {
   convertMinorUnitsWithIndex,
   resolveRateOnOrBefore,
   getUtcStartOfDay,
+  coerceValidDate,
 };
