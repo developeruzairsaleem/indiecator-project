@@ -2,166 +2,29 @@
  * Metrics Service
  *
  * Calculates and stores daily snapshots of business metrics.
- *
- * KEY CONCEPTS:
- * - MRR (Monthly Recurring Revenue) = sum of all active subscriptions normalized to monthly
- * - Revenue = actual money from charges (real cash flow)
- * - These are DIFFERENT: MRR is theoretical, Revenue is actual
- *
- * CALCULATION RULES:
- * - MRR from MrrMovements (point-in-time accurate historical calculation)
- * - Revenue from CHARGES where status = 'succeeded' and isRefund = false
- * - Refunds from CHARGES where isRefund = true
- *
- * HISTORICAL MRR CALCULATION:
- * We use MrrMovement records to calculate historical MRR accurately.
- * For any given date, we find the latest movement for each subscription
- * as of that date and sum up newMrr values (where newMrr > 0 means active).
- * This correctly handles subscriptions that have since been canceled.
  */
 
 const prisma = require("../lib/prisma");
-const { subDays } = require("date-fns");
 const { normalizeCurrency } = require("./currency");
+const {
+  runWithTransientRetry,
+  getUtcStartOfDay,
+  getUtcEndOfDay,
+  resolveHistoryStartDate,
+} = require("./metrics-runtime");
+const {
+  resolveSubscriptionStatusFallback,
+  ensureMapValue,
+  createStateBucket,
+  applySubscriptionToStateBucket,
+  finalizeStateBucket,
+  createRevenueBucket,
+  createMovementBucket,
+  createPlanMovementBucket,
+  createPlanCountBucket,
+  summarizePlanCountBucket,
+} = require("./metrics-state");
 
-const RETRYABLE_PRISMA_ERROR_CODES = new Set(["P1001", "P1017", "P2024"]);
-
-function isRetryablePrismaError(error) {
-  if (!error) return false;
-  if (RETRYABLE_PRISMA_ERROR_CODES.has(error.code)) return true;
-
-  const message = String(error.message || "");
-  return (
-    message.includes("MaxClientsInSessionMode") ||
-    message.includes("max clients reached") ||
-    message.includes("Server has closed the connection") ||
-    message.includes("Timed out fetching a new connection from the connection pool")
-  );
-}
-
-async function runWithTransientRetry(taskName, task, options = {}) {
-  const maxAttempts = options.maxAttempts || 5;
-  const baseDelayMs = options.baseDelayMs || 500;
-
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      return await task();
-    } catch (error) {
-      const shouldRetry =
-        isRetryablePrismaError(error) && attempt < maxAttempts;
-
-      if (!shouldRetry) {
-        throw error;
-      }
-
-      const delayMs = baseDelayMs * Math.pow(2, attempt - 1);
-      console.warn(
-        `[Metrics] ${taskName} transient DB error (attempt ${attempt}/${maxAttempts}): ${error.code || error.message}. Retrying in ${delayMs}ms...`
-      );
-      await new Promise((resolve) => setTimeout(resolve, delayMs));
-    }
-  }
-}
-
-/**
- * Get UTC start of day
- */
-function getUtcStartOfDay(date) {
-  const d = new Date(date);
-  d.setUTCHours(0, 0, 0, 0);
-  return d;
-}
-
-/**
- * Get UTC end of day
- */
-function getUtcEndOfDay(date) {
-  const d = new Date(date);
-  d.setUTCHours(23, 59, 59, 999);
-  return d;
-}
-
-async function resolveHistoryStartDate(integrationId, options = {}) {
-  const { startDate = null, daysBack = null } = options;
-
-  if (startDate) {
-    return getUtcStartOfDay(startDate);
-  }
-
-  if (typeof daysBack === "number") {
-    return getUtcStartOfDay(subDays(new Date(), daysBack));
-  }
-
-  const [movement, invoice, charge, statusHistory, subscription] = await Promise.all([
-    prisma.mrrMovement.aggregate({
-      where: { integrationId },
-      _min: { date: true },
-    }),
-    prisma.invoice.aggregate({
-      where: { integrationId },
-      _min: {
-        periodStart: true,
-        paidAt: true,
-        platformCreatedAt: true,
-        invoiceDate: true,
-        createdAt: true,
-      },
-    }),
-    prisma.charge.aggregate({
-      where: { integrationId },
-      _min: { chargeDate: true },
-    }),
-    prisma.subscriptionStatusHistory.aggregate({
-      where: { integrationId },
-      _min: { effectiveAt: true },
-    }),
-    prisma.subscription.aggregate({
-      where: { integrationId },
-      _min: {
-        trialStart: true,
-        startedAt: true,
-        currentPeriodStart: true,
-        createdAt: true,
-      },
-    }),
-  ]);
-
-  const candidates = [
-    movement?._min?.date || null,
-    invoice?._min?.periodStart || null,
-    invoice?._min?.paidAt || null,
-    invoice?._min?.platformCreatedAt || null,
-    invoice?._min?.invoiceDate || null,
-    invoice?._min?.createdAt || null,
-    charge?._min?.chargeDate || null,
-    statusHistory?._min?.effectiveAt || null,
-    subscription?._min?.trialStart || null,
-    subscription?._min?.startedAt || null,
-    subscription?._min?.currentPeriodStart || null,
-    subscription?._min?.createdAt || null,
-  ].filter(Boolean);
-
-  if (candidates.length === 0) {
-    return getUtcStartOfDay(new Date());
-  }
-
-  let earliest = candidates[0];
-  for (const candidate of candidates) {
-    if (candidate < earliest) earliest = candidate;
-  }
-
-  return getUtcStartOfDay(earliest);
-}
-
-/**
- * Recalculate historical metrics for an integration.
- *
- * Supported call styles:
- * - recalculateHistory(id) -> full history (default)
- * - recalculateHistory(id, { startDate })
- * - recalculateHistory(id, { daysBack })
- * - recalculateHistory(id, number) // legacy daysBack
- */
 async function recalculateHistory(integrationId, options = {}) {
   const normalizedOptions =
     typeof options === "number"
@@ -182,10 +45,7 @@ async function recalculateHistory(integrationId, options = {}) {
     throw new Error("Integration not found");
   }
 
-  const startDate = await resolveHistoryStartDate(
-    integrationId,
-    normalizedOptions
-  );
+  const startDate = await resolveHistoryStartDate(integrationId, normalizedOptions);
   const today = getUtcStartOfDay(new Date());
   const totalDays =
     Math.floor((today.getTime() - startDate.getTime()) / 86400000) + 1;
@@ -197,7 +57,6 @@ async function recalculateHistory(integrationId, options = {}) {
   let currentDate = new Date(startDate);
   let daysProcessed = 0;
 
-  // Process each day
   while (currentDate <= today) {
     const snapshotDate = new Date(currentDate);
     await runWithTransientRetry(
@@ -214,7 +73,6 @@ async function recalculateHistory(integrationId, options = {}) {
       });
     }
 
-    // Log progress every 30 days
     if (daysProcessed % 30 === 0) {
       console.log(`[Metrics] Processed ${daysProcessed} days...`);
     }
@@ -228,208 +86,6 @@ async function recalculateHistory(integrationId, options = {}) {
     endDate: today,
     daysProcessed,
     totalDays,
-  };
-}
-
-/**
- * Calculate and store metrics for a single day
- * This is the CORE function - called for historical backfill and daily updates
- *
- * @param {string} integrationId - Integration to calculate for
- * @param {Date} date - The day to calculate (UTC start of day)
- */
-function resolveSubscriptionStatusFallback(subscription, asOf) {
-  if (subscription.endedAt && subscription.endedAt <= asOf) {
-    return "canceled";
-  }
-
-  if (
-    subscription.canceledAt &&
-    subscription.canceledAt <= asOf &&
-    subscription.status === "canceled"
-  ) {
-    return "canceled";
-  }
-
-  if (
-    subscription.trialStart &&
-    subscription.trialStart <= asOf &&
-    (!subscription.trialEnd || subscription.trialEnd > asOf)
-  ) {
-    return "trialing";
-  }
-
-  if (
-    subscription.trialEnd &&
-    subscription.trialEnd <= asOf &&
-    subscription.status === "trialing"
-  ) {
-    return "active";
-  }
-
-  return subscription.status;
-}
-
-function ensureMapValue(map, key, createValue) {
-  if (!map.has(key)) {
-    map.set(key, createValue());
-  }
-  return map.get(key);
-}
-
-function createStateBucket() {
-  return {
-    mrrByCurrency: new Map(),
-    currencies: new Set(),
-    payingSubscriptionIds: new Set(),
-    payingCustomerIds: new Set(),
-    trialingSubscriptionIds: new Set(),
-    trialingCustomerIdsRaw: new Set(),
-    atRiskSubscriptionIds: new Set(),
-    atRiskCustomerIds: new Set(),
-  };
-}
-
-function applySubscriptionToStateBucket(bucket, options = {}) {
-  const {
-    subscriptionId = null,
-    customerId = null,
-    status = "canceled",
-    movementMrr = 0,
-    currency = "USD",
-  } = options;
-
-  const normalizedCurrency = normalizeCurrency(currency, "USD");
-  bucket.currencies.add(normalizedCurrency);
-
-  const nonPayingStatuses = new Set([
-    "canceled",
-    "unpaid",
-    "incomplete",
-    "incomplete_expired",
-    "paused",
-  ]);
-
-  if (status === "past_due") {
-    if (subscriptionId) bucket.atRiskSubscriptionIds.add(subscriptionId);
-    if (customerId) bucket.atRiskCustomerIds.add(customerId);
-  }
-
-  if (movementMrr > 0 && !nonPayingStatuses.has(status)) {
-    bucket.mrrByCurrency.set(
-      normalizedCurrency,
-      (bucket.mrrByCurrency.get(normalizedCurrency) || 0) + Number(movementMrr || 0)
-    );
-
-    if (subscriptionId) bucket.payingSubscriptionIds.add(subscriptionId);
-    if (customerId) bucket.payingCustomerIds.add(customerId);
-  }
-
-  if (status === "trialing" && subscriptionId && !bucket.payingSubscriptionIds.has(subscriptionId)) {
-    bucket.trialingSubscriptionIds.add(subscriptionId);
-    if (customerId) {
-      bucket.trialingCustomerIdsRaw.add(customerId);
-    }
-  }
-}
-
-function finalizeStateBucket(bucket) {
-  const trialingOnlyCustomerIds = new Set(
-    [...bucket.trialingCustomerIdsRaw].filter(
-      (customerId) => customerId && !bucket.payingCustomerIds.has(customerId)
-    )
-  );
-
-  return {
-    mrrByCurrency: bucket.mrrByCurrency,
-    currencies: Array.from(bucket.currencies),
-    payingCustomerIds: bucket.payingCustomerIds,
-    trialingOnlyCustomerIds,
-    atRiskCustomerIds: bucket.atRiskCustomerIds,
-    activeCustomerIds: new Set([
-      ...bucket.payingCustomerIds,
-      ...trialingOnlyCustomerIds,
-    ]),
-    activeSubscriptions:
-      bucket.payingSubscriptionIds.size + bucket.trialingSubscriptionIds.size,
-    payingSubscriptions: bucket.payingSubscriptionIds.size,
-    trialingSubscriptions: bucket.trialingSubscriptionIds.size,
-    atRiskSubscriptions: bucket.atRiskSubscriptionIds.size,
-  };
-}
-
-function createRevenueBucket() {
-  return {
-    grossRevenue: 0,
-    fees: 0,
-    refunds: 0,
-    netRevenue: 0,
-  };
-}
-
-function createMovementBucket() {
-  return {
-    newMrr: 0,
-    expansionMrr: 0,
-    contractionMrr: 0,
-    churnedMrr: 0,
-    reactivationMrr: 0,
-    newMrrNet: 0,
-    expansionMrrNet: 0,
-    contractionMrrNet: 0,
-    churnedMrrNet: 0,
-    reactivationMrrNet: 0,
-    newCount: 0,
-    expansionCount: 0,
-    contractionCount: 0,
-    churnCount: 0,
-    reactivationCount: 0,
-  };
-}
-
-function createPlanMovementBucket() {
-  return {
-    ...createMovementBucket(),
-    expansionToMrr: 0,
-    expansionFromMrr: 0,
-    expansionToSubscriptions: 0,
-    expansionFromSubscriptions: 0,
-    contractionToMrr: 0,
-    contractionFromMrr: 0,
-    contractionToSubscriptions: 0,
-    contractionFromSubscriptions: 0,
-  };
-}
-
-function createPlanCountBucket() {
-  return {
-    newCustomerIds: new Set(),
-    churnedCustomerIds: new Set(),
-    newSubscriptions: 0,
-    churnedSubscriptions: 0,
-    expansionSubscriptions: 0,
-    contractionSubscriptions: 0,
-    reactivationSubscriptions: 0,
-    expansionToSubscriptions: 0,
-    expansionFromSubscriptions: 0,
-    contractionToSubscriptions: 0,
-    contractionFromSubscriptions: 0,
-  };
-}
-
-function summarizePlanCountBucket(bucket = createPlanCountBucket()) {
-  return {
-    newCustomers: bucket.newCustomerIds.size,
-    churnedCustomers: bucket.churnedCustomerIds.size,
-    newSubscriptions: bucket.newSubscriptions,
-    churnedSubscriptions: bucket.churnedSubscriptions,
-    expansionSubscriptions: bucket.expansionSubscriptions,
-    contractionSubscriptions: bucket.contractionSubscriptions,
-    reactivationSubscriptions: bucket.reactivationSubscriptions,
-    expansionToSubscriptions: bucket.expansionToSubscriptions,
-    expansionFromSubscriptions: bucket.expansionFromSubscriptions,
-    contractionToSubscriptions: bucket.contractionToSubscriptions,
-    contractionFromSubscriptions: bucket.contractionFromSubscriptions,
   };
 }
 
@@ -508,10 +164,6 @@ async function getCustomerStateAsOf(integrationId, asOf) {
     const resolvedStatus =
       statusBySubscription.get(subscription.id) ||
       resolveSubscriptionStatusFallback(subscription, asOf);
-
-    if (resolvedStatus === "past_due") {
-      atRiskSubscriptionIds.add(subscription.id);
-    }
 
     const latestMovement = latestMovementBySubscription.get(subscription.id);
     const movementMrr = Number(latestMovement?.newMrr || 0);

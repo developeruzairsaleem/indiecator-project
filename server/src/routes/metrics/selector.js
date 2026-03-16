@@ -1,11 +1,12 @@
 "use strict";
 
+const { getSingleQueryValue } = require("./shared");
+const { loadFxRateIndex, convertMinorUnitsWithIndex } = require("../../services/fxRates");
+const { normalizeCurrency } = require("../../services/currency");
+
 async function buildPlanSelectorPayload(deps, userId, reportingCurrency = "USD", filters = {}) {
   const {
     prisma,
-    normalizeCurrency,
-    loadFxRateIndex,
-    convertMinorUnitsWithIndex,
     getLatestPlanSnapshotRowsForPrices,
   } = deps;
   const { projectId = null, integrationId = null } = filters;
@@ -197,7 +198,7 @@ async function buildPlanSelectorPayload(deps, userId, reportingCurrency = "USD",
 }
 
 function registerPlanSelectorRoutes(router, deps) {
-  const { authMiddleware, prisma, getSingleQueryValue } = deps;
+  const { authMiddleware, prisma } = deps;
 
   router.get("/plans", authMiddleware, async (req, res) => {
     const projectId = getSingleQueryValue(req.query.projectId) || null;
