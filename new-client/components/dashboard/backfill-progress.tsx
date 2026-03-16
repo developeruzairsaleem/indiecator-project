@@ -202,7 +202,7 @@ export function BackfillProgress({ integrationId, status: providedStatus, title,
           ['Movements', status.summary.invoiceMovements || 0],
           ['Churn', status.summary.churnMovements || 0],
           ['Charges', status.summary.charges || 0],
-          ['Snapshots', status.summary.snapshots || 0],
+          ['Snapshot Days', status.summary.snapshots || 0],
           ['Last Sync', status.lastSyncAt ? 1 : 0],
         ].map(([label, value]) => (
           <div key={label as string}>

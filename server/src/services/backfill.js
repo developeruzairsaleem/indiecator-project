@@ -365,6 +365,7 @@ async function startBackfill(integrationId, options = {}) {
       );
       await prisma.mrrMovement.deleteMany({ where: { integrationId } });
       await prisma.dailySnapshot.deleteMany({ where: { integrationId } });
+      await prisma.planDailySnapshot.deleteMany({ where: { integrationId } });
     }
 
     // 6. Rebuild the canonical committed MRR ledger from paid invoices plus
@@ -1547,6 +1548,7 @@ async function startRestate(integrationId, options = {}) {
 
     await prisma.mrrMovement.deleteMany({ where: { integrationId } });
     await prisma.dailySnapshot.deleteMany({ where: { integrationId } });
+    await prisma.planDailySnapshot.deleteMany({ where: { integrationId } });
 
     await progressTracker.startStep("invoice_movements");
     const ledgerResult = await rebuildMrrLedger(integrationId);

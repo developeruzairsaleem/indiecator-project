@@ -16,7 +16,7 @@ const BACKFILL_STEPS = [
   { key: 'invoice_movements', label: 'Invoice Movements', summaryKey: 'invoiceMovements', unit: 'created' },
   { key: 'churn_completion', label: 'Churn Completion', summaryKey: 'churnMovements', unit: 'created' },
   { key: 'charges', label: 'Charges', summaryKey: 'charges', unit: 'synced' },
-  { key: 'snapshots', label: 'Snapshots', summaryKey: 'snapshots', unit: 'rebuilt' },
+  { key: 'snapshots', label: 'Snapshot Days', summaryKey: 'snapshots', unit: 'rebuilt' },
 ];
 
 function getStepDefinitions(jobType = 'backfill') {
