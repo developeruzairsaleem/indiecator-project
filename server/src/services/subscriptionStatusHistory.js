@@ -120,6 +120,11 @@ function buildBackfillSeedEvents(subscription) {
   const currentPeriodStart = toDate(subscription.currentPeriodStart);
   const currentPeriodEnd = toDate(subscription.currentPeriodEnd);
   const updatedAt = toDate(subscription.updatedAt);
+  const pastDueAnchor =
+    currentPeriodStart ||
+    updatedAt ||
+    currentPeriodEnd ||
+    new Date();
 
   const statusAnchor =
     endedAt ||
@@ -149,7 +154,7 @@ function buildBackfillSeedEvents(subscription) {
   }
 
   if (subscription.status === "past_due") {
-    events.push({ status: "past_due", effectiveAt: statusAnchor });
+    events.push({ status: "past_due", effectiveAt: pastDueAnchor });
   } else if (subscription.status === "unpaid") {
     events.push({ status: "unpaid", effectiveAt: statusAnchor });
   } else if (subscription.status === "incomplete_expired") {

@@ -113,13 +113,20 @@ function sortCustomers(customers, sort) {
   return sorted;
 }
 
-function resolveCustomerStatusFlags(subscriptionRows, ledgerMrrMap, statusMap) {
+function resolveCustomerStatusFlags(
+  subscriptionRows,
+  ledgerMrrMap,
+  statusMap,
+  billabilityMap = new Map()
+) {
   let totalMrr = 0;
   let payingSubscriptionCount = 0;
   let trialingSubscriptionCount = 0;
   let atRiskSubscriptionCount = 0;
   let subscriptionCount = 0;
   let hasLedgerGap = false;
+  let hasStaleBilling = false;
+  let staleBillingSubscriptionCount = 0;
 
   let primaryPlanName = null;
   let primaryMrr = -1;
@@ -129,17 +136,22 @@ function resolveCustomerStatusFlags(subscriptionRows, ledgerMrrMap, statusMap) {
 
     const resolvedStatus = statusMap.get(sub.id) || sub.status;
     const ledgerMrr = Math.max(0, Number(ledgerMrrMap.get(sub.id) || 0));
-    totalMrr += ledgerMrr;
+    const billability = billabilityMap.get(sub.id) || null;
+    const countsTowardMrr = billability?.countsTowardMrr ?? (PAYING_STATUSES.has(resolvedStatus) && ledgerMrr > 0);
+    totalMrr += countsTowardMrr ? ledgerMrr : 0;
 
     const isPayingByStatus = PAYING_STATUSES.has(resolvedStatus);
-    if (isPayingByStatus) {
+    if (isPayingByStatus && countsTowardMrr) {
       payingSubscriptionCount++;
       if (ledgerMrr <= 0) {
         hasLedgerGap = true;
       }
+    } else if (isPayingByStatus && ledgerMrr > 0 && billability?.hasStaleBilling) {
+      hasStaleBilling = true;
+      staleBillingSubscriptionCount++;
     }
 
-    if (resolvedStatus === "past_due") {
+    if (billability?.isAtRisk ?? resolvedStatus === "past_due") {
       atRiskSubscriptionCount++;
     }
 
@@ -147,7 +159,7 @@ function resolveCustomerStatusFlags(subscriptionRows, ledgerMrrMap, statusMap) {
       trialingSubscriptionCount++;
     }
 
-    if (ledgerMrr > primaryMrr) {
+    if ((countsTowardMrr ? ledgerMrr : 0) > primaryMrr) {
       primaryMrr = ledgerMrr;
       primaryPlanName = sub.price?.product?.name || sub.price?.nickname || primaryPlanName;
     }
@@ -156,7 +168,12 @@ function resolveCustomerStatusFlags(subscriptionRows, ledgerMrrMap, statusMap) {
   const isPaying = payingSubscriptionCount > 0;
   const isTrialing = !isPaying && trialingSubscriptionCount > 0;
   const isAtRisk = atRiskSubscriptionCount > 0;
-  const status = isPaying || isTrialing ? "active" : "churned";
+  const status =
+    isPaying || isTrialing
+      ? "active"
+      : hasStaleBilling || hasLedgerGap
+        ? "needs_review"
+        : "churned";
 
   return {
     status,
@@ -166,6 +183,8 @@ function resolveCustomerStatusFlags(subscriptionRows, ledgerMrrMap, statusMap) {
     mrr: totalMrr,
     totalMrr,
     hasLedgerGap,
+    hasStaleBilling,
+    staleBillingSubscriptionCount,
     subscriptionCount,
     payingSubscriptionCount,
     trialingSubscriptionCount,

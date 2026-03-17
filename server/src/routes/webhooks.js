@@ -177,6 +177,15 @@ router.post(
           break;
 
         // === INVOICE EVENTS ===
+        case "invoice.created":
+        case "invoice.updated":
+          await handleInvoiceStateSync(
+            event.data.object,
+            connectedAccountId,
+            event.id
+          );
+          break;
+
         case "invoice.paid":
           await handleInvoicePaid(event.data.object, connectedAccountId);
           break;
@@ -865,6 +874,39 @@ async function handleCustomerDeleted(stripeCustomer, connectedAccountId) {
 // === INVOICE EVENT HANDLERS ===
 
 /**
+ * Handle draft/open invoice lifecycle updates without disturbing paid-ledger flow.
+ */
+async function handleInvoiceStateSync(invoice, connectedAccountId, eventId = null) {
+  const integration = await findIntegration(connectedAccountId);
+  if (!integration || !invoice?.id) return;
+
+  let fullInvoice = invoice;
+  try {
+    fullInvoice = await stripe.invoices.retrieve(invoice.id, {
+      expand: ["lines.data.price", "subscription"],
+      apiKey: integration.accessToken,
+    });
+  } catch (err) {
+    console.error(
+      `[Webhook] Failed to fetch invoice state ${invoice.id}:`,
+      err.message
+    );
+    return;
+  }
+
+  await processAndSyncInvoice(fullInvoice, integration.id, {
+    accessToken: integration.accessToken,
+    stripeSubscriptionHint:
+      typeof fullInvoice.subscription === "object" ? fullInvoice.subscription : null,
+    forceSubscriptionRefresh: fullInvoice.status !== "paid",
+    statusSource: "webhook",
+    sourcePlatformId: eventId || fullInvoice.id,
+  });
+
+  await metrics.calculateTodayMetrics(integration.id);
+}
+
+/**
  * Handle invoice paid - syncs invoice + line items and creates MRR movements
  *
  * This is the PRIMARY source of MRR movements (matching backfill behavior).
@@ -981,14 +1023,42 @@ async function handlePaymentFailed(invoice, connectedAccountId, eventId = null) 
   const integration = await findIntegration(connectedAccountId);
   if (!integration) return;
 
-  // Only track if this is the final attempt (next_payment_attempt is null)
-  // and there's a subscription attached
-  const subscriptionPlatformId =
-    typeof invoice.subscription === "object"
-      ? invoice.subscription?.id
-      : invoice.subscription;
+  let fullInvoice = invoice;
+  if (invoice?.id) {
+    try {
+      fullInvoice = await stripe.invoices.retrieve(invoice.id, {
+        expand: ["lines.data.price", "subscription"],
+        apiKey: integration.accessToken,
+      });
+    } catch (err) {
+      console.error(
+        `[Webhook] Failed to fetch failed invoice ${invoice.id}:`,
+        err.message
+      );
+    }
+  }
 
-  if (invoice.next_payment_attempt !== null || !subscriptionPlatformId) {
+  const subscriptionPlatformId =
+    typeof fullInvoice?.subscription === "object"
+      ? fullInvoice.subscription?.id
+      : fullInvoice?.subscription;
+
+  if (fullInvoice?.id && subscriptionPlatformId) {
+    await processAndSyncInvoice(fullInvoice, integration.id, {
+      accessToken: integration.accessToken,
+      stripeSubscriptionHint:
+        typeof fullInvoice.subscription === "object"
+          ? fullInvoice.subscription
+          : null,
+      forceSubscriptionRefresh: true,
+      statusSource: "webhook",
+      sourcePlatformId: eventId || fullInvoice.id,
+    });
+    await metrics.calculateTodayMetrics(integration.id);
+  }
+
+  // Only track involuntary churn hints when the final retry has failed.
+  if (fullInvoice?.next_payment_attempt !== null || !subscriptionPlatformId) {
     return;
   }
 

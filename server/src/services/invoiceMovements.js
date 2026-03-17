@@ -139,6 +139,9 @@ async function processAndSyncInvoice(
   const dbClient = options.dbClient || prisma;
   const accessToken = options.accessToken || null;
   const stripeSubscriptionHint = options.stripeSubscriptionHint || null;
+  const forceSubscriptionRefresh = options.forceSubscriptionRefresh || false;
+  const statusSource = options.statusSource || undefined;
+  const sourcePlatformId = options.sourcePlatformId || undefined;
   const subscriptionPlatformId = resolveSubscriptionPlatformId(stripeInvoice);
 
   if (!subscriptionPlatformId) return null;
@@ -160,7 +163,12 @@ async function processAndSyncInvoice(
     subscriptionPlatformId,
     accessToken,
     stripeSubscriptionHint,
-    { dbClient }
+    {
+      dbClient,
+      forceRefresh: forceSubscriptionRefresh,
+      ...(statusSource ? { statusSource } : {}),
+      ...(sourcePlatformId ? { sourcePlatformId } : {}),
+    }
   );
   if (!ensuredSubscription.subscription && ensuredSubscription.hardFailure) {
     console.warn(

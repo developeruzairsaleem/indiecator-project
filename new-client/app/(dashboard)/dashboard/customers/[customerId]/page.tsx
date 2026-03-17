@@ -1,41 +1,25 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import { useParams, useRouter } from 'next/navigation'
 import {
   Loader2,
   ArrowLeft,
-  UserPlus,
-  ArrowUpRight,
-  ArrowDownRight,
-  UserMinus,
-  RefreshCw,
   CreditCard,
-  RotateCcw,
   Calendar,
   Mail,
   Globe,
   Clock,
-  AlertTriangle,
-  ChevronDown,
-  ChevronRight,
-  ExternalLink,
 } from 'lucide-react'
 import { useCustomerDetail } from '@/lib/hooks/use-customer-detail'
 import { MetricCard } from '@/components/dashboard/metric-hero'
 import { CustomerStateBadges, SubscriptionStatusBadge } from '@/components/dashboard/customer-state-badges'
-import { Badge } from '@/components/ui/badge'
+import { CustomerActivityTimeline } from '@/components/dashboard/customer-activity-timeline'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { formatMinorCurrency } from '@/lib/format-money'
 import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
-import type {
-  CustomerCharge,
-  CustomerMrrMovement,
-  CustomerSubscription,
-  CustomerInvoice,
-  CustomerInvoiceLineItem,
-} from '@/lib/api'
+import type { CustomerMrrMovement, CustomerSubscription } from '@/lib/api'
 
 function formatCurrency(amount: number, currency: string): string {
   return formatMinorCurrency(amount, currency)
@@ -65,410 +49,6 @@ function formatRelativeDate(dateStr: string | null | undefined): string {
   if (diffDays < 365) return `${months} ${months === 1 ? 'month' : 'months'} ago`
   const years = Math.floor(diffDays / 365)
   return `${years} ${years === 1 ? 'year' : 'years'} ago`
-}
-
-function isSameDay(dateA: string | null | undefined, dateB: string | null | undefined): boolean {
-  if (!dateA || !dateB) return false
-  const a = new Date(dateA)
-  const b = new Date(dateB)
-  return Math.abs(a.getTime() - b.getTime()) < 24 * 60 * 60 * 1000
-}
-
-function getInvoiceDisplayPeriod(invoice: CustomerInvoice): { start: string | null; end: string | null } {
-  const periodBounds = invoice.lineItems
-    .filter((lineItem) => lineItem.isSubscription && !lineItem.isProration)
-    .reduce<{ start: number | null; end: number | null }>((acc, lineItem) => {
-      const startTime = lineItem.periodStart ? new Date(lineItem.periodStart).getTime() : null
-      const endTime = lineItem.periodEnd ? new Date(lineItem.periodEnd).getTime() : null
-
-      return {
-        start:
-          startTime !== null && !Number.isNaN(startTime)
-            ? acc.start === null ? startTime : Math.min(acc.start, startTime)
-            : acc.start,
-        end:
-          endTime !== null && !Number.isNaN(endTime)
-            ? acc.end === null ? endTime : Math.max(acc.end, endTime)
-            : acc.end,
-      }
-    }, { start: null, end: null })
-
-  if (periodBounds.start !== null || periodBounds.end !== null) {
-    return {
-      start: periodBounds.start !== null ? new Date(periodBounds.start).toISOString() : null,
-      end: periodBounds.end !== null ? new Date(periodBounds.end).toISOString() : null,
-    }
-  }
-
-  return {
-    start: invoice.periodStart,
-    end: invoice.periodEnd,
-  }
-}
-
-// ============================================================================
-// Grouped Event Types
-// ============================================================================
-
-type EventType =
-  | 'new_subscription'
-  | 'renewal'
-  | 'plan_upgrade'
-  | 'plan_downgrade'
-  | 'churn'
-  | 'reactivation'
-  | 'failed_payment'
-  | 'refund'
-  | 'payment'
-
-type GroupedEvent = {
-  id: string
-  date: string
-  eventType: EventType
-  invoice: CustomerInvoice | null
-  charge: CustomerCharge | null
-  movement: CustomerMrrMovement | null
-  planDisplay: string | null
-}
-
-const eventConfig: Record<EventType, {
-  icon: typeof UserPlus
-  color: string
-  bg: string
-  label: string
-}> = {
-  new_subscription: { icon: UserPlus, color: 'text-green-600 dark:text-green-400', bg: 'bg-green-500/10', label: 'New Subscription' },
-  renewal:          { icon: CreditCard, color: 'text-zinc-600 dark:text-zinc-400', bg: 'bg-zinc-500/10', label: 'Renewal' },
-  plan_upgrade:     { icon: ArrowUpRight, color: 'text-blue-600 dark:text-blue-400', bg: 'bg-blue-500/10', label: 'Plan Upgrade' },
-  plan_downgrade:   { icon: ArrowDownRight, color: 'text-orange-600 dark:text-orange-400', bg: 'bg-orange-500/10', label: 'Plan Downgrade' },
-  churn:            { icon: UserMinus, color: 'text-red-600 dark:text-red-400', bg: 'bg-red-500/10', label: 'Churned' },
-  reactivation:     { icon: RefreshCw, color: 'text-purple-600 dark:text-purple-400', bg: 'bg-purple-500/10', label: 'Reactivation' },
-  failed_payment:   { icon: AlertTriangle, color: 'text-red-600 dark:text-red-400', bg: 'bg-red-500/10', label: 'Failed Payment' },
-  refund:           { icon: RotateCcw, color: 'text-red-600 dark:text-red-400', bg: 'bg-red-500/10', label: 'Refund' },
-  payment:          { icon: CreditCard, color: 'text-zinc-600 dark:text-zinc-400', bg: 'bg-zinc-500/10', label: 'Payment' },
-}
-
-// ============================================================================
-// Grouping Algorithm
-// ============================================================================
-
-function buildGroupedTimeline(
-  invoices: CustomerInvoice[],
-  charges: CustomerCharge[],
-  movements: CustomerMrrMovement[],
-  subscriptions: CustomerSubscription[],
-): GroupedEvent[] {
-  // Build lookup: subscriptionId (internal) → subscriptionPlatformId (Stripe sub_xxx)
-  const subIdToPlatformId = new Map<string, string>()
-  for (const sub of subscriptions) {
-    subIdToPlatformId.set(sub.id, sub.platformId)
-  }
-
-  const consumedChargeIds = new Set<string>()
-  const consumedMovementIds = new Set<string>()
-  const events: GroupedEvent[] = []
-
-  // Step 1: Invoice-anchored events (only paid/open invoices)
-  const validInvoices = invoices.filter(inv => ['paid', 'open'].includes(inv.status))
-
-  for (const inv of validInvoices) {
-    // Find matching charge: same subscriptionPlatformId + same day
-    const matchingCharge = charges.find(c =>
-      !consumedChargeIds.has(c.id) &&
-      c.subscriptionPlatformId === inv.subscriptionPlatformId &&
-      isSameDay(c.date, inv.invoiceDate)
-    )
-
-    // Find matching movement: movement's subscription maps to same platformId + same day
-    const matchingMovement = movements.find(m => {
-      if (consumedMovementIds.has(m.id)) return false
-      const movSubPlatformId = subIdToPlatformId.get(m.subscriptionId)
-      if (movSubPlatformId !== inv.subscriptionPlatformId || !isSameDay(m.date, inv.invoiceDate)) {
-        return false
-      }
-
-      // Lifecycle drops like CHURN/status-side CONTRACTION should remain standalone timeline events,
-      // even if they happen on the same day as an invoice.
-      return m.source !== 'status' && m.type !== 'CHURN'
-    })
-
-    if (matchingCharge) consumedChargeIds.add(matchingCharge.id)
-    if (matchingMovement) consumedMovementIds.add(matchingMovement.id)
-
-    // Derive event type
-    let eventType: EventType = 'renewal'
-    let planDisplay: string | null = inv.planName
-
-    if (matchingMovement) {
-      const m = matchingMovement
-      switch (m.type) {
-        case 'NEW':
-          eventType = 'new_subscription'
-          planDisplay = m.newPlanName || inv.planName
-          break
-        case 'EXPANSION':
-          eventType = 'plan_upgrade'
-          planDisplay = m.previousPlanName && m.newPlanName
-            ? `${m.previousPlanName} → ${m.newPlanName}`
-            : m.newPlanName || inv.planName
-          break
-        case 'CONTRACTION':
-          eventType = 'plan_downgrade'
-          planDisplay = m.previousPlanName && m.newPlanName
-            ? `${m.previousPlanName} → ${m.newPlanName}`
-            : m.newPlanName || inv.planName
-          break
-        case 'REACTIVATION':
-          eventType = 'reactivation'
-          planDisplay = m.newPlanName || inv.planName
-          break
-        default:
-          break
-      }
-    } else if (inv.billingReason === 'subscription_create') {
-      eventType = 'new_subscription'
-    } else if (inv.billingReason === 'subscription_update') {
-      eventType = 'plan_upgrade' // default to upgrade if no movement matched
-    }
-
-    events.push({
-      id: `inv-${inv.id}`,
-      date: inv.invoiceDate || inv.periodStart || '',
-      eventType,
-      invoice: inv,
-      charge: matchingCharge || null,
-      movement: matchingMovement || null,
-      planDisplay,
-    })
-  }
-
-  // Step 2: Unmatched charges → standalone events
-  for (const c of charges) {
-    if (consumedChargeIds.has(c.id)) continue
-
-    let eventType: EventType = 'payment'
-    if (c.status === 'failed') eventType = 'failed_payment'
-    else if (c.type === 'refund') eventType = 'refund'
-
-    events.push({
-      id: `ch-${c.id}`,
-      date: c.date,
-      eventType,
-      invoice: null,
-      charge: c,
-      movement: null,
-      planDisplay: c.planName,
-    })
-  }
-
-  // Step 3: Unmatched movements → standalone events
-  for (const m of movements) {
-    if (consumedMovementIds.has(m.id)) continue
-
-    let eventType: EventType = 'payment'
-    let planDisplay: string | null = m.planName
-
-    switch (m.type) {
-      case 'NEW': eventType = 'new_subscription'; planDisplay = m.newPlanName; break
-      case 'EXPANSION':
-        eventType = 'plan_upgrade'
-        planDisplay = m.previousPlanName && m.newPlanName
-          ? `${m.previousPlanName} → ${m.newPlanName}` : m.newPlanName
-        break
-      case 'CONTRACTION':
-        eventType = 'plan_downgrade'
-        planDisplay = m.previousPlanName && m.newPlanName
-          ? `${m.previousPlanName} → ${m.newPlanName}` : m.newPlanName
-        break
-      case 'CHURN': eventType = 'churn'; planDisplay = m.previousPlanName; break
-      case 'REACTIVATION': eventType = 'reactivation'; planDisplay = m.newPlanName; break
-    }
-
-    events.push({
-      id: `mov-${m.id}`,
-      date: m.date,
-      eventType,
-      invoice: null,
-      charge: null,
-      movement: m,
-      planDisplay,
-    })
-  }
-
-  // Sort newest first
-  events.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
-  return events
-}
-
-// ============================================================================
-// Components
-// ============================================================================
-
-function CollapsibleBreakdown({ lineItems }: { lineItems: CustomerInvoiceLineItem[] }) {
-  const [isOpen, setIsOpen] = useState(false)
-  const hasProrations = lineItems.some(li => li.isProration)
-
-  if (!hasProrations && lineItems.length <= 1) return null
-
-  return (
-    <div className="mt-2">
-      <button
-        onClick={() => setIsOpen(!isOpen)}
-        className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground transition-colors"
-      >
-        {isOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-        Invoice breakdown
-      </button>
-      {isOpen && (
-        <div className="mt-1.5 ml-4 space-y-1">
-          {lineItems.map(li => (
-            <div key={li.id} className="flex justify-between text-xs gap-4">
-              <span className="text-muted-foreground truncate">
-                {li.description || li.planName || 'Line item'}
-                {li.isProration && (
-                  <span className="ml-1 text-[10px] px-1 py-0 bg-orange-500/10 text-orange-600 dark:text-orange-400 rounded">
-                    proration
-                  </span>
-                )}
-              </span>
-              <span className={cn(
-                "font-mono whitespace-nowrap",
-                li.amount < 0 ? "text-red-600 dark:text-red-400" : ""
-              )}>
-                {li.amount < 0 ? '-' : ''}{formatCurrency(Math.abs(li.amount), li.currency || 'USD')}
-              </span>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  )
-}
-
-function GroupedEventCard({ event, reportingCurrency }: { event: GroupedEvent; reportingCurrency: string }) {
-  const config = eventConfig[event.eventType]
-  const Icon = config.icon
-  const { invoice, charge, movement } = event
-  const invoiceDisplayPeriod = invoice ? getInvoiceDisplayPeriod(invoice) : null
-
-  const isFailed = charge?.status === 'failed'
-  const isRefund = charge?.type === 'refund'
-
-  // Primary amount to display (right side)
-  let primaryAmount: number | null = null
-  let amountColor = 'text-foreground'
-
-  if (movement) {
-    primaryAmount = movement.amount
-    amountColor = movement.amount >= 0
-      ? 'text-green-600 dark:text-green-400'
-      : 'text-red-600 dark:text-red-400'
-  } else if (charge) {
-    primaryAmount = isRefund ? -charge.grossAmount : charge.grossAmount
-    if (isFailed) amountColor = 'text-red-600 dark:text-red-400'
-    else if (isRefund) amountColor = 'text-red-600 dark:text-red-400'
-  }
-
-  return (
-    <div className={cn("flex gap-4", isFailed && "opacity-70")}>
-      <div className={cn("w-9 h-9 rounded-full flex items-center justify-center shrink-0", config.bg)}>
-        <Icon className={cn("h-4 w-4", config.color)} />
-      </div>
-      <div className="flex-1 min-w-0">
-        {/* Header: label + plan + amount */}
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className={cn("text-sm font-medium shrink-0", config.color)}>
-              {config.label}
-            </span>
-            {event.planDisplay && (
-              <Badge variant="secondary" className="text-xs truncate max-w-[200px]">
-                {event.planDisplay}
-              </Badge>
-            )}
-          </div>
-          {primaryAmount !== null && (
-            <span className={cn(
-              "text-sm font-mono font-medium whitespace-nowrap",
-              amountColor,
-              isFailed && "line-through",
-            )}>
-              {movement
-                ? `${movement.amount >= 0 ? '+' : ''}${formatCurrency(movement.amount, reportingCurrency)}`
-                : `${isRefund ? '-' : ''}${formatCurrency(Math.abs(primaryAmount), charge?.currency || 'USD')}`
-              }
-            </span>
-          )}
-        </div>
-
-        {/* MRR change line */}
-        {movement && (
-          <p className="text-xs text-muted-foreground mt-1">
-            {formatCurrency(movement.previousMrr, reportingCurrency)} → {formatCurrency(movement.newMrr, reportingCurrency)} MRR
-            {movement.reason && ` · ${movement.reason}`}
-          </p>
-        )}
-
-        {/* Payment line */}
-        {charge && !movement && (
-          <p className={cn(
-            "text-xs mt-0.5",
-            isFailed ? "text-red-600 dark:text-red-400" : "text-muted-foreground"
-          )}>
-            {isFailed ? `${formatCurrency(charge.grossAmount, charge.currency)} (failed)` :
-              charge.fee > 0
-                ? `Fee: ${formatCurrency(charge.fee, charge.currency)} · Net: ${formatCurrency(charge.netAmount, charge.currency)}`
-                : null
-            }
-          </p>
-        )}
-
-        {/* Combined: when both movement and charge exist, show payment as sub-detail */}
-        {charge && movement && (
-          <p className={cn(
-            "text-xs mt-0.5",
-            isFailed ? "text-red-600 dark:text-red-400" : "text-muted-foreground"
-          )}>
-            Payment: {formatCurrency(charge.grossAmount, charge.currency)}
-            {isFailed ? ' (failed)' : charge.status === 'succeeded' ? '' : ` (${charge.status})`}
-            {!isFailed && charge.fee > 0 && ` · Fee: ${formatCurrency(charge.fee, charge.currency)} · Net: ${formatCurrency(charge.netAmount, charge.currency)}`}
-          </p>
-        )}
-
-        {/* Billing period */}
-        {invoiceDisplayPeriod?.start && invoiceDisplayPeriod?.end && (
-          <p className="text-xs text-muted-foreground mt-0.5">
-            Period: {formatDate(invoiceDisplayPeriod.start)} – {formatDate(invoiceDisplayPeriod.end)}
-          </p>
-        )}
-
-        {/* Charge description (when no invoice context) */}
-        {!invoice && charge?.description && (
-          <p className="text-xs text-muted-foreground mt-0.5 truncate">{charge.description}</p>
-        )}
-
-        {/* Invoice line item breakdown (collapsible) */}
-        {invoice && invoice.lineItems.length > 0 && (
-          <CollapsibleBreakdown lineItems={invoice.lineItems} />
-        )}
-
-        {/* Invoice link */}
-        {invoice?.hostedInvoiceUrl && (
-          <a
-            href={invoice.hostedInvoiceUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground mt-1 transition-colors"
-          >
-            View invoice <ExternalLink className="h-3 w-3" />
-          </a>
-        )}
-
-        {/* Date */}
-        <p className="text-xs text-muted-foreground mt-1">{formatDate(event.date)}</p>
-      </div>
-    </div>
-  )
 }
 
 function SubscriptionCard({
@@ -539,6 +119,13 @@ function SubscriptionCard({
             </p>
           </div>
         )}
+        {subscription.hasStaleBilling && (
+          <div className="pt-1 mt-1 border-t border-border">
+            <p className="text-xs text-amber-700 dark:text-amber-300">
+              Not counted in current MRR because recent billing is staying draft/uncommitted.
+            </p>
+          </div>
+        )}
       </div>
     </div>
   )
@@ -555,17 +142,6 @@ export default function CustomerDetailPage() {
   const defaultReportingCurrency = useReportingCurrency()
 
   const { data, isLoading, error } = useCustomerDetail(customerId)
-
-  // Build grouped timeline
-  const timeline = useMemo(() => {
-    if (!data) return []
-    return buildGroupedTimeline(
-      data.invoices || [],
-      data.charges,
-      data.mrrMovements,
-      data.subscriptions,
-    )
-  }, [data])
 
   // Split subscriptions into active and past
   const { activeSubscriptions, pastSubscriptions } = useMemo(() => {
@@ -661,6 +237,12 @@ export default function CustomerDetailPage() {
         </div>
       )}
 
+      {customer.hasStaleBilling && (
+        <div className="p-4 rounded-lg border border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300 text-sm">
+          This customer has subscription billing that is still active in Stripe but no recent committed billing evidence. Those subscriptions are no longer counted in current MRR.
+        </div>
+      )}
+
       {/* Metric Cards */}
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-6">
         <MetricCard
@@ -694,18 +276,13 @@ export default function CustomerDetailPage() {
         {/* Left: Activity Timeline */}
         <div className="lg:col-span-2 p-6 bg-card border border-border rounded-lg">
           <h3 className="font-bold mb-4">Activity Timeline</h3>
-
-          {timeline.length === 0 ? (
-            <p className="text-sm text-muted-foreground py-8 text-center">
-              No activity recorded for this customer.
-            </p>
-          ) : (
-            <div className="space-y-4">
-              {timeline.map((event) => (
-                <GroupedEventCard key={event.id} event={event} reportingCurrency={reportingCurrency} />
-              ))}
-            </div>
-          )}
+          <CustomerActivityTimeline
+            invoices={data.invoices || []}
+            charges={data.charges}
+            movements={data.mrrMovements}
+            subscriptions={data.subscriptions}
+            reportingCurrency={reportingCurrency}
+          />
         </div>
 
         {/* Right: Sidebar */}
@@ -719,7 +296,17 @@ export default function CustomerDetailPage() {
               <div className="flex items-center justify-between">
                 <span className="text-muted-foreground">Primary revenue state</span>
                 <span className="font-medium">
-                  {customer.isAtRisk ? 'At risk' : customer.isPaying ? 'Paying' : customer.isTrialing ? 'Trialing' : 'Churned'}
+                  {customer.isAtRisk
+                    ? 'At risk'
+                    : customer.isPaying
+                      ? 'Paying'
+                      : customer.isTrialing
+                        ? 'Trialing'
+                        : customer.hasStaleBilling
+                          ? 'Billing paused'
+                          : customer.status === 'needs_review'
+                            ? 'Needs review'
+                            : 'Churned'}
                 </span>
               </div>
               <div className="flex items-center justify-between">

@@ -419,8 +419,13 @@ async function syncRecentCharges(integrationId, accessToken, windowStart) {
 }
 
 /**
- * Sync invoices using recent invoice.paid events so late-paid invoices are not
- * missed when their invoice.created timestamp falls outside the overlap window.
+ * Sync recent invoices using invoice events plus recently-created open/draft invoices.
+ *
+ * We still rely on invoice events so late-paid invoices are not missed when
+ * their invoice.created timestamp falls outside the overlap window, but we also
+ * pull open/draft invoices directly so past_due, paused collection, and
+ * awaiting-payment activity remains visible even when no successful payment
+ * exists yet.
  */
 async function syncRecentInvoices(integrationId, accessToken, windowStart) {
   let hasMore = true;
@@ -438,7 +443,7 @@ async function syncRecentInvoices(integrationId, accessToken, windowStart) {
       {
         limit: 100,
         created: { gte: createdAfter },
-        types: ["invoice.paid"],
+        types: ["invoice.paid", "invoice.payment_failed"],
         starting_after: startingAfter,
       },
       { apiKey: accessToken }
@@ -474,11 +479,59 @@ async function syncRecentInvoices(integrationId, accessToken, windowStart) {
       startingAfter = events.data[events.data.length - 1].id;
     } else if (hasMore) {
       console.warn(
-        "[DailySync] invoice.paid events pagination returned has_more with empty page, stopping to avoid loop"
+        "[DailySync] invoice events pagination returned has_more with empty page, stopping to avoid loop"
       );
       break;
     }
   }
+
+  async function collectInvoicesByStatus(status, label) {
+    let hasMoreInvoices = true;
+    let localStartingAfter = undefined;
+
+    while (hasMoreInvoices) {
+      const batch = await stripe.invoices.list(
+        {
+          limit: 100,
+          status,
+          created: { gte: createdAfter },
+          starting_after: localStartingAfter,
+          expand: ["data.lines.data.price", "data.subscription"],
+        },
+        { apiKey: accessToken }
+      );
+
+      for (const invoice of batch.data) {
+        invoicesById.set(invoice.id, invoice);
+
+        const invoiceCreatedAt = invoice.created
+          ? new Date(invoice.created * 1000)
+          : null;
+        maxCreatedAt =
+          invoiceCreatedAt && (!maxCreatedAt || invoiceCreatedAt > maxCreatedAt)
+            ? invoiceCreatedAt
+            : maxCreatedAt;
+
+        const subscriptionPlatformId = resolveSubscriptionPlatformId(invoice);
+        if (subscriptionPlatformId) {
+          referencedSubscriptionIds.add(subscriptionPlatformId);
+        }
+      }
+
+      hasMoreInvoices = batch.has_more;
+      if (hasMoreInvoices && batch.data.length > 0) {
+        localStartingAfter = batch.data[batch.data.length - 1].id;
+      } else if (hasMoreInvoices) {
+        console.warn(
+          `[DailySync] ${label} invoices pagination returned has_more with empty page, stopping to avoid loop`
+        );
+        break;
+      }
+    }
+  }
+
+  await collectInvoicesByStatus("open", "open");
+  await collectInvoicesByStatus("draft", "draft");
 
   const invoicesToProcess = Array.from(invoicesById.values()).sort((a, b) => {
     const effectiveDiff =
@@ -501,6 +554,9 @@ async function syncRecentInvoices(integrationId, accessToken, windowStart) {
       accessToken,
       stripeSubscriptionHint:
         typeof invoice.subscription === "object" ? invoice.subscription : null,
+      forceSubscriptionRefresh: invoice.status !== "paid",
+      statusSource: "daily_sync",
+      sourcePlatformId: invoice.id,
     });
     if (!dbInvoice) continue;
 

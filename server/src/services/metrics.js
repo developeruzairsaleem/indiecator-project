@@ -24,6 +24,7 @@ const {
   createPlanCountBucket,
   summarizePlanCountBucket,
 } = require("./metrics-state");
+const { loadSubscriptionBillabilityMap } = require("./subscription-billability");
 
 async function recalculateHistory(integrationId, options = {}) {
   const normalizedOptions =
@@ -130,12 +131,17 @@ async function getCustomerStateAsOf(integrationId, asOf) {
       select: {
         id: true,
         customerId: true,
+        integrationId: true,
+        platformId: true,
         priceId: true,
         currency: true,
         status: true,
+        interval: true,
+        intervalCount: true,
         createdAt: true,
         startedAt: true,
         currentPeriodStart: true,
+        currentPeriodEnd: true,
         trialStart: true,
         trialEnd: true,
         canceledAt: true,
@@ -149,9 +155,21 @@ async function getCustomerStateAsOf(integrationId, asOf) {
   );
 
   const latestMovementBySubscription = new Map();
+  const latestMrrBySubscription = new Map();
   for (const row of mrrData) {
     latestMovementBySubscription.set(row.subscriptionId, row);
+    latestMrrBySubscription.set(row.subscriptionId, Number(row.newMrr || 0));
   }
+
+  const billabilityBySubscription = await loadSubscriptionBillabilityMap(
+    subscriptions,
+    {
+      asOf,
+      dbClient: prisma,
+      ledgerMrrMap: latestMrrBySubscription,
+      statusMap: statusBySubscription,
+    }
+  );
 
   const overallState = createStateBucket();
   const planStates = new Map();
@@ -170,13 +188,16 @@ async function getCustomerStateAsOf(integrationId, asOf) {
     const movementCurrency = normalizeCurrency(
       latestMovement?.currency || subscription.currency || "USD"
     );
+    const billability = billabilityBySubscription.get(subscription.id);
+    const effectiveMovementMrr = billability?.countsTowardMrr ? movementMrr : 0;
 
     applySubscriptionToStateBucket(overallState, {
       subscriptionId: subscription.id,
       customerId: subscription.customerId,
       status: resolvedStatus,
-      movementMrr,
+      movementMrr: effectiveMovementMrr,
       currency: movementCurrency,
+      markAtRisk: Boolean(billability?.isAtRisk),
     });
 
     const currentPriceId = latestMovement?.newPriceId || subscription.priceId || null;
@@ -189,8 +210,9 @@ async function getCustomerStateAsOf(integrationId, asOf) {
         subscriptionId: subscription.id,
         customerId: subscription.customerId,
         status: resolvedStatus,
-        movementMrr,
+        movementMrr: effectiveMovementMrr,
         currency: movementCurrency,
+        markAtRisk: Boolean(billability?.isAtRisk),
       });
     }
   }

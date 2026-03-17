@@ -4,11 +4,12 @@ import { Badge } from '@/components/ui/badge'
 import { cn } from '@/lib/utils'
 
 type CustomerStateLike = {
-  status: 'active' | 'churned'
+  status: 'active' | 'churned' | 'needs_review'
   isPaying?: boolean
   isTrialing?: boolean
   isAtRisk?: boolean
   hasLedgerGap?: boolean
+  hasStaleBilling?: boolean
 }
 
 type CustomerStateBadgesProps = {
@@ -61,6 +62,13 @@ function buildCustomerBadgeConfigs(
     badges.push({
       label: 'Needs Review',
       className: 'border-slate-500/30 bg-slate-500/10 text-slate-700 dark:text-slate-300',
+    })
+  }
+
+  if (!customer.isPaying && !customer.isTrialing && customer.hasStaleBilling) {
+    badges.push({
+      label: 'Billing Paused',
+      className: 'border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300',
     })
   }
 

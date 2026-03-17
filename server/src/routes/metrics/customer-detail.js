@@ -6,6 +6,7 @@ const {
   getLatestStatusMap,
   resolveCustomerStatusFlags,
 } = require("../../services/customerAnalytics");
+const { loadSubscriptionBillabilityMap } = require("../../services/subscription-billability");
 const {
   loadFxRateIndex,
   convertMinorUnitsWithIndex,
@@ -33,6 +34,10 @@ function registerCustomerDetailRoutes(router, deps) {
           subscriptions: {
             include: {
               price: { include: { product: { select: { name: true } } } },
+              statusHistory: {
+                orderBy: [{ effectiveAt: "desc" }, { createdAt: "desc" }],
+                take: 10,
+              },
             },
             orderBy: { startedAt: "desc" },
             take: limit + 1,
@@ -58,9 +63,6 @@ function registerCustomerDetailRoutes(router, deps) {
         getLatestLedgerMrrMap([customer.integration.id], prisma),
         getLatestStatusMap([customer.integration.id], prisma),
       ]);
-
-      const analytics = resolveCustomerStatusFlags(customer.subscriptions, ledgerMrrMap, statusMap);
-      const planName = analytics.planName;
       const subscriptionIds = customer.subscriptions.map((subscription) => subscription.id);
       const [latestMovementCurrencies, mrrMovements, invoices, ltvBuckets] = await Promise.all([
         subscriptionIds.length > 0
@@ -92,7 +94,7 @@ function registerCustomerDetailRoutes(router, deps) {
             },
             price: { include: { product: { select: { name: true } } } },
           },
-          orderBy: { invoiceDate: "desc" },
+          orderBy: [{ platformCreatedAt: "desc" }, { createdAt: "desc" }],
           take: limit + 1,
         }),
         prisma.$queryRaw`
@@ -129,11 +131,24 @@ function registerCustomerDetailRoutes(router, deps) {
         latestMovementCurrencies.map((row) => [row.subscriptionId, normalizeCurrency(row.currency)])
       );
       const currentDate = new Date();
+      const billabilityMap = await loadSubscriptionBillabilityMap(customer.subscriptions, {
+        asOf: currentDate,
+        dbClient: prisma,
+        ledgerMrrMap,
+        statusMap,
+      });
+      const analytics = resolveCustomerStatusFlags(
+        customer.subscriptions,
+        ledgerMrrMap,
+        statusMap,
+        billabilityMap
+      );
+      const planName = analytics.planName;
       const fxDates = [
         currentDate,
         ...customer.charges.map((charge) => charge.chargeDate || charge.createdAt),
         ...mrrMovements.map((movement) => movement.date),
-        ...invoices.map((invoice) => invoice.invoiceDate || invoice.periodStart || invoice.createdAt),
+        ...invoices.map((invoice) => invoice.platformCreatedAt || invoice.invoiceDate || invoice.periodStart || invoice.createdAt),
         ...ltvBuckets.map((bucket) => toValidDateOrNull(bucket.fxDate)),
       ]
         .map((value) => toValidDateOrNull(value))
@@ -184,7 +199,9 @@ function registerCustomerDetailRoutes(router, deps) {
         (sum, subscription) =>
           sum +
           convertAmount(
-            Math.max(0, Number(ledgerMrrMap.get(subscription.id) || 0)),
+            billabilityMap.get(subscription.id)?.countsTowardMrr
+              ? Math.max(0, Number(ledgerMrrMap.get(subscription.id) || 0))
+              : 0,
             latestMovementCurrencyMap.get(subscription.id) || subscription.currency,
             currentDate
           ),
@@ -229,15 +246,20 @@ function registerCustomerDetailRoutes(router, deps) {
           isTrialing: analytics.isTrialing,
           isAtRisk: analytics.isAtRisk,
           hasLedgerGap: analytics.hasLedgerGap,
+          hasStaleBilling: analytics.hasStaleBilling,
+          staleBillingSubscriptionCount: analytics.staleBillingSubscriptionCount,
           planName,
           status: analytics.status,
         },
         subscriptions: pagedSubscriptions.map((subscription) => ({
+          ...(billabilityMap.get(subscription.id) || {}),
           id: subscription.id,
           platformId: subscription.platformId,
           status: statusMap.get(subscription.id) || subscription.status,
           mrr: convertAmount(
-            Math.max(0, Number(ledgerMrrMap.get(subscription.id) || 0)),
+            billabilityMap.get(subscription.id)?.countsTowardMrr
+              ? Math.max(0, Number(ledgerMrrMap.get(subscription.id) || 0))
+              : 0,
             latestMovementCurrencyMap.get(subscription.id) || subscription.currency,
             currentDate
           ),
@@ -255,6 +277,14 @@ function registerCustomerDetailRoutes(router, deps) {
           trialEnd: subscription.trialEnd,
           currentPeriodStart: subscription.currentPeriodStart,
           currentPeriodEnd: subscription.currentPeriodEnd,
+          updatedAt: subscription.updatedAt,
+          statusHistory: subscription.statusHistory.map((entry) => ({
+            status: entry.status,
+            effectiveAt: entry.effectiveAt,
+            createdAt: entry.createdAt,
+            source: entry.source,
+            sourceId: entry.sourceId,
+          })),
         })),
         charges: pagedCharges.map((charge) => ({
           id: charge.id,
@@ -309,15 +339,17 @@ function registerCustomerDetailRoutes(router, deps) {
           platformId: invoice.platformId,
           billingReason: invoice.billingReason,
           subscriptionPlatformId: invoice.subscriptionPlatformId,
-          total: convertAmount(invoice.total, invoice.currency, invoice.invoiceDate || invoice.periodStart || currentDate),
-          amountPaid: convertAmount(invoice.amountPaid, invoice.currency, invoice.invoiceDate || invoice.periodStart || currentDate),
+          total: convertAmount(invoice.total, invoice.currency, invoice.platformCreatedAt || invoice.invoiceDate || invoice.periodStart || currentDate),
+          amountPaid: convertAmount(invoice.amountPaid, invoice.currency, invoice.platformCreatedAt || invoice.invoiceDate || invoice.periodStart || currentDate),
           nativeTotal: invoice.total,
           nativeAmountPaid: invoice.amountPaid,
           currency: invoice.currency,
           status: invoice.status,
+          platformCreatedAt: invoice.platformCreatedAt,
           invoiceDate: invoice.invoiceDate,
           periodStart: invoice.periodStart,
           periodEnd: invoice.periodEnd,
+          paidAt: invoice.paidAt,
           hostedInvoiceUrl: invoice.hostedInvoiceUrl,
           planName: invoice.price?.product?.name || null,
           lineItems: invoice.lineItems.map((lineItem) => ({
@@ -347,7 +379,7 @@ function registerCustomerDetailRoutes(router, deps) {
               : null,
           invoices:
             invoices.length > limit
-              ? invoices[limit - 1]?.invoiceDate || invoices[limit - 1]?.createdAt || null
+              ? invoices[limit - 1]?.platformCreatedAt || invoices[limit - 1]?.invoiceDate || invoices[limit - 1]?.createdAt || null
               : null,
         },
         meta: {
@@ -383,11 +415,20 @@ function registerCustomerDetailRoutes(router, deps) {
 
       const ledgerMrrMap = await getLatestLedgerMrrMap([customer.integration.id], prisma);
       const statusMap = await getLatestStatusMap([customer.integration.id], prisma);
+      const billabilityMap = await loadSubscriptionBillabilityMap(subscriptions, {
+        asOf: new Date(),
+        dbClient: prisma,
+        ledgerMrrMap,
+        statusMap,
+      });
       const items = subscriptions.slice(0, limit).map((subscription) => ({
+        ...(billabilityMap.get(subscription.id) || {}),
         id: subscription.id,
         platformId: subscription.platformId,
         status: statusMap.get(subscription.id) || subscription.status,
-        mrr: Math.max(0, Number(ledgerMrrMap.get(subscription.id) || 0)),
+        mrr: billabilityMap.get(subscription.id)?.countsTowardMrr
+          ? Math.max(0, Number(ledgerMrrMap.get(subscription.id) || 0))
+          : 0,
         amount: subscription.amount,
         currency: subscription.currency,
         interval: subscription.interval,
@@ -473,7 +514,7 @@ function registerCustomerDetailRoutes(router, deps) {
       const invoices = await prisma.invoice.findMany({
         where: {
           customerId,
-          ...buildCursorWhere("invoiceDate", cursor),
+          ...buildCursorWhere("platformCreatedAt", cursor),
         },
         include: {
           lineItems: {
@@ -481,7 +522,7 @@ function registerCustomerDetailRoutes(router, deps) {
           },
           price: { include: { product: { select: { name: true } } } },
         },
-        orderBy: { invoiceDate: "desc" },
+        orderBy: [{ platformCreatedAt: "desc" }, { createdAt: "desc" }],
         take: limit + 1,
       });
 
@@ -511,7 +552,10 @@ function registerCustomerDetailRoutes(router, deps) {
         })),
       }));
 
-      const nextCursor = invoices.length > limit ? invoices[limit - 1]?.invoiceDate || null : null;
+      const nextCursor =
+        invoices.length > limit
+          ? invoices[limit - 1]?.platformCreatedAt || invoices[limit - 1]?.invoiceDate || null
+          : null;
 
       return res.json({ items, nextCursor });
     } catch (error) {

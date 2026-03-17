@@ -1062,7 +1062,7 @@ async function updateCustomerLifecycle(customerId, charge) {
  * This enables detecting EXPANSION/CONTRACTION beyond Stripe's 30-day event window.
  *
  * We store:
- * - All paid invoices with subscription associations
+ * - Paid, open, and draft invoices with subscription associations
  * - Pre-calculated MRR for quick comparison
  * - Line items with priceId for plan-based tracking
  *
@@ -1070,43 +1070,53 @@ async function updateCustomerLifecycle(customerId, charge) {
  * accurate previousPriceId/newPriceId tracking in MRR movements.
  */
 async function syncInvoices(integrationId, accessToken, options = {}) {
-  let hasMore = true;
-  let startingAfter = undefined;
   let totalInvoices = 0;
+  const syncedInvoiceIds = new Set();
 
-  while (hasMore) {
-    const invoices = await stripe.invoices.list(
-      {
-        limit: 100,
-        starting_after: startingAfter,
-        status: "paid",
-        expand: ["data.lines.data.price", "data.subscription"],
-      },
-      { apiKey: accessToken }
-    );
+  const syncInvoiceBatch = async (listOptions = {}) => {
+    let hasMore = true;
+    let startingAfter = undefined;
 
-    for (const invoice of invoices.data) {
-      const dbInvoice = await processAndSyncInvoice(invoice, integrationId, {
-        accessToken,
-        stripeSubscriptionHint:
-          typeof invoice.subscription === "object" ? invoice.subscription : null,
-      });
-      if (dbInvoice) {
+    while (hasMore) {
+      const invoices = await stripe.invoices.list(
+        {
+          limit: 100,
+          starting_after: startingAfter,
+          expand: ["data.lines.data.price", "data.subscription"],
+          ...listOptions,
+        },
+        { apiKey: accessToken }
+      );
+
+      for (const invoice of invoices.data) {
+        const dbInvoice = await processAndSyncInvoice(invoice, integrationId, {
+          accessToken,
+          stripeSubscriptionHint:
+            typeof invoice.subscription === "object" ? invoice.subscription : null,
+        });
+        if (!dbInvoice || syncedInvoiceIds.has(invoice.id)) {
+          continue;
+        }
+
+        syncedInvoiceIds.add(invoice.id);
         totalInvoices++;
         await emitProgress(options, totalInvoices);
       }
-    }
 
-    hasMore = invoices.has_more;
-    if (hasMore && invoices.data.length > 0) {
-      startingAfter = invoices.data[invoices.data.length - 1].id;
-    } else if (hasMore) {
-      console.warn(
-        "[Backfill] Invoices pagination returned has_more with empty page, stopping to avoid loop"
-      );
-      break;
+      hasMore = invoices.has_more;
+      if (hasMore && invoices.data.length > 0) {
+        startingAfter = invoices.data[invoices.data.length - 1].id;
+      } else if (hasMore) {
+        console.warn(
+          "[Backfill] Invoices pagination returned has_more with empty page, stopping to avoid loop"
+        );
+        break;
+      }
     }
-  }
+  };
+
+  await syncInvoiceBatch();
+  await syncInvoiceBatch({ status: "draft" });
 
   await emitProgress(options, totalInvoices, true);
   console.log(`[Backfill] Synced ${totalInvoices} invoices with normalized line items`);

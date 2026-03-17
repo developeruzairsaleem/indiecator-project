@@ -4,55 +4,139 @@ const { Prisma } = require("@prisma/client");
 const prisma = require("../lib/prisma");
 const { loadFxRateIndex, convertMinorUnitsWithIndex } = require("./fxRates");
 const { normalizeCurrency } = require("./currency");
+const { loadSubscriptionBillabilityMap } = require("./subscription-billability");
 
-async function buildCustomerMrrBreakdown(customerIds, integrationIds, planId, dbClient = prisma) {
+async function buildCustomerMrrBreakdown(
+  customerIds,
+  integrationIds,
+  planId,
+  dbClient = prisma,
+  options = {}
+) {
   if (!customerIds.length || !integrationIds.length) {
     return new Map();
   }
 
-  const scopeCondition = planId
-    ? Prisma.sql`s."priceId" = ${planId}`
-    : Prisma.sql`TRUE`;
+  const subscriptions =
+    Array.isArray(options.subscriptions) && options.subscriptions.length > 0
+      ? options.subscriptions.filter(
+          (subscription) =>
+            customerIds.includes(subscription.customerId) &&
+            integrationIds.includes(subscription.integrationId)
+        )
+      : await dbClient.subscription.findMany({
+          where: {
+            integrationId: { in: integrationIds },
+            customerId: { in: customerIds },
+          },
+          select: {
+            id: true,
+            customerId: true,
+            integrationId: true,
+            platformId: true,
+            priceId: true,
+            status: true,
+            currency: true,
+            mrr: true,
+            interval: true,
+            intervalCount: true,
+            currentPeriodStart: true,
+            currentPeriodEnd: true,
+          },
+        });
 
-  const rows = await dbClient.$queryRaw`
-    WITH latest_mrr AS (
-      SELECT DISTINCT ON (m."subscriptionId")
-        m."subscriptionId",
-        m."newMrr",
-        m.currency
-      FROM "MrrMovement" m
-      WHERE m."integrationId" IN (${Prisma.join(integrationIds)})
-      ORDER BY m."subscriptionId", m."date" DESC, m."createdAt" DESC
-    )
-    SELECT
-      s."customerId",
-      COALESCE(NULLIF(UPPER(lm.currency), ''), NULLIF(UPPER(s.currency), ''), 'USD') AS currency,
-      SUM(GREATEST(COALESCE(lm."newMrr", s.mrr, 0), 0))::bigint AS "totalMrr",
-      SUM(
-        CASE
-          WHEN ${scopeCondition}
-            THEN GREATEST(COALESCE(lm."newMrr", s.mrr, 0), 0)
-          ELSE 0
-        END
-      )::bigint AS mrr
-    FROM "Subscription" s
-    LEFT JOIN latest_mrr lm ON lm."subscriptionId" = s.id
-    WHERE s."integrationId" IN (${Prisma.join(integrationIds)})
-      AND s."customerId" IN (${Prisma.join(customerIds)})
-    GROUP BY s."customerId", COALESCE(NULLIF(UPPER(lm.currency), ''), NULLIF(UPPER(s.currency), ''), 'USD')
-  `;
+  if (!subscriptions.length) {
+    return new Map();
+  }
+
+  const ledgerMrrMap =
+    options.ledgerMrrMap instanceof Map
+      ? options.ledgerMrrMap
+      : new Map(
+          (
+            await dbClient.$queryRaw`
+              SELECT DISTINCT ON (m."subscriptionId")
+                m."subscriptionId",
+                m."newMrr"
+              FROM "MrrMovement" m
+              WHERE m."integrationId" IN (${Prisma.join(integrationIds)})
+              ORDER BY m."subscriptionId", m."date" DESC, m."createdAt" DESC
+            `
+          ).map((row) => [row.subscriptionId, Number(row.newMrr || 0)])
+        );
+
+  const movementCurrencyMap =
+    options.movementCurrencyMap instanceof Map
+      ? options.movementCurrencyMap
+      : new Map(
+          (
+            await dbClient.$queryRaw`
+              SELECT DISTINCT ON (m."subscriptionId")
+                m."subscriptionId",
+                m.currency
+              FROM "MrrMovement" m
+              WHERE m."integrationId" IN (${Prisma.join(integrationIds)})
+              ORDER BY m."subscriptionId", m."date" DESC, m."createdAt" DESC
+            `
+          ).map((row) => [row.subscriptionId, normalizeCurrency(row.currency)])
+        );
+
+  const statusMap =
+    options.statusMap instanceof Map
+      ? options.statusMap
+      : new Map(
+          (
+            await dbClient.$queryRaw`
+              SELECT DISTINCT ON (h."subscriptionId")
+                h."subscriptionId",
+                h.status
+              FROM "SubscriptionStatusHistory" h
+              WHERE h."integrationId" IN (${Prisma.join(integrationIds)})
+              ORDER BY h."subscriptionId", h."effectiveAt" DESC, h."createdAt" DESC
+            `
+          ).map((row) => [row.subscriptionId, row.status])
+        );
+
+  const billabilityMap =
+    options.billabilityMap instanceof Map
+      ? options.billabilityMap
+      : await loadSubscriptionBillabilityMap(subscriptions, {
+          asOf: options.asOf || new Date(),
+          dbClient,
+          ledgerMrrMap,
+          statusMap,
+        });
 
   const breakdown = new Map();
-  for (const row of rows) {
-    const customerId = row.customerId;
+  for (const subscription of subscriptions) {
+    const billability = billabilityMap.get(subscription.id);
+    if (!billability?.countsTowardMrr) {
+      continue;
+    }
+
+    const customerId = subscription.customerId;
     if (!breakdown.has(customerId)) {
       breakdown.set(customerId, []);
     }
-    breakdown.get(customerId).push({
-      currency: normalizeCurrency(row.currency),
-      mrr: Number(row.mrr || 0),
-      totalMrr: Number(row.totalMrr || 0),
-    });
+
+    const currency = normalizeCurrency(
+      movementCurrencyMap.get(subscription.id) || subscription.currency
+    );
+    const ledgerMrr = Math.max(0, Number(ledgerMrrMap.get(subscription.id) || subscription.mrr || 0));
+    const scopedMrr = !planId || subscription.priceId === planId ? ledgerMrr : 0;
+    const entries = breakdown.get(customerId);
+    const existingEntry = entries.find((entry) => entry.currency === currency);
+
+    if (existingEntry) {
+      existingEntry.totalMrr += ledgerMrr;
+      existingEntry.mrr += scopedMrr;
+    } else {
+      entries.push({
+        currency,
+        totalMrr: ledgerMrr,
+        mrr: scopedMrr,
+      });
+    }
   }
 
   return breakdown;
@@ -110,14 +194,21 @@ async function buildCustomerLtvBuckets(customerIds, dbClient = prisma) {
   return buckets;
 }
 
-async function convertCustomerMoney(rows, integrationIds, planId, reportingCurrency, dbClient = prisma) {
+async function convertCustomerMoney(
+  rows,
+  integrationIds,
+  planId,
+  reportingCurrency,
+  dbClient = prisma,
+  options = {}
+) {
   const customerIds = rows.map((row) => row.id);
   if (!customerIds.length) {
     return rows.map((row) => ({ ...row, mrr: 0, totalMrr: 0, ltv: 0 }));
   }
 
   const [mrrBreakdown, ltvBuckets] = await Promise.all([
-    buildCustomerMrrBreakdown(customerIds, integrationIds, planId, dbClient),
+    buildCustomerMrrBreakdown(customerIds, integrationIds, planId, dbClient, options),
     buildCustomerLtvBuckets(customerIds, dbClient),
   ]);
 

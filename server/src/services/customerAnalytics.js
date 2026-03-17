@@ -12,6 +12,7 @@ const {
   resolveCustomerStatusFlags,
 } = require("./customer-analytics-core");
 const { convertCustomerMoney } = require("./customer-analytics-money");
+const { loadSubscriptionBillabilityMap } = require("./subscription-billability");
 
 async function getLatestLedgerMrrMap(integrationIds, dbClient = prisma) {
   if (!integrationIds.length) return new Map();
@@ -183,32 +184,6 @@ async function projectCustomers(options = {}, dbClient = prisma) {
   const minLtv = toFiniteNumber(options.minLtv);
   const maxLtv = toFiniteNumber(options.maxLtv);
 
-  const filterClauses = [];
-  if (stateFilter === "paying") {
-    filterClauses.push(Prisma.sql`"isPaying" = true`);
-  } else if (stateFilter === "trialing") {
-    filterClauses.push(Prisma.sql`"isTrialing" = true`);
-  } else if (stateFilter === "at_risk") {
-    filterClauses.push(Prisma.sql`"isAtRisk" = true`);
-  } else if (stateFilter === "churned") {
-    filterClauses.push(Prisma.sql`status = 'churned'`);
-  } else if (stateFilter === "needs_review") {
-    filterClauses.push(Prisma.sql`"hasLedgerGap" = true`);
-  }
-  if (status !== "all") {
-    filterClauses.push(Prisma.sql`status = ${status}`);
-  }
-  if (payingFilter !== null) {
-    filterClauses.push(Prisma.sql`"isPaying" = ${payingFilter}`);
-  }
-  if (trialingFilter !== null) {
-    filterClauses.push(Prisma.sql`"isTrialing" = ${trialingFilter}`);
-  }
-  if (atRiskFilter !== null) {
-    filterClauses.push(Prisma.sql`"isAtRisk" = ${atRiskFilter}`);
-  }
-  const filterWhereSql = buildWhereSql(filterClauses);
-
   const rows = await dbClient.$queryRaw`
     WITH base_customers AS (
       SELECT
@@ -357,11 +332,6 @@ async function projectCustomers(options = {}, dbClient = prisma) {
       LEFT JOIN plan_candidates pc
         ON pc."customerId" = r.id
        AND pc.rn = 1
-    ),
-    filtered AS (
-      SELECT c.*
-      FROM computed c
-      ${filterWhereSql}
     )
     SELECT
       id,
@@ -383,41 +353,139 @@ async function projectCustomers(options = {}, dbClient = prisma) {
       "hasLedgerGap",
       "planName",
       status
-    FROM filtered
+    FROM computed
   `;
+
+  const customerIdsFromRows = rows.map((row) => row.id);
+  const subscriptions = customerIdsFromRows.length
+    ? await dbClient.subscription.findMany({
+        where: {
+          integrationId: { in: integrationIds },
+          customerId: { in: customerIdsFromRows },
+        },
+        select: {
+          id: true,
+          customerId: true,
+          integrationId: true,
+          platformId: true,
+          priceId: true,
+          status: true,
+          currency: true,
+          mrr: true,
+          interval: true,
+          intervalCount: true,
+          currentPeriodStart: true,
+          currentPeriodEnd: true,
+          price: {
+            select: {
+              nickname: true,
+              product: { select: { name: true } },
+            },
+          },
+        },
+      })
+    : [];
+
+  const [ledgerMrrMap, statusMap, movementCurrencyMap] = await Promise.all([
+    getLatestLedgerMrrMap(integrationIds, dbClient),
+    getLatestStatusMap(integrationIds, dbClient),
+    customerIdsFromRows.length
+      ? dbClient.$queryRaw`
+          SELECT DISTINCT ON (m."subscriptionId")
+            m."subscriptionId",
+            m.currency
+          FROM "MrrMovement" m
+          WHERE m."integrationId" IN (${Prisma.join(integrationIds)})
+          ORDER BY m."subscriptionId", m."date" DESC, m."createdAt" DESC
+        `
+      : [],
+  ]);
+
+  const movementCurrencyMapBySubscription = new Map(
+    movementCurrencyMap.map((row) => [row.subscriptionId, row.currency])
+  );
+  const billabilityMap = await loadSubscriptionBillabilityMap(subscriptions, {
+    asOf: new Date(),
+    dbClient,
+    ledgerMrrMap,
+    statusMap,
+  });
+  const subscriptionsByCustomerId = new Map();
+  for (const subscription of subscriptions) {
+    if (!subscriptionsByCustomerId.has(subscription.customerId)) {
+      subscriptionsByCustomerId.set(subscription.customerId, []);
+    }
+    subscriptionsByCustomerId.get(subscription.customerId).push(subscription);
+  }
 
   const convertedRows = await convertCustomerMoney(
     rows,
     integrationIds,
     planId,
     reportingCurrency,
-    dbClient
+    dbClient,
+    {
+      asOf: new Date(),
+      subscriptions,
+      ledgerMrrMap,
+      statusMap,
+      billabilityMap,
+      movementCurrencyMap: movementCurrencyMapBySubscription,
+    }
   );
 
-  let customers = convertedRows.map((row) => ({
-    id: row.id,
-    platformId: row.platformId,
-    email: row.email,
-    name: row.name,
-    country: row.country,
-    firstChargeAt: row.firstChargeAt,
-    lastChargeAt: row.lastChargeAt,
-    churnedAt: row.churnedAt,
-    platformCreatedAt: row.platformCreatedAt,
-    mrr: Number(row.mrr || 0),
-    totalMrr: Number(row.totalMrr || 0),
-    ltv: Number(row.ltv || 0),
-    subscriptionCount: Number(row.subscriptionCount || 0),
-    payingSubscriptionCount: Number(row.payingSubscriptionCount || 0),
-    trialingSubscriptionCount: Number(row.trialingSubscriptionCount || 0),
-    atRiskSubscriptionCount: Number(row.atRiskSubscriptionCount || 0),
-    isPaying: Boolean(row.isPaying),
-    isTrialing: Boolean(row.isTrialing),
-    isAtRisk: Boolean(row.isAtRisk),
-    hasLedgerGap: Boolean(row.hasLedgerGap),
-    planName: row.planName || null,
-    status: row.status,
-  }));
+  let customers = convertedRows.map((row) => {
+    const analytics = resolveCustomerStatusFlags(
+      subscriptionsByCustomerId.get(row.id) || [],
+      ledgerMrrMap,
+      statusMap,
+      billabilityMap
+    );
+
+    return {
+      ...analytics,
+      id: row.id,
+      platformId: row.platformId,
+      email: row.email,
+      name: row.name,
+      country: row.country,
+      firstChargeAt: row.firstChargeAt,
+      lastChargeAt: row.lastChargeAt,
+      churnedAt: row.churnedAt,
+      platformCreatedAt: row.platformCreatedAt,
+      mrr: Number(row.mrr || 0),
+      totalMrr: Number(row.totalMrr || 0),
+      ltv: Number(row.ltv || 0),
+      planName: analytics.planName || row.planName || null,
+    };
+  });
+
+  if (stateFilter === "paying") {
+    customers = customers.filter((customer) => customer.isPaying);
+  } else if (stateFilter === "trialing") {
+    customers = customers.filter((customer) => customer.isTrialing);
+  } else if (stateFilter === "at_risk") {
+    customers = customers.filter((customer) => customer.isAtRisk);
+  } else if (stateFilter === "churned") {
+    customers = customers.filter((customer) => customer.status === "churned");
+  } else if (stateFilter === "needs_review") {
+    customers = customers.filter(
+      (customer) => customer.hasLedgerGap || customer.hasStaleBilling
+    );
+  }
+
+  if (status !== "all") {
+    customers = customers.filter((customer) => customer.status === status);
+  }
+  if (payingFilter !== null) {
+    customers = customers.filter((customer) => customer.isPaying === payingFilter);
+  }
+  if (trialingFilter !== null) {
+    customers = customers.filter((customer) => customer.isTrialing === trialingFilter);
+  }
+  if (atRiskFilter !== null) {
+    customers = customers.filter((customer) => customer.isAtRisk === atRiskFilter);
+  }
 
   if (minMrr !== null) {
     customers = customers.filter((customer) => customer.mrr >= minMrr);

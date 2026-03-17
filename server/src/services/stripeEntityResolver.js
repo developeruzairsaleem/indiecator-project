@@ -75,8 +75,8 @@ function resolveSubscriptionStatusEffectiveAt(stripeSub, status, fallback = null
 
   if (status === "past_due") {
     return (
-      toDate(stripeSub.current_period_end) ||
       toDate(stripeSub.current_period_start) ||
+      toDate(stripeSub.current_period_end) ||
       fallback ||
       new Date()
     );

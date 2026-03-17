@@ -61,6 +61,7 @@ function applySubscriptionToStateBucket(bucket, options = {}) {
     status = "canceled",
     movementMrr = 0,
     currency = "USD",
+    markAtRisk = status === "past_due",
   } = options;
 
   const normalizedCurrency = normalizeCurrency(currency, "USD");
@@ -74,7 +75,7 @@ function applySubscriptionToStateBucket(bucket, options = {}) {
     "paused",
   ]);
 
-  if (status === "past_due") {
+  if (markAtRisk) {
     if (subscriptionId) bucket.atRiskSubscriptionIds.add(subscriptionId);
     if (customerId) bucket.atRiskCustomerIds.add(customerId);
   }

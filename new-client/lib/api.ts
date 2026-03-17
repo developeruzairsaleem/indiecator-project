@@ -594,8 +594,10 @@ export interface Customer {
   isTrialing?: boolean
   isAtRisk?: boolean
   hasLedgerGap?: boolean
+  hasStaleBilling?: boolean
+  staleBillingSubscriptionCount?: number
   planName: string | null
-  status: 'active' | 'churned'
+  status: 'active' | 'churned' | 'needs_review'
 }
 
 export type CustomerStateFilter =
@@ -610,6 +612,9 @@ export interface CustomerSubscription {
   id: string
   platformId: string
   status: string
+  countsTowardMrr?: boolean
+  hasStaleBilling?: boolean
+  billingState?: string
   mrr: number
   amount: number
   reportingAmount?: number
@@ -625,6 +630,14 @@ export interface CustomerSubscription {
   trialEnd: string | null
   currentPeriodStart: string | null
   currentPeriodEnd: string | null
+  updatedAt?: string | null
+  statusHistory?: Array<{
+    status: string
+    effectiveAt: string | null
+    createdAt: string | null
+    source: string | null
+    sourceId: string | null
+  }>
 }
 
 export interface CustomerCharge {
@@ -674,9 +687,11 @@ export interface CustomerInvoice {
   nativeAmountPaid?: number
   currency: string
   status: string
+  platformCreatedAt?: string | null
   invoiceDate: string | null
   periodStart: string | null
   periodEnd: string | null
+  paidAt?: string | null
   planName: string | null
   hostedInvoiceUrl: string | null
   lineItems: CustomerInvoiceLineItem[]
