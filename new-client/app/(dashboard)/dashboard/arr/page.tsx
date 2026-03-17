@@ -11,6 +11,7 @@ import { MrrFormulaBar, MrrMovementSummary } from '@/components/dashboard/mrr-fo
 import { MrrLineChart } from '@/components/charts/mrr-line-chart'
 import { MrrMovementChart } from '@/components/charts/mrr-movement-chart'
 import { Badge } from '@/components/ui/badge'
+import { getStartingMrrForSnapshot } from '@/lib/mrr-math'
 
 const EMPTY_HISTORY = [] as const
 
@@ -51,7 +52,7 @@ export default function ArrPage() {
     () => [...history].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()),
     [history]
   )
-  const startingArr = sortedHistory[0]?.arr ?? 0
+  const startingArr = getStartingMrrForSnapshot(sortedHistory[0]) * 12
   const endingArr = sortedHistory[sortedHistory.length - 1]?.arr ?? metrics?.summary?.arr ?? 0
 
   if (isLoading) {
@@ -112,6 +113,7 @@ export default function ArrPage() {
                 contractionMrr={metrics.movement.contractionMrr * 12}
                 churnedMrr={metrics.movement.churnedMrr * 12}
                 reactivationMrr={metrics.movement.reactivationMrr * 12}
+                fxAdjustmentMrr={(metrics.movement.fxAdjustmentMrr || 0) * 12}
               />
             </div>
           </div>
@@ -133,6 +135,7 @@ export default function ArrPage() {
               existingMrr={startingArr}
               contractionMrr={metrics.movement.contractionMrr * 12}
               churnedMrr={metrics.movement.churnedMrr * 12}
+              fxAdjustmentMrr={(metrics.movement.fxAdjustmentMrr || 0) * 12}
               metric="arr"
             />
           </div>

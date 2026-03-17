@@ -66,6 +66,7 @@ interface MonthlyData {
   reactivationMrr: number
   expansionMrr: number
   existingMrr: number
+  fxAdjustmentMrr: number
   contractionMrr: number
   churnedMrr: number
   endingMrr: number
@@ -75,6 +76,7 @@ interface MonthlyData {
   displayReactivation: number
   displayExpansion: number
   displayExisting: number
+  displayFxAdjustment: number
   displayContraction: number
   displayChurn: number
 }
@@ -115,6 +117,7 @@ function aggregateMonthly(data: DailySnapshot[]): MonthlyData[] {
     const expansionMrr = snapshots.reduce((sum, s) => sum + (s.expansionMrr || 0), 0)
     const contractionMrr = snapshots.reduce((sum, s) => sum + (s.contractionMrr || 0), 0)
     const churnedMrr = snapshots.reduce((sum, s) => sum + (s.churnedMrr || 0), 0)
+    const fxAdjustmentMrr = snapshots.reduce((sum, s) => sum + (s.fxAdjustmentMrr || 0), 0)
     
     // Ending MRR/ARR is the MRR/ARR at the end of the month (last snapshot)
     const endingMrr = lastSnapshot.mrr
@@ -123,7 +126,7 @@ function aggregateMonthly(data: DailySnapshot[]): MonthlyData[] {
     // Calculate existing MRR (MRR that didn't change)
     // Existing = Ending MRR - (New + Reactivation + Expansion - Contraction - Churn)
     const netMovement = newMrr + reactivationMrr + expansionMrr - contractionMrr - churnedMrr
-    const existingMrr = endingMrr - netMovement
+    const existingMrr = endingMrr - netMovement - fxAdjustmentMrr
 
     result.push({
       month: formatMonth(lastSnapshot.date),
@@ -133,6 +136,7 @@ function aggregateMonthly(data: DailySnapshot[]): MonthlyData[] {
       reactivationMrr,
       expansionMrr,
       existingMrr: Math.max(0, existingMrr),
+      fxAdjustmentMrr,
       contractionMrr: -contractionMrr, // Negative for chart
       churnedMrr: -churnedMrr, // Negative for chart
       endingMrr,
@@ -142,6 +146,7 @@ function aggregateMonthly(data: DailySnapshot[]): MonthlyData[] {
       displayReactivation: reactivationMrr,
       displayExpansion: expansionMrr,
       displayExisting: Math.max(0, existingMrr),
+      displayFxAdjustment: fxAdjustmentMrr,
       displayContraction: contractionMrr,
       displayChurn: churnedMrr,
     })
@@ -155,6 +160,7 @@ const COLORS = {
   reactivationMrr: '#22c55e', // green-500
   expansionMrr: '#06b6d4',  // cyan-500
   existingMrr: '#67e8f9',   // cyan-300 (lighter)
+  fxAdjustmentMrr: '#d946ef', // fuchsia-500
   contractionMrr: '#f97316', // orange-500
   churnedMrr: '#ef4444',    // red-500
   mrrLine: '#0f172a',       // slate-900
@@ -228,6 +234,18 @@ function CustomTooltip({ active, payload, metric }: CustomTooltipProps) {
             {formatFullCurrency(data.displayExisting, reportingCurrency)}
           </span>
         </div>
+        {data.displayFxAdjustment !== 0 ? (
+          <div className="flex items-center justify-between text-sm">
+            <div className="flex items-center gap-2">
+              <div className="w-3 h-3 rounded-sm" style={{ backgroundColor: COLORS.fxAdjustmentMrr }} />
+              <span className="text-zinc-600 dark:text-zinc-400">FX</span>
+            </div>
+            <span className={`font-mono font-medium ${data.displayFxAdjustment >= 0 ? 'text-emerald-600' : 'text-red-600'}`}>
+              {data.displayFxAdjustment >= 0 ? '+' : '-'}
+              {formatFullCurrency(data.displayFxAdjustment, reportingCurrency)}
+            </span>
+          </div>
+        ) : null}
       </div>
 
       {/* Negative movements */}
@@ -291,6 +309,7 @@ export function MrrMovementChart({
       reactivationMrr: d.reactivationMrr * 12,
       expansionMrr: d.expansionMrr * 12,
       existingMrr: d.existingMrr * 12,
+      fxAdjustmentMrr: d.fxAdjustmentMrr * 12,
       contractionMrr: d.contractionMrr * 12,
       churnedMrr: d.churnedMrr * 12,
       endingMrr: d.endingArr, // Use ARR value for the line
@@ -298,6 +317,7 @@ export function MrrMovementChart({
       displayReactivation: d.displayReactivation * 12,
       displayExpansion: d.displayExpansion * 12,
       displayExisting: d.displayExisting * 12,
+      displayFxAdjustment: d.displayFxAdjustment * 12,
       displayContraction: d.displayContraction * 12,
       displayChurn: d.displayChurn * 12,
     }))
@@ -385,6 +405,10 @@ export function MrrMovementChart({
           <span className="text-xs text-muted-foreground">EXISTING</span>
         </div>
         <div className="flex items-center gap-2">
+          <div className="w-3 h-3 rounded-sm" style={{ backgroundColor: COLORS.fxAdjustmentMrr }} />
+          <span className="text-xs text-muted-foreground">FX</span>
+        </div>
+        <div className="flex items-center gap-2">
           <div className="w-3 h-3 rounded-sm" style={{ backgroundColor: COLORS.contractionMrr }} />
           <span className="text-xs text-muted-foreground">DOWNGRADES</span>
         </div>
@@ -429,6 +453,12 @@ export function MrrMovementChart({
             dataKey="existingMrr" 
             stackId="stack" 
             fill={COLORS.existingMrr}
+            barSize={barSize}
+          />
+          <Bar
+            dataKey="fxAdjustmentMrr"
+            stackId="stack"
+            fill={COLORS.fxAdjustmentMrr}
             barSize={barSize}
           />
           <Bar 

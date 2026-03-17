@@ -185,8 +185,19 @@ function buildSeriesByKey(rows, keyField = "integrationId") {
     if (!byDate.has(dateKey)) {
       byDate.set(dateKey, []);
     }
-    byDate.get(dateKey).push(row);
+      byDate.get(dateKey).push(row);
   }
+
+  for (const rowsByDate of bySeries.values()) {
+    for (const rowsForDate of rowsByDate.values()) {
+      rowsForDate.sort(
+        (left, right) =>
+          new Date(left.date).getTime() - new Date(right.date).getTime() ||
+          String(left.currency || "").localeCompare(String(right.currency || ""))
+      );
+    }
+  }
+
   return bySeries;
 }
 
@@ -265,6 +276,50 @@ async function buildReportingHistoryFromRows(
   const latestStateBySeries = new Map();
   const latestCountBySeries = new Map();
   const previousReportedBySeries = new Map();
+
+  if (start) {
+    const normalizedStart = getUtcStartOfDay(start);
+
+    for (const [seriesKey, rowsByDate] of bySeries.entries()) {
+      const seedRows = [];
+
+      for (const rowsForDate of rowsByDate.values()) {
+        if (!rowsForDate.length) continue;
+        const rowDate = getUtcStartOfDay(rowsForDate[0].date);
+        if (rowDate < normalizedStart) {
+          seedRows.push(...rowsForDate);
+        }
+      }
+
+      if (!seedRows.length) {
+        continue;
+      }
+
+      seedRows.sort(
+        (left, right) =>
+          new Date(left.date).getTime() - new Date(right.date).getTime() ||
+          String(left.currency || "").localeCompare(String(right.currency || ""))
+      );
+
+      const latestSeedStateByCurrency = new Map();
+      let latestCountRow = null;
+      let latestCountRowTime = -Infinity;
+
+      for (const row of seedRows) {
+        latestSeedStateByCurrency.set(normalizeCurrency(row.currency, "USD"), row);
+        const rowTime = new Date(row.date).getTime();
+        if (rowTime >= latestCountRowTime) {
+          latestCountRowTime = rowTime;
+          latestCountRow = row;
+        }
+      }
+
+      latestStateBySeries.set(seriesKey, latestSeedStateByCurrency);
+      if (latestCountRow) {
+        latestCountBySeries.set(seriesKey, latestCountRow);
+      }
+    }
+  }
 
   const history = [];
 
@@ -572,6 +627,44 @@ async function getLatestSnapshotRowsForIntegrations(
   });
 }
 
+async function getSeedSnapshotRowsForIntegrations(
+  integrationIds,
+  start,
+  dbClient = prisma
+) {
+  if (!integrationIds?.length || !start) {
+    return [];
+  }
+
+  const seedByIntegrationCurrency = await dbClient.dailySnapshot.groupBy({
+    by: ["integrationId", "currency"],
+    where: {
+      integrationId: { in: integrationIds },
+      date: { lt: start },
+    },
+    _max: { date: true },
+  });
+
+  const filters = seedByIntegrationCurrency
+    .filter((row) => row._max?.date)
+    .map((row) => ({
+      integrationId: row.integrationId,
+      currency: row.currency,
+      date: row._max.date,
+    }));
+
+  if (!filters.length) {
+    return [];
+  }
+
+  return dbClient.dailySnapshot.findMany({
+    where: {
+      OR: filters,
+    },
+    orderBy: [{ integrationId: "asc" }, { date: "asc" }, { currency: "asc" }],
+  });
+}
+
 async function getLatestPlanSnapshotRowsForPrices(priceIds, dbClient = prisma) {
   if (!priceIds?.length) {
     return [];
@@ -602,6 +695,40 @@ async function getLatestPlanSnapshotRowsForPrices(priceIds, dbClient = prisma) {
   });
 }
 
+async function getSeedPlanSnapshotRowsForPrices(priceIds, start, dbClient = prisma) {
+  if (!priceIds?.length || !start) {
+    return [];
+  }
+
+  const seedByPriceCurrency = await dbClient.planDailySnapshot.groupBy({
+    by: ["priceId", "currency"],
+    where: {
+      priceId: { in: priceIds },
+      date: { lt: start },
+    },
+    _max: { date: true },
+  });
+
+  const filters = seedByPriceCurrency
+    .filter((row) => row._max?.date)
+    .map((row) => ({
+      priceId: row.priceId,
+      currency: row.currency,
+      date: row._max.date,
+    }));
+
+  if (!filters.length) {
+    return [];
+  }
+
+  return dbClient.planDailySnapshot.findMany({
+    where: {
+      OR: filters,
+    },
+    orderBy: [{ priceId: "asc" }, { date: "asc" }, { currency: "asc" }],
+  });
+}
+
 module.exports = {
   buildEmptyMetricsMetadata,
   buildEmptyMetricsResponse,
@@ -611,5 +738,7 @@ module.exports = {
   summarizeLatestPlanSnapshots,
   convertChurnDataToReporting,
   getLatestSnapshotRowsForIntegrations,
+  getSeedSnapshotRowsForIntegrations,
   getLatestPlanSnapshotRowsForPrices,
+  getSeedPlanSnapshotRowsForPrices,
 };

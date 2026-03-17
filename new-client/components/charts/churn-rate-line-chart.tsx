@@ -11,6 +11,7 @@ import {
   ResponsiveContainer,
 } from 'recharts'
 import type { DailySnapshot } from '@/lib/api'
+import { getStartingMrrForSnapshot } from '@/lib/mrr-math'
 import { cn } from '@/lib/utils'
 import { type TimeGranularity, getWeekStart, getMonthStart, formatDate, formatFullDate } from '@/lib/chart-utils'
 
@@ -23,18 +24,6 @@ interface AggregatedData {
   date: string
   mrrChurnRate: number
   periodLabel: string
-}
-
-function getStartingMrrForSnapshot(snapshot: DailySnapshot): number {
-  return Math.max(
-    0,
-    (snapshot.mrr || 0) -
-      (snapshot.newMrr || 0) -
-      (snapshot.expansionMrr || 0) -
-      (snapshot.reactivationMrr || 0) +
-      (snapshot.contractionMrr || 0) +
-      (snapshot.churnedMrr || 0)
-  )
 }
 
 function aggregateData(data: DailySnapshot[], granularity: TimeGranularity): AggregatedData[] {

@@ -8,6 +8,7 @@ function registerPlanMetricsRoute(router, deps) {
     buildReportingHistoryFromPlanSnapshots,
     summarizeLatestPlanSnapshots,
     getLatestPlanSnapshotRowsForPrices,
+    getSeedPlanSnapshotRowsForPrices,
     aggregateSnapshotMovements,
     calculatePeriodChurnRates,
     sumPeriodRevenue,
@@ -38,7 +39,8 @@ function registerPlanMetricsRoute(router, deps) {
 
       const { start, end } = await resolveDateRangeFromQuery(req.query, [price.integrationId]);
 
-      const [planSnapshotRows, latestPlanSnapshotRows] = await Promise.all([
+      const [seedPlanSnapshotRows, planSnapshotRows, latestPlanSnapshotRows] = await Promise.all([
+        getSeedPlanSnapshotRowsForPrices([priceId], start, prisma),
         prisma.planDailySnapshot.findMany({
           where: {
             priceId,
@@ -51,7 +53,7 @@ function registerPlanMetricsRoute(router, deps) {
 
       const [historyResult, latestResult] = await Promise.all([
         buildReportingHistoryFromPlanSnapshots(
-          planSnapshotRows,
+          [...seedPlanSnapshotRows, ...planSnapshotRows],
           reportingCurrency,
           { start, end },
           prisma

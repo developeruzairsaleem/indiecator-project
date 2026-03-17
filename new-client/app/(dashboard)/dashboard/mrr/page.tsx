@@ -11,6 +11,7 @@ import { MrrLineChart } from '@/components/charts/mrr-line-chart'
 import { MrrMovementChart } from '@/components/charts/mrr-movement-chart'
 import { Badge } from '@/components/ui/badge'
 import { formatMinorCurrencyCompact } from '@/lib/format-money'
+import { getStartingMrrForSnapshot } from '@/lib/mrr-math'
 
 const EMPTY_HISTORY = [] as const
 
@@ -40,7 +41,7 @@ export default function MrrPage() {
     () => [...history].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()),
     [history]
   )
-  const startingMrr = sortedHistory[0]?.mrr ?? 0
+  const startingMrr = getStartingMrrForSnapshot(sortedHistory[0])
   const endingMrr = metrics?.summary?.mrr ?? sortedHistory[sortedHistory.length - 1]?.mrr ?? 0
 
   const endingArr = endingMrr * 12

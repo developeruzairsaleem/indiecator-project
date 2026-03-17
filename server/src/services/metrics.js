@@ -795,25 +795,32 @@ async function calculateDailySnapshot(integrationId, date) {
     });
   }
 
-  await prisma.$transaction(async (tx) => {
-    await tx.dailySnapshot.deleteMany({
+  const snapshotWriteOperations = [
+    prisma.dailySnapshot.deleteMany({
       where: { integrationId, date: dayStart },
-    });
-    if (snapshotRows.length > 0) {
-      await tx.dailySnapshot.createMany({
-        data: snapshotRows,
-      });
-    }
+    }),
+    prisma.planDailySnapshot.deleteMany({
+      where: { integrationId, date: dayStart },
+    }),
+  ];
 
-    await tx.planDailySnapshot.deleteMany({
-      where: { integrationId, date: dayStart },
-    });
-    if (planSnapshotRows.length > 0) {
-      await tx.planDailySnapshot.createMany({
+  if (snapshotRows.length > 0) {
+    snapshotWriteOperations.push(
+      prisma.dailySnapshot.createMany({
+        data: snapshotRows,
+      })
+    );
+  }
+
+  if (planSnapshotRows.length > 0) {
+    snapshotWriteOperations.push(
+      prisma.planDailySnapshot.createMany({
         data: planSnapshotRows,
-      });
-    }
-  });
+      })
+    );
+  }
+
+  await prisma.$transaction(snapshotWriteOperations);
 }
 
 /**

@@ -207,7 +207,8 @@ function calculatePreviousMrrBase(snapshot) {
       Number(snapshot.expansionMrr || 0) -
       Number(snapshot.reactivationMrr || 0) +
       Number(snapshot.contractionMrr || 0) +
-      Number(snapshot.churnedMrr || 0)
+      Number(snapshot.churnedMrr || 0) -
+      Number(snapshot.fxAdjustmentMrr || 0)
   );
 }
 

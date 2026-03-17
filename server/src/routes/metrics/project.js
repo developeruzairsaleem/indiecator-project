@@ -7,6 +7,7 @@ function registerProjectMetricsRoute(router, deps) {
     emptyMetricsResponse,
     resolveDateRangeFromQuery,
     getLatestSnapshotRowsForIntegrations,
+    getSeedSnapshotRowsForIntegrations,
     summarizeLatestSnapshots,
     buildReportingHistoryFromSnapshots,
     calculateSummaryChurnRatesForRange,
@@ -41,8 +42,9 @@ function registerProjectMetricsRoute(router, deps) {
         return res.json(emptyMetricsResponse(reportingCurrency));
       }
 
-      const [latestSnapshots, historySnapshots] = await Promise.all([
+      const [latestSnapshots, seedSnapshots, historySnapshots] = await Promise.all([
         getLatestSnapshotRowsForIntegrations(integrationIds, prisma),
+        getSeedSnapshotRowsForIntegrations(integrationIds, start, prisma),
         prisma.dailySnapshot.findMany({
           where: { integrationId: { in: integrationIds }, date: { gte: start, lte: end } },
           orderBy: [{ integrationId: "asc" }, { date: "asc" }, { currency: "asc" }],
@@ -55,7 +57,7 @@ function registerProjectMetricsRoute(router, deps) {
         prisma
       );
       const historyResult = await buildReportingHistoryFromSnapshots(
-        historySnapshots,
+        [...seedSnapshots, ...historySnapshots],
         reportingCurrency,
         { start, end },
         prisma
