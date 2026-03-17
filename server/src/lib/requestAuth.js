@@ -31,6 +31,66 @@ async function getSupabaseJwks() {
   return jwksCache.get(issuer);
 }
 
+function decodeJwtHeader(token) {
+  if (!token || typeof token !== "string") {
+    return null;
+  }
+
+  const [encodedHeader] = token.split(".");
+  if (!encodedHeader) {
+    return null;
+  }
+
+  try {
+    const normalized = encodedHeader.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, "=");
+    return JSON.parse(Buffer.from(padded, "base64").toString("utf8"));
+  } catch {
+    return null;
+  }
+}
+
+async function verifySupabaseAccessTokenViaAuthServer(token) {
+  if (!token) {
+    return null;
+  }
+
+  const issuer = getSupabaseIssuer();
+  const anonKey = process.env.SUPABASE_ANON_KEY;
+  if (!anonKey) {
+    return null;
+  }
+
+  try {
+    const response = await fetch(`${issuer}/user`, {
+      method: "GET",
+      headers: {
+        apikey: anonKey,
+        Authorization: `Bearer ${token}`,
+      },
+    });
+
+    if (!response.ok) {
+      return null;
+    }
+
+    const user = await response.json();
+    if (!user?.id) {
+      return null;
+    }
+
+    return {
+      sub: user.id,
+      email: user.email || null,
+      role: user.role || "authenticated",
+      aud: "authenticated",
+      iss: issuer,
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function verifySupabaseAccessToken(token) {
   if (!token) {
     return null;
@@ -44,6 +104,13 @@ async function verifySupabaseAccessToken(token) {
     process.env.SUPABASE_JWT_AUDIENCE.trim()
       ? process.env.SUPABASE_JWT_AUDIENCE.trim()
       : "authenticated";
+  const jwtHeader = decodeJwtHeader(token);
+
+  // Supabase recommends server-side validation via /auth/v1/user for
+  // projects still using symmetric signing keys such as HS256.
+  if (jwtHeader?.alg && String(jwtHeader.alg).toUpperCase().startsWith("HS")) {
+    return verifySupabaseAccessTokenViaAuthServer(token);
+  }
 
   try {
     const { payload } = await jwtVerify(token, jwks, {
@@ -58,10 +125,10 @@ async function verifySupabaseAccessToken(token) {
         const { payload } = await jwtVerify(token, jwks, { issuer });
         return payload;
       } catch {
-        return null;
+        return verifySupabaseAccessTokenViaAuthServer(token);
       }
     }
-    return null;
+    return verifySupabaseAccessTokenViaAuthServer(token);
   }
 }
 
