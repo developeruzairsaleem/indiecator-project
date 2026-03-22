@@ -19,6 +19,7 @@ const { registerCashflowRoutes } = require("./metrics/cashflow");
 const { registerArpuRoutes } = require("./metrics/arpu");
 const { registerLtvRoutes } = require("./metrics/ltv");
 const { registerCustomerRoutes } = require("./metrics/customers");
+const { registerCustomerPopulationDrilldownRoutes } = require("./metrics/population");
 const {
   buildEmptyMetricsMetadata,
   buildReportingHistoryFromSnapshots,
@@ -35,6 +36,7 @@ const {
   getFxDrilldown,
 } = require("../services/metricsDrilldown");
 const { getCashflowDrilldown } = require("../services/cashflowDrilldown");
+const { getCustomerPopulationDrilldown } = require("../services/customerPopulationDrilldown");
 const {
   getUserIntegrationIds,
   emptyMetricsResponse,
@@ -158,6 +160,14 @@ registerCustomerRoutes(router, {
   authMiddleware,
   prisma,
   getUserIntegrationIds,
+});
+
+registerCustomerPopulationDrilldownRoutes(router, {
+  authMiddleware,
+  prisma,
+  getUserIntegrationIds,
+  resolveDateRangeFromQuery,
+  getCustomerPopulationDrilldown,
 });
 
 module.exports = router;

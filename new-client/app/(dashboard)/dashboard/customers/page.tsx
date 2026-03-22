@@ -41,6 +41,17 @@ export default function CustomersPage() {
     getDateRangeLabel,
   } = useMetricsContext()
 
+  const drilldownScope =
+    scope === 'portfolio'
+      ? { scope: 'portfolio' as const }
+      : scope === 'project' && selectedProjectId
+        ? { scope: 'project' as const, projectId: selectedProjectId }
+        : scope === 'integration' && selectedIntegrationId
+          ? { scope: 'integration' as const, integrationId: selectedIntegrationId }
+          : scope === 'plan' && selectedPlanId
+            ? { scope: 'plan' as const, planId: selectedPlanId }
+            : undefined
+
   // Metrics for charts + hero
   const { data: metrics, isLoading: metricsLoading } = useContextMetrics({
     scope,
@@ -207,7 +218,7 @@ export default function CustomersPage() {
               <p className="text-sm text-muted-foreground mb-4">
                 Total active customers over time
               </p>
-              <ActiveCustomersLineChart data={metrics.history} height={350} />
+              <ActiveCustomersLineChart data={metrics.history} height={350} drilldownScope={drilldownScope} />
             </div>
 
             <div className="p-6 bg-card border border-border rounded-lg">
@@ -215,7 +226,7 @@ export default function CustomersPage() {
               <p className="text-sm text-muted-foreground mb-4">
                 New customers gained vs customers lost to churn
               </p>
-              <CustomerMovementChart data={metrics.history} height={350} />
+              <CustomerMovementChart data={metrics.history} height={350} drilldownScope={drilldownScope} />
             </div>
           </div>
 

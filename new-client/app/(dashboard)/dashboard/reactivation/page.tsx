@@ -147,7 +147,7 @@ export default function ReactivationPage() {
               <p className="text-sm text-muted-foreground mb-4">
                 Count of subscriptions from returning customers
               </p>
-              <ReactivationSubscriptionsChart data={metrics.history} height={350} />
+              <ReactivationSubscriptionsChart data={metrics.history} height={350} drilldownScope={drilldownScope} />
             </div>
           </div>
 

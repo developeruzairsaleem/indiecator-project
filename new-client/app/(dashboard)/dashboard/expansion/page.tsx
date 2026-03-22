@@ -204,7 +204,13 @@ export default function ExpansionPage() {
                   ? 'Subscriptions upgraded to and from this plan over time'
                   : 'Count of subscription upgrades'}
               </p>
-              <ExpansionSubscriptionsChart data={metrics.history} height={350} isPlanScope={isPlanScope} />
+              <ExpansionSubscriptionsChart
+                data={metrics.history}
+                height={350}
+                isPlanScope={isPlanScope}
+                drilldownScope={drilldownScope}
+                planId={selectedPlanId || undefined}
+              />
             </div>
           </div>
 

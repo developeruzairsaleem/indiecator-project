@@ -436,6 +436,55 @@ export interface MetricsDrilldownResponse {
   }
 }
 
+export type CustomerPopulationMetric = 'active_customers' | 'new_customers' | 'churned_customers'
+
+export interface CustomerPopulationRow {
+  id: string
+  platformId: string | null
+  name: string | null
+  email: string | null
+  detailPath: string | null
+  status: string | null
+  isPaying?: boolean
+  isTrialing?: boolean
+  isAtRisk?: boolean
+  planName: string | null
+  planNames: string[]
+  reportingAmount: number
+  subscriptionCount: number
+  payingSubscriptionCount?: number
+  trialingSubscriptionCount?: number
+  atRiskSubscriptionCount?: number
+  movementCount: number
+  eventDate: string | null
+  churnReasons: string[]
+  nativeTotals: Array<{
+    currency: string
+    amount: number
+  }>
+}
+
+export interface CustomerPopulationSummary {
+  count: number
+  reportingAmount: number
+  subscriptionCount: number
+  movementCount: number
+  payingCustomers: number
+  trialingCustomers: number
+  atRiskCustomers: number
+}
+
+export interface CustomerPopulationDrilldownResponse {
+  range: {
+    startDate: string
+    endDate: string
+  }
+  meta: MetricsMeta
+  metric: CustomerPopulationMetric
+  summary: CustomerPopulationSummary
+  customers: CustomerPopulationRow[]
+}
+
 export type MetricsScopeParams =
   | { scope: 'portfolio' }
   | { scope: 'project'; projectId: string }
@@ -505,6 +554,40 @@ export async function getMetricsDrilldown(
   }
 
   return fetchAPI<MetricsDrilldownResponse>(`${endpoint}${buildDateRangeParams(period)}`, { token })
+}
+
+export async function getCustomerPopulationDrilldown(
+  token: string,
+  scope: MetricsScopeParams,
+  metric: CustomerPopulationMetric,
+  period?: DateRangeInput
+): Promise<CustomerPopulationDrilldownResponse> {
+  let endpoint = '/api/metrics/portfolio/customer-population-drilldown'
+
+  if (scope.scope === 'project') {
+    endpoint = `/api/metrics/project/${scope.projectId}/customer-population-drilldown`
+  } else if (scope.scope === 'integration') {
+    endpoint = `/api/metrics/integration/${scope.integrationId}/customer-population-drilldown`
+  } else if (scope.scope === 'plan') {
+    endpoint = `/api/metrics/plan/${scope.planId}/customer-population-drilldown`
+  }
+
+  const query = new URLSearchParams()
+  query.set('metric', metric)
+
+  if (typeof period === 'string') {
+    query.set('period', period)
+  } else if (period) {
+    if (period.startDate && period.endDate) {
+      query.set('startDate', period.startDate)
+      query.set('endDate', period.endDate)
+    } else if (period.period) {
+      query.set('period', period.period)
+    }
+  }
+
+  const qs = query.toString()
+  return fetchAPI<CustomerPopulationDrilldownResponse>(`${endpoint}?${qs}`, { token })
 }
 
 export interface ArpuAnalyticsSummary {

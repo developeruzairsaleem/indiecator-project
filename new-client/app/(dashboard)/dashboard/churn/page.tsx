@@ -147,7 +147,7 @@ export default function ChurnPage() {
               <p className="text-sm text-muted-foreground mb-4">
                 Count of subscriptions lost to churn
               </p>
-              <ChurnedSubscriptionsChart data={metrics.history} height={350} />
+              <ChurnedSubscriptionsChart data={metrics.history} height={350} drilldownScope={drilldownScope} />
             </div>
           </div>
 
@@ -157,7 +157,7 @@ export default function ChurnPage() {
             <p className="text-sm text-muted-foreground mb-4">
               Percentage of starting MRR lost to cancellations, excluding contractions
             </p>
-            <ChurnRateLineChart data={metrics.history} height={350} />
+            <ChurnRateLineChart data={metrics.history} height={350} drilldownScope={drilldownScope} />
           </div>
 
           {/* Monthly Breakdown */}

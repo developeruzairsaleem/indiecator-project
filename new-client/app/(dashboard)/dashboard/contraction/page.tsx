@@ -204,7 +204,13 @@ export default function ContractionPage() {
                   ? 'Subscriptions downgraded to and from this plan over time'
                   : 'Count of subscription downgrades'}
               </p>
-              <ContractionSubscriptionsChart data={metrics.history} height={350} isPlanScope={isPlanScope} />
+              <ContractionSubscriptionsChart
+                data={metrics.history}
+                height={350}
+                isPlanScope={isPlanScope}
+                drilldownScope={drilldownScope}
+                planId={selectedPlanId || undefined}
+              />
             </div>
           </div>
 

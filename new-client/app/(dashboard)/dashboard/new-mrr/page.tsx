@@ -149,7 +149,7 @@ export default function NewMrrPage() {
               <p className="text-sm text-muted-foreground mb-4">
                 Count of new subscriptions created
               </p>
-              <NewSubscriptionsBarChart data={metrics.history} height={350} />
+              <NewSubscriptionsBarChart data={metrics.history} height={350} drilldownScope={drilldownScope} />
             </div>
           </div>
 
