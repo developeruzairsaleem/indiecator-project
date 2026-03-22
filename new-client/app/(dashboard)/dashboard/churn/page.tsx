@@ -155,7 +155,7 @@ export default function ChurnPage() {
           <div className="p-6 bg-card border border-border rounded-lg">
             <h3 className="font-bold mb-2">MRR Churn Rate Trend</h3>
             <p className="text-sm text-muted-foreground mb-4">
-              Percentage of starting MRR lost to cancellations, excluding contractions
+              Cumulative gross MRR churn since the start of the selected range, excluding new, expansion, and reactivation gains
             </p>
             <ChurnRateLineChart data={metrics.history} height={350} drilldownScope={drilldownScope} />
           </div>

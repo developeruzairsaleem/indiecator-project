@@ -32,12 +32,14 @@ interface ChurnRateLineChartProps {
 
 interface AggregatedData {
   date: string
-  rangeStart: string
-  rangeEnd: string
+  bucketStart: string
+  bucketEnd: string
   mrrChurnRate: number
   startingMrr: number
-  churnedMrr: number
-  churnedSubscriptions: number
+  cumulativeChurnedMrr: number
+  cumulativeChurnedSubscriptions: number
+  bucketChurnedMrr: number
+  bucketChurnedSubscriptions: number
   periodLabel: string
 }
 
@@ -45,18 +47,34 @@ function aggregateData(data: DailySnapshot[], granularity: TimeGranularity): Agg
   if (!data || data.length === 0) return []
 
   const sorted = [...data].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
+  const periodStart = sorted[0]?.date
+  const periodStartingMrr = getStartingMrrForSnapshot(sorted[0])
+
+  if (!periodStart) {
+    return []
+  }
 
   if (granularity === 'days') {
-    return sorted.map((snapshot) => ({
-      date: snapshot.date,
-      rangeStart: snapshot.date,
-      rangeEnd: snapshot.date,
-      mrrChurnRate: snapshot.mrrChurnRate || 0,
-      startingMrr: getStartingMrrForSnapshot(snapshot),
-      churnedMrr: snapshot.churnedMrr || 0,
-      churnedSubscriptions: snapshot.churnedSubscriptions || 0,
-      periodLabel: formatFullDate(snapshot.date, 'days'),
-    }))
+    let cumulativeChurnedMrr = 0
+    let cumulativeChurnedSubscriptions = 0
+
+    return sorted.map((snapshot) => {
+      cumulativeChurnedMrr += snapshot.churnedMrr || 0
+      cumulativeChurnedSubscriptions += snapshot.churnedSubscriptions || 0
+
+      return {
+        date: snapshot.date,
+        bucketStart: snapshot.date,
+        bucketEnd: snapshot.date,
+        mrrChurnRate: periodStartingMrr > 0 ? (cumulativeChurnedMrr / periodStartingMrr) * 100 : 0,
+        startingMrr: periodStartingMrr,
+        cumulativeChurnedMrr,
+        cumulativeChurnedSubscriptions,
+        bucketChurnedMrr: snapshot.churnedMrr || 0,
+        bucketChurnedSubscriptions: snapshot.churnedSubscriptions || 0,
+        periodLabel: formatFullDate(snapshot.date, 'days'),
+      }
+    })
   }
 
   const groups: { [key: string]: DailySnapshot[] } = {}
@@ -71,22 +89,27 @@ function aggregateData(data: DailySnapshot[], granularity: TimeGranularity): Agg
     groups[key].push(snapshot)
   }
 
+  let cumulativeChurnedMrr = 0
+  let cumulativeChurnedSubscriptions = 0
+
   return Object.entries(groups)
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([key, snapshots]) => {
-      const startingMrr = snapshots.length > 0 ? getStartingMrrForSnapshot(snapshots[0]) : 0
-      const churnedMrr = snapshots.reduce((sum, snapshot) => sum + (snapshot.churnedMrr || 0), 0)
-      const churnedSubscriptions = snapshots.reduce((sum, snapshot) => sum + (snapshot.churnedSubscriptions || 0), 0)
-      const mrrChurnRate = startingMrr > 0 ? (churnedMrr / startingMrr) * 100 : 0
+      const bucketChurnedMrr = snapshots.reduce((sum, snapshot) => sum + (snapshot.churnedMrr || 0), 0)
+      const bucketChurnedSubscriptions = snapshots.reduce((sum, snapshot) => sum + (snapshot.churnedSubscriptions || 0), 0)
+      cumulativeChurnedMrr += bucketChurnedMrr
+      cumulativeChurnedSubscriptions += bucketChurnedSubscriptions
 
       return {
         date: key,
-        rangeStart: snapshots[0].date,
-        rangeEnd: snapshots[snapshots.length - 1].date,
-        mrrChurnRate,
-        startingMrr,
-        churnedMrr,
-        churnedSubscriptions,
+        bucketStart: snapshots[0].date,
+        bucketEnd: snapshots[snapshots.length - 1].date,
+        mrrChurnRate: periodStartingMrr > 0 ? (cumulativeChurnedMrr / periodStartingMrr) * 100 : 0,
+        startingMrr: periodStartingMrr,
+        cumulativeChurnedMrr,
+        cumulativeChurnedSubscriptions,
+        bucketChurnedMrr,
+        bucketChurnedSubscriptions,
         periodLabel: formatFullDate(key, granularity),
       }
     })
@@ -125,12 +148,15 @@ function CustomTooltip({ active, payload, label, data, embedded = false }: Custo
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <div className="w-3 h-3 rounded-sm bg-orange-500" />
-            <span className="text-sm text-zinc-600 dark:text-zinc-400">MRR Churn Rate</span>
+            <span className="text-sm text-zinc-600 dark:text-zinc-400">Gross MRR Churn Rate</span>
           </div>
           <span className="text-sm font-semibold text-orange-600">
             {resolvedData.mrrChurnRate.toFixed(2)}%
           </span>
         </div>
+        <p className="text-[11px] leading-5 text-zinc-500 dark:text-zinc-400">
+          Cumulative churn since the start of the selected range, measured as of this point.
+        </p>
         <div className="grid grid-cols-2 gap-3 border-t border-zinc-200 pt-2 dark:border-zinc-700">
           <div>
             <div className="text-[11px] uppercase tracking-wide text-zinc-500 dark:text-zinc-400">Starting MRR</div>
@@ -139,9 +165,21 @@ function CustomTooltip({ active, payload, label, data, embedded = false }: Custo
             </div>
           </div>
           <div>
-            <div className="text-[11px] uppercase tracking-wide text-zinc-500 dark:text-zinc-400">Churned MRR</div>
+            <div className="text-[11px] uppercase tracking-wide text-zinc-500 dark:text-zinc-400">Churned MRR to Date</div>
             <div className="mt-1 text-xs font-medium text-zinc-700 dark:text-zinc-300">
-              {formatMinorCurrency(resolvedData.churnedMrr, reportingCurrency)}
+              {formatMinorCurrency(resolvedData.cumulativeChurnedMrr, reportingCurrency)}
+            </div>
+          </div>
+          <div>
+            <div className="text-[11px] uppercase tracking-wide text-zinc-500 dark:text-zinc-400">Bucket Churned MRR</div>
+            <div className="mt-1 text-xs font-medium text-zinc-700 dark:text-zinc-300">
+              {formatMinorCurrency(resolvedData.bucketChurnedMrr, reportingCurrency)}
+            </div>
+          </div>
+          <div>
+            <div className="text-[11px] uppercase tracking-wide text-zinc-500 dark:text-zinc-400">Bucket Churned Subs</div>
+            <div className="mt-1 text-xs font-medium text-zinc-700 dark:text-zinc-300">
+              {resolvedData.bucketChurnedSubscriptions.toLocaleString()}
             </div>
           </div>
         </div>
@@ -163,20 +201,20 @@ function CustomTooltip({ active, payload, label, data, embedded = false }: Custo
 function createBucket(data: AggregatedData): MovementCountDrilldownBucket {
   return {
     label: data.periodLabel,
-    rangeStart: data.rangeStart,
-    rangeEnd: data.rangeEnd,
+    rangeStart: data.bucketStart,
+    rangeEnd: data.bucketEnd,
     stats: [
-      { label: 'MRR Churn Rate', value: data.mrrChurnRate, format: 'percent', tone: 'text-orange-600' },
+      { label: 'Gross MRR Churn Rate', value: data.mrrChurnRate, format: 'percent', tone: 'text-orange-600' },
       { label: 'Starting MRR', value: data.startingMrr, format: 'currency' },
-      { label: 'Churned MRR', value: data.churnedMrr, format: 'currency', tone: 'text-red-600' },
-      { label: 'Churned Subscriptions', value: data.churnedSubscriptions, format: 'count' },
+      { label: 'Churned MRR in Bucket', value: data.bucketChurnedMrr, format: 'currency', tone: 'text-red-600' },
+      { label: 'Churned Subs in Bucket', value: data.bucketChurnedSubscriptions, format: 'count' },
     ],
   }
 }
 
 const CHURN_RATE_FOCUS: MetricsDrilldownFocus = {
   title: 'Churn Rate Drilldown',
-  subtitle: 'The churn rows that drove this bucket\'s lost MRR.',
+  subtitle: 'Churn rows in this bucket, while the rate stays cumulative from the selected-period start.',
   movementTypes: ['CHURN'],
   emptyStateMessage: 'No churn movements matched this bucket.',
 }
@@ -186,7 +224,7 @@ export function ChurnRateLineChart({ data, height = 350, drilldownScope }: Churn
   const [selectedBucket, setSelectedBucket] = useState<MovementCountDrilldownBucket | null>(null)
   const chartContainerRef = useRef<HTMLDivElement | null>(null)
   const selection = useChartSelection<AggregatedData>({
-    getKey: (value) => `${value.rangeStart}:${value.rangeEnd}:${value.periodLabel}`,
+    getKey: (value) => `${value.bucketStart}:${value.bucketEnd}:${value.periodLabel}`,
   })
 
   const chartData = useMemo(() => {
@@ -279,7 +317,7 @@ export function ChurnRateLineChart({ data, height = 350, drilldownScope }: Churn
             anchor={selection.pinnedPoint}
             containerRef={chartContainerRef}
             label={selection.pinnedData.periodLabel}
-            subtitle="Open the churn rows and customers behind this churn-rate bucket."
+            subtitle="Open the churn rows for this bucket while keeping the point's rate cumulative from the selected-range start."
             details={<CustomTooltip data={selection.pinnedData} embedded />}
             actions={[
               {
@@ -293,7 +331,7 @@ export function ChurnRateLineChart({ data, height = 350, drilldownScope }: Churn
       </div>
 
       <p className="mt-2 text-center text-xs text-muted-foreground">
-        Hover to preview. Click a point to pin it and inspect the churn behind that rate.
+        Hover to preview. Click a point to pin it and inspect cumulative churn from the start of the selected range through that point.
       </p>
 
       <MovementCountDrilldownDialog
