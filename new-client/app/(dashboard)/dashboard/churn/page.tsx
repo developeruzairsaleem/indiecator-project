@@ -37,6 +37,17 @@ export default function ChurnPage() {
     getDateRangeLabel,
   } = useMetricsContext()
 
+  const drilldownScope =
+    scope === 'portfolio'
+      ? { scope: 'portfolio' as const }
+      : scope === 'project' && selectedProjectId
+        ? { scope: 'project' as const, projectId: selectedProjectId }
+        : scope === 'integration' && selectedIntegrationId
+          ? { scope: 'integration' as const, integrationId: selectedIntegrationId }
+          : scope === 'plan' && selectedPlanId
+            ? { scope: 'plan' as const, planId: selectedPlanId }
+            : undefined
+
   const { data: metrics, isLoading } = useContextMetrics({
     scope,
     projectId: selectedProjectId,
@@ -128,7 +139,7 @@ export default function ChurnPage() {
               <p className="text-sm text-muted-foreground mb-4">
                 Track monthly recurring revenue lost to churn over time
               </p>
-              <ChurnMrrLineChart data={metrics.history} height={350} />
+              <ChurnMrrLineChart data={metrics.history} height={350} drilldownScope={drilldownScope} />
             </div>
 
             <div className="p-6 bg-card border border-border rounded-lg">
@@ -154,6 +165,7 @@ export default function ChurnPage() {
             <h3 className="font-bold mb-4">Monthly Churn Breakdown</h3>
             <ChurnBreakdownChart
               history={metrics.history}
+              drilldownScope={drilldownScope}
             />
           </div>
         </>

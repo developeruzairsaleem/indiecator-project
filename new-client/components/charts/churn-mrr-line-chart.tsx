@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import {
   LineChart,
   Line,
@@ -10,15 +10,23 @@ import {
   Tooltip,
   ResponsiveContainer,
 } from 'recharts'
-import type { DailySnapshot } from '@/lib/api'
+import type { DailySnapshot, MetricsScopeParams } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { type TimeGranularity, getWeekStart, getMonthStart, formatDate, formatFullDate } from '@/lib/chart-utils'
 import { formatMinorCurrency, formatMinorCurrencyCompact } from '@/lib/format-money'
 import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
+import {
+  MetricsDrilldownDialog,
+  type MetricsDrilldownBucket,
+  type MetricsDrilldownFocus,
+} from '@/components/dashboard/metrics-drilldown-dialog'
+import { ChartSelectionPopover } from '@/components/charts/chart-selection-popover'
+import { useChartSelection } from '@/components/charts/use-chart-selection'
 
 interface ChurnMrrLineChartProps {
   data: DailySnapshot[]
   height?: number
+  drilldownScope?: MetricsScopeParams
 }
 
 function formatCurrency(value: number, currency: string): string {
@@ -31,7 +39,10 @@ function formatFullCurrency(value: number, currency: string): string {
 
 interface AggregatedData {
   date: string
+  rangeStart: string
+  rangeEnd: string
   churnedMrr: number
+  previousChurnedMrr?: number
   periodLabel: string
 }
 
@@ -41,9 +52,12 @@ function aggregateData(data: DailySnapshot[], granularity: TimeGranularity): Agg
   const sorted = [...data].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
 
   if (granularity === 'days') {
-    return sorted.map((snapshot) => ({
+    return sorted.map((snapshot, index) => ({
       date: snapshot.date,
+      rangeStart: snapshot.date,
+      rangeEnd: snapshot.date,
       churnedMrr: snapshot.churnedMrr || 0,
+      previousChurnedMrr: index > 0 ? sorted[index - 1].churnedMrr || 0 : 0,
       periodLabel: formatFullDate(snapshot.date, 'days'),
     }))
   }
@@ -66,15 +80,20 @@ function aggregateData(data: DailySnapshot[], granularity: TimeGranularity): Agg
     groups[key].push(snapshot)
   }
 
-  return Object.entries(groups).map(([key, snapshots]) => {
+  return Object.entries(groups).sort(([a], [b]) => a.localeCompare(b)).map(([key, snapshots], index, arr) => {
     const churnedMrr = snapshots.reduce((sum, s) => sum + (s.churnedMrr || 0), 0)
+    const previousSnapshots = index > 0 ? arr[index - 1][1] : []
+    const previousChurnedMrr = previousSnapshots.reduce((sum, s) => sum + (s.churnedMrr || 0), 0)
 
     return {
       date: key,
+      rangeStart: snapshots[0].date,
+      rangeEnd: snapshots[snapshots.length - 1].date,
       churnedMrr,
+      previousChurnedMrr,
       periodLabel: formatFullDate(key, granularity),
     }
-  }).sort((a, b) => a.date.localeCompare(b.date))
+  })
 }
 
 interface CustomTooltipProps {
@@ -85,21 +104,24 @@ interface CustomTooltipProps {
     payload: AggregatedData
   }>
   label?: string
+  data?: AggregatedData
+  embedded?: boolean
 }
 
-function CustomTooltip({ active, payload, label }: CustomTooltipProps) {
+function CustomTooltip({ active, payload, label, data, embedded = false }: CustomTooltipProps) {
   const reportingCurrency = useReportingCurrency()
-  if (!active || !payload || !payload.length || !label) {
+  const resolvedData = data || payload?.[0]?.payload
+  const resolvedLabel = label || data?.periodLabel
+
+  if ((!active && !data) || !resolvedData || !resolvedLabel) {
     return null
   }
 
-  const data = payload[0].payload
-
   return (
-    <div className="bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg shadow-xl p-4 min-w-[200px]">
+    <div className={embedded ? 'space-y-3' : 'bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg shadow-xl p-4 min-w-[200px]'}>
       <div className="mb-3">
         <p className="text-xs text-zinc-500 dark:text-zinc-400 mb-1">
-          {data.periodLabel}
+          {resolvedLabel}
         </p>
       </div>
 
@@ -109,16 +131,48 @@ function CustomTooltip({ active, payload, label }: CustomTooltipProps) {
           <span className="text-sm text-zinc-600 dark:text-zinc-400">Churned MRR</span>
         </div>
         <span className="text-sm font-semibold text-red-600">
-          {formatFullCurrency(data.churnedMrr, reportingCurrency)}
+          {formatFullCurrency(resolvedData.churnedMrr, reportingCurrency)}
         </span>
       </div>
     </div>
   )
 }
 
-export function ChurnMrrLineChart({ data, height = 350 }: ChurnMrrLineChartProps) {
+function createBucketFromAggregate(data: AggregatedData): MetricsDrilldownBucket {
+  return {
+    label: data.periodLabel,
+    rangeStart: data.rangeStart,
+    rangeEnd: data.rangeEnd,
+    primaryValue: data.churnedMrr,
+    primaryLabel: 'Churned MRR',
+    previousValue: data.previousChurnedMrr,
+    previousLabel: 'Previous bucket',
+    newMrr: 0,
+    expansionMrr: 0,
+    contractionMrr: 0,
+    churnedMrr: data.churnedMrr,
+    reactivationMrr: 0,
+    billingSuspendedMrr: 0,
+    billingResumedMrr: 0,
+    fxAdjustmentMrr: 0,
+  }
+}
+
+const CHURN_FOCUS: MetricsDrilldownFocus = {
+  title: 'Churn Drilldown',
+  subtitle: 'Churned customer revenue in the selected bucket.',
+  movementTypes: ['CHURN'],
+  emptyStateMessage: 'No churn movements matched this bucket.',
+}
+
+export function ChurnMrrLineChart({ data, height = 350, drilldownScope }: ChurnMrrLineChartProps) {
   const reportingCurrency = useReportingCurrency()
   const [granularity, setGranularity] = useState<TimeGranularity>('months')
+  const [selectedBucket, setSelectedBucket] = useState<MetricsDrilldownBucket | null>(null)
+  const chartContainerRef = useRef<HTMLDivElement | null>(null)
+  const selection = useChartSelection<AggregatedData>({
+    getKey: (value) => `${value.rangeStart}:${value.rangeEnd}:${value.periodLabel}`,
+  })
 
   const chartData = useMemo(() => {
     return aggregateData(data, granularity)
@@ -162,44 +216,82 @@ export function ChurnMrrLineChart({ data, height = 350 }: ChurnMrrLineChartProps
         </div>
       </div>
 
-      <ResponsiveContainer width="100%" height={height}>
-        <LineChart
-          data={chartData}
-          margin={{ top: 10, right: 10, left: 0, bottom: 0 }}
-        >
-          <CartesianGrid
-            strokeDasharray="3 3"
-            stroke="#e4e4e7"
-            className="dark:stroke-zinc-700"
-            vertical={false}
+      <div ref={chartContainerRef} className="relative">
+        <ResponsiveContainer width="100%" height={height}>
+          <LineChart
+            data={chartData}
+            margin={{ top: 10, right: 10, left: 0, bottom: 0 }}
+            onClick={(state) => selection.handleChartClick(state, chartData)}
+            onMouseMove={(state) => selection.handleChartMouseMove(state, chartData)}
+            onMouseLeave={selection.handleMouseLeave}
+          >
+            <CartesianGrid
+              strokeDasharray="3 3"
+              stroke="#e4e4e7"
+              className="dark:stroke-zinc-700"
+              vertical={false}
+            />
+            <XAxis
+              dataKey="date"
+              tickFormatter={(value) => formatDate(value, granularity)}
+              tick={{ fill: '#71717a', fontSize: 12 }}
+              tickLine={false}
+              axisLine={{ stroke: '#e4e4e7' }}
+              interval="preserveStartEnd"
+              minTickGap={granularity === 'days' ? 50 : 30}
+            />
+            <YAxis
+              tickFormatter={(value) => formatCurrency(value, reportingCurrency)}
+              tick={{ fill: '#71717a', fontSize: 12 }}
+              tickLine={false}
+              axisLine={false}
+              width={70}
+            />
+            <Tooltip
+              content={<CustomTooltip />}
+              wrapperStyle={{ pointerEvents: 'none', zIndex: 20 }}
+            />
+            <Line
+              type="monotone"
+              dataKey="churnedMrr"
+              stroke="#ef4444"
+              strokeWidth={2.5}
+              dot={{ fill: '#ef4444', r: 3 }}
+              activeDot={{ r: 5, fill: '#ef4444' }}
+            />
+          </LineChart>
+        </ResponsiveContainer>
+
+        {selection.pinnedData && selection.pinnedPoint && drilldownScope ? (
+          <ChartSelectionPopover
+            anchor={selection.pinnedPoint}
+            containerRef={chartContainerRef}
+            label={selection.pinnedData.periodLabel}
+            subtitle="Open the exact customers and plans behind this churn bucket."
+            details={<CustomTooltip data={selection.pinnedData} embedded />}
+            actions={[
+              {
+                label: 'Drill down',
+                onClick: () => setSelectedBucket(createBucketFromAggregate(selection.pinnedData!)),
+              },
+            ]}
+            onClose={selection.clearPinned}
           />
-          <XAxis
-            dataKey="date"
-            tickFormatter={(value) => formatDate(value, granularity)}
-            tick={{ fill: '#71717a', fontSize: 12 }}
-            tickLine={false}
-            axisLine={{ stroke: '#e4e4e7' }}
-            interval="preserveStartEnd"
-            minTickGap={granularity === 'days' ? 50 : 30}
-          />
-          <YAxis
-            tickFormatter={(value) => formatCurrency(value, reportingCurrency)}
-            tick={{ fill: '#71717a', fontSize: 12 }}
-            tickLine={false}
-            axisLine={false}
-            width={70}
-          />
-          <Tooltip content={<CustomTooltip />} />
-          <Line
-            type="monotone"
-            dataKey="churnedMrr"
-            stroke="#ef4444"
-            strokeWidth={2.5}
-            dot={{ fill: '#ef4444', r: 3 }}
-            activeDot={{ r: 5, fill: '#ef4444' }}
-          />
-        </LineChart>
-      </ResponsiveContainer>
+        ) : null}
+      </div>
+
+      <p className="mt-2 text-center text-xs text-muted-foreground">
+        Hover to preview. Click a point to pin it and inspect the customers and plans behind that churn.
+      </p>
+
+      <MetricsDrilldownDialog
+        open={Boolean(selectedBucket && drilldownScope)}
+        onClose={() => setSelectedBucket(null)}
+        scope={drilldownScope || { scope: 'portfolio' }}
+        bucket={selectedBucket}
+        metric="mrr"
+        focus={CHURN_FOCUS}
+      />
     </div>
   )
 }

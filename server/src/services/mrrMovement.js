@@ -10,6 +10,8 @@
  * - CONTRACTION: Current MRR < Previous MRR (downgrade, fewer seats)
  * - CHURN: MRR goes to 0 (subscription ended)
  * - REACTIVATION: New MRR for a customer who previously churned
+ * - BILLING_SUSPENDED: committed MRR removed because Stripe pause_collection keeps invoices as draft
+ * - BILLING_RESUMED: committed MRR restored after billing suspension ends
  *
  * FEE CALCULATION:
  * - Stripe charges ~2.9% + 30¢ per transaction
@@ -190,12 +192,19 @@ function getReasonText(type, churnReason = null) {
       if (churnReason === "payment_failed") {
         return "Payment failed - involuntary churn";
       }
+      if (churnReason === "involuntary_unpaid") {
+        return "Subscription became unpaid - involuntary churn";
+      }
       if (churnReason === "card_expired") {
         return "Card expired - involuntary churn";
       }
       return "Subscription canceled";
     case "REACTIVATION":
       return "Customer reactivated";
+    case "BILLING_SUSPENDED":
+      return "Billing suspended (keep_as_draft)";
+    case "BILLING_RESUMED":
+      return "Billing resumed";
     default:
       return "MRR change";
   }
@@ -484,6 +493,8 @@ async function aggregateMovements(integrationId, startDate, endDate) {
     contractionMrr: Math.abs(getMovement("CONTRACTION")?._sum.amount || 0),
     churnedMrr: Math.abs(getMovement("CHURN")?._sum.amount || 0),
     reactivationMrr: getMovement("REACTIVATION")?._sum.amount || 0,
+    billingSuspendedMrr: Math.abs(getMovement("BILLING_SUSPENDED")?._sum.amount || 0),
+    billingResumedMrr: getMovement("BILLING_RESUMED")?._sum.amount || 0,
 
     // Net amounts (after fees)
     newMrrNet: getMovement("NEW")?._sum.netAmount || 0,
@@ -493,6 +504,10 @@ async function aggregateMovements(integrationId, startDate, endDate) {
     ),
     churnedMrrNet: Math.abs(getMovement("CHURN")?._sum.netAmount || 0),
     reactivationMrrNet: getMovement("REACTIVATION")?._sum.netAmount || 0,
+    billingSuspendedMrrNet: Math.abs(
+      getMovement("BILLING_SUSPENDED")?._sum.netAmount || 0
+    ),
+    billingResumedMrrNet: getMovement("BILLING_RESUMED")?._sum.netAmount || 0,
 
     // Counts
     newCount: getMovement("NEW")?._count.id || 0,
@@ -500,6 +515,8 @@ async function aggregateMovements(integrationId, startDate, endDate) {
     contractionCount: getMovement("CONTRACTION")?._count.id || 0,
     churnCount: getMovement("CHURN")?._count.id || 0,
     reactivationCount: getMovement("REACTIVATION")?._count.id || 0,
+    billingSuspendedCount: getMovement("BILLING_SUSPENDED")?._count.id || 0,
+    billingResumedCount: getMovement("BILLING_RESUMED")?._count.id || 0,
   };
 }
 
@@ -534,16 +551,22 @@ async function aggregateMovementsByCurrency(integrationId, startDate, endDate) {
         contractionMrr: 0,
         churnedMrr: 0,
         reactivationMrr: 0,
+        billingSuspendedMrr: 0,
+        billingResumedMrr: 0,
         newMrrNet: 0,
         expansionMrrNet: 0,
         contractionMrrNet: 0,
         churnedMrrNet: 0,
         reactivationMrrNet: 0,
+        billingSuspendedMrrNet: 0,
+        billingResumedMrrNet: 0,
         newCount: 0,
         expansionCount: 0,
         contractionCount: 0,
         churnCount: 0,
         reactivationCount: 0,
+        billingSuspendedCount: 0,
+        billingResumedCount: 0,
       });
     }
 
@@ -573,6 +596,16 @@ async function aggregateMovementsByCurrency(integrationId, startDate, endDate) {
         bucket.reactivationMrr += row._sum.amount || 0;
         bucket.reactivationMrrNet += row._sum.netAmount || 0;
         bucket.reactivationCount += row._count.id || 0;
+        break;
+      case "BILLING_SUSPENDED":
+        bucket.billingSuspendedMrr += Math.abs(row._sum.amount || 0);
+        bucket.billingSuspendedMrrNet += Math.abs(row._sum.netAmount || 0);
+        bucket.billingSuspendedCount += row._count.id || 0;
+        break;
+      case "BILLING_RESUMED":
+        bucket.billingResumedMrr += row._sum.amount || 0;
+        bucket.billingResumedMrrNet += row._sum.netAmount || 0;
+        bucket.billingResumedCount += row._count.id || 0;
         break;
       default:
         break;
@@ -622,6 +655,11 @@ async function getChurnBreakdown(integrationId, startDate, endDate) {
       amount: Math.abs(getChurn("payment_failed")?._sum.amount || 0),
       netAmount: Math.abs(getChurn("payment_failed")?._sum.netAmount || 0),
       count: getChurn("payment_failed")?._count.id || 0,
+    },
+    involuntaryUnpaid: {
+      amount: Math.abs(getChurn("involuntary_unpaid")?._sum.amount || 0),
+      netAmount: Math.abs(getChurn("involuntary_unpaid")?._sum.netAmount || 0),
+      count: getChurn("involuntary_unpaid")?._count.id || 0,
     },
     cardExpired: {
       amount: Math.abs(getChurn("card_expired")?._sum.amount || 0),
@@ -677,6 +715,8 @@ async function aggregateMovementsByPrice(integrationId, startDate, endDate) {
         newMrr: 0,
         expansionMrr: 0,
         reactivationMrr: 0,
+        billingSuspendedMrr: 0,
+        billingResumedMrr: 0,
         // Losses (negative impact on this price's MRR)
         contractionMrr: 0,
         churnedMrr: 0,
@@ -684,12 +724,16 @@ async function aggregateMovementsByPrice(integrationId, startDate, endDate) {
         newMrrNet: 0,
         expansionMrrNet: 0,
         reactivationMrrNet: 0,
+        billingSuspendedMrrNet: 0,
+        billingResumedMrrNet: 0,
         contractionMrrNet: 0,
         churnedMrrNet: 0,
         // Counts
         newCount: 0,
         expansionCount: 0,
         reactivationCount: 0,
+        billingSuspendedCount: 0,
+        billingResumedCount: 0,
         contractionCount: 0,
         churnCount: 0,
       };
@@ -715,6 +759,24 @@ async function aggregateMovementsByPrice(integrationId, startDate, endDate) {
           byPrice[m.newPriceId].reactivationMrr += m.amount;
           byPrice[m.newPriceId].reactivationMrrNet += m.netAmount;
           byPrice[m.newPriceId].reactivationCount += 1;
+        }
+        break;
+
+      case "BILLING_SUSPENDED":
+        if (m.previousPriceId) {
+          ensurePrice(m.previousPriceId);
+          byPrice[m.previousPriceId].billingSuspendedMrr += Math.abs(m.amount);
+          byPrice[m.previousPriceId].billingSuspendedMrrNet += Math.abs(m.netAmount);
+          byPrice[m.previousPriceId].billingSuspendedCount += 1;
+        }
+        break;
+
+      case "BILLING_RESUMED":
+        if (m.newPriceId) {
+          ensurePrice(m.newPriceId);
+          byPrice[m.newPriceId].billingResumedMrr += m.amount;
+          byPrice[m.newPriceId].billingResumedMrrNet += m.netAmount;
+          byPrice[m.newPriceId].billingResumedCount += 1;
         }
         break;
 

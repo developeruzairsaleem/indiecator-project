@@ -36,6 +36,17 @@ export default function NewMrrPage() {
     getDateRangeLabel,
   } = useMetricsContext()
 
+  const drilldownScope =
+    scope === 'portfolio'
+      ? { scope: 'portfolio' as const }
+      : scope === 'project' && selectedProjectId
+        ? { scope: 'project' as const, projectId: selectedProjectId }
+        : scope === 'integration' && selectedIntegrationId
+          ? { scope: 'integration' as const, integrationId: selectedIntegrationId }
+          : scope === 'plan' && selectedPlanId
+            ? { scope: 'plan' as const, planId: selectedPlanId }
+            : undefined
+
   // Use the optimized hook that only fetches data for the current scope
   const { data: metrics, isLoading } = useContextMetrics({
     scope,
@@ -130,7 +141,7 @@ export default function NewMrrPage() {
               <p className="text-sm text-muted-foreground mb-4">
                 Track new monthly recurring revenue over time
               </p>
-              <NewMrrLineChart data={metrics.history} height={350} />
+              <NewMrrLineChart data={metrics.history} height={350} drilldownScope={drilldownScope} />
             </div>
 
             <div className="p-6 bg-card border border-border rounded-lg">
@@ -147,6 +158,7 @@ export default function NewMrrPage() {
             <h3 className="font-bold mb-4">Monthly New MRR Breakdown</h3>
             <NewMrrBreakdownChart
               history={metrics.history}
+              drilldownScope={drilldownScope}
             />
           </div>
         </>

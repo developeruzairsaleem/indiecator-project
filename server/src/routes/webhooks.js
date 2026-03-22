@@ -21,6 +21,7 @@ const prisma = require("../lib/prisma");
 const metrics = require("../services/metrics");
 const {
   processAndSyncInvoice,
+  resolveSubscriptionPlatformId,
 } = require("../services/invoiceMovements");
 const { getInvoiceEffectiveDate } = require("../services/invoiceLedger");
 const {
@@ -663,7 +664,9 @@ async function handleChargeSucceeded(charge, connectedAccountId) {
 
   // Extract subscription ID and billing period from invoice (if expanded)
   const invoice = typeof charge.invoice === "object" ? charge.invoice : null;
-  const subscriptionPlatformId = invoice?.subscription || null;
+  let subscriptionPlatformId = invoice
+    ? resolveSubscriptionPlatformId(invoice)
+    : null;
   const periodStart = invoice?.period_start
     ? new Date(invoice.period_start * 1000)
     : null;
@@ -673,7 +676,23 @@ async function handleChargeSucceeded(charge, connectedAccountId) {
 
   // Find priceId via subscription
   let priceId = null;
-  if (subscriptionPlatformId) {
+  if (invoice?.id) {
+    const syncedInvoice = await prisma.invoice.findUnique({
+      where: {
+        platformId_integrationId: {
+          platformId: invoice.id,
+          integrationId: integration.id,
+        },
+      },
+      select: { priceId: true, subscriptionPlatformId: true },
+    });
+    priceId = syncedInvoice?.priceId || null;
+    subscriptionPlatformId =
+      subscriptionPlatformId ||
+      syncedInvoice?.subscriptionPlatformId ||
+      null;
+  }
+  if (!priceId && subscriptionPlatformId) {
     const subscription = await prisma.subscription.findUnique({
       where: {
         platformId_integrationId: {

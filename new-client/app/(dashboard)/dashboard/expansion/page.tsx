@@ -36,6 +36,17 @@ export default function ExpansionPage() {
     getDateRangeLabel,
   } = useMetricsContext()
 
+  const drilldownScope =
+    scope === 'portfolio'
+      ? { scope: 'portfolio' as const }
+      : scope === 'project' && selectedProjectId
+        ? { scope: 'project' as const, projectId: selectedProjectId }
+        : scope === 'integration' && selectedIntegrationId
+          ? { scope: 'integration' as const, integrationId: selectedIntegrationId }
+          : scope === 'plan' && selectedPlanId
+            ? { scope: 'plan' as const, planId: selectedPlanId }
+            : undefined
+
   const { data: metrics, isLoading } = useContextMetrics({
     scope,
     projectId: selectedProjectId,
@@ -175,7 +186,13 @@ export default function ExpansionPage() {
                   ? 'MRR gained vs lost from plan upgrades over time'
                   : 'Track expansion revenue from existing customers over time'}
               </p>
-              <ExpansionMrrLineChart data={metrics.history} height={350} isPlanScope={isPlanScope} />
+              <ExpansionMrrLineChart
+                data={metrics.history}
+                height={350}
+                isPlanScope={isPlanScope}
+                drilldownScope={drilldownScope}
+                planId={selectedPlanId || undefined}
+              />
             </div>
 
             <div className="p-6 bg-card border border-border rounded-lg">
@@ -197,6 +214,8 @@ export default function ExpansionPage() {
             <ExpansionBreakdownChart
               history={metrics.history}
               isPlanScope={isPlanScope}
+              drilldownScope={drilldownScope}
+              planId={selectedPlanId || undefined}
             />
           </div>
         </>

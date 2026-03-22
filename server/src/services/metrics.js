@@ -25,6 +25,10 @@ const {
   summarizePlanCountBucket,
 } = require("./metrics-state");
 const { loadSubscriptionBillabilityMap } = require("./subscription-billability");
+const {
+  getLatestStatusesAsOf,
+  buildStatusStateMap,
+} = require("./subscriptionStatusHistory");
 
 async function recalculateHistory(integrationId, options = {}) {
   const normalizedOptions =
@@ -106,15 +110,7 @@ async function getCustomerStateAsOf(integrationId, asOf) {
         AND m."date" <= ${asOf}
       ORDER BY m."subscriptionId", m."date" DESC, m."createdAt" DESC
     `,
-    prisma.$queryRaw`
-      SELECT DISTINCT ON (h."subscriptionId")
-        h."subscriptionId",
-        h.status
-      FROM "SubscriptionStatusHistory" h
-      WHERE h."integrationId" = ${integrationId}
-        AND h."effectiveAt" <= ${asOf}
-      ORDER BY h."subscriptionId", h."effectiveAt" DESC, h."createdAt" DESC
-    `,
+    getLatestStatusesAsOf(integrationId, asOf, prisma),
     prisma.subscription.findMany({
       where: {
         integrationId,
@@ -136,6 +132,8 @@ async function getCustomerStateAsOf(integrationId, asOf) {
         priceId: true,
         currency: true,
         status: true,
+        pauseCollectionBehavior: true,
+        pauseCollectionResumesAt: true,
         interval: true,
         intervalCount: true,
         createdAt: true,
@@ -150,9 +148,7 @@ async function getCustomerStateAsOf(integrationId, asOf) {
     }),
   ]);
 
-  const statusBySubscription = new Map(
-    statusRows.map((row) => [row.subscriptionId, row.status])
-  );
+  const statusBySubscription = buildStatusStateMap(statusRows);
 
   const latestMovementBySubscription = new Map();
   const latestMrrBySubscription = new Map();
@@ -179,8 +175,11 @@ async function getCustomerStateAsOf(integrationId, asOf) {
       overallState.currencies.add(normalizeCurrency(subscription.currency));
     }
 
+    const resolvedStatusEntry = statusBySubscription.get(subscription.id);
     const resolvedStatus =
-      statusBySubscription.get(subscription.id) ||
+      (typeof resolvedStatusEntry === "string"
+        ? resolvedStatusEntry
+        : resolvedStatusEntry?.status) ||
       resolveSubscriptionStatusFallback(subscription, asOf);
 
     const latestMovement = latestMovementBySubscription.get(subscription.id);
@@ -393,6 +392,7 @@ async function calculateDailySnapshot(integrationId, date) {
     const {
       usePreviousMrr = false,
       useNewMrr = false,
+      useDeltaAmount = false,
       recordExpansionTo = false,
       recordExpansionFrom = false,
       recordContractionTo = false,
@@ -415,12 +415,28 @@ async function calculateDailySnapshot(integrationId, date) {
         bucket.reactivationMrrNet += netAmount;
         bucket.reactivationCount += 1;
         break;
+      case "BILLING_SUSPENDED":
+        bucket.billingSuspendedMrr += Math.abs(amount);
+        bucket.billingSuspendedMrrNet += Math.abs(netAmount);
+        bucket.billingSuspendedCount += 1;
+        break;
+      case "BILLING_RESUMED":
+        bucket.billingResumedMrr += amount;
+        bucket.billingResumedMrrNet += netAmount;
+        bucket.billingResumedCount += 1;
+        break;
       case "CHURN":
         bucket.churnedMrr += Math.abs(amount);
         bucket.churnedMrrNet += Math.abs(netAmount);
         bucket.churnCount += 1;
         break;
       case "EXPANSION":
+        if (useDeltaAmount) {
+          bucket.expansionMrr += Math.abs(amount);
+          bucket.expansionMrrNet += Math.abs(netAmount);
+          bucket.expansionCount += 1;
+          break;
+        }
         if (usePreviousMrr) {
           bucket.contractionMrr += previousMrr;
           bucket.contractionCount += 1;
@@ -439,6 +455,12 @@ async function calculateDailySnapshot(integrationId, date) {
         }
         break;
       case "CONTRACTION":
+        if (useDeltaAmount) {
+          bucket.contractionMrr += Math.abs(amount);
+          bucket.contractionMrrNet += Math.abs(netAmount);
+          bucket.contractionCount += 1;
+          break;
+        }
         if (usePreviousMrr) {
           bucket.contractionMrr += previousMrr;
           bucket.contractionCount += 1;
@@ -471,8 +493,7 @@ async function calculateDailySnapshot(integrationId, date) {
     );
 
     applyMovementTotals(currencyBucket, row.type, row, {
-      usePreviousMrr: row.type === "CONTRACTION" || row.type === "EXPANSION",
-      useNewMrr: row.type === "CONTRACTION" || row.type === "EXPANSION",
+      useDeltaAmount: row.type === "CONTRACTION" || row.type === "EXPANSION",
     });
 
     if (row.type === "NEW") newSubscriptionsCount += 1;
@@ -664,6 +685,8 @@ async function calculateDailySnapshot(integrationId, date) {
           Number(movement.newMrr || 0) -
           Number(movement.expansionMrr || 0) -
           Number(movement.reactivationMrr || 0) +
+          Number(movement.billingSuspendedMrr || 0) -
+          Number(movement.billingResumedMrr || 0) +
           Number(movement.contractionMrr || 0) +
           Number(movement.churnedMrr || 0)
       );
@@ -689,11 +712,15 @@ async function calculateDailySnapshot(integrationId, date) {
         contractionMrr: Number(movement.contractionMrr || 0),
         churnedMrr: Number(movement.churnedMrr || 0),
         reactivationMrr: Number(movement.reactivationMrr || 0),
+        billingSuspendedMrr: Number(movement.billingSuspendedMrr || 0),
+        billingResumedMrr: Number(movement.billingResumedMrr || 0),
         newMrrNet: Number(movement.newMrrNet || 0),
         expansionMrrNet: Number(movement.expansionMrrNet || 0),
         contractionMrrNet: Number(movement.contractionMrrNet || 0),
         churnedMrrNet: Number(movement.churnedMrrNet || 0),
         reactivationMrrNet: Number(movement.reactivationMrrNet || 0),
+        billingSuspendedMrrNet: Number(movement.billingSuspendedMrrNet || 0),
+        billingResumedMrrNet: Number(movement.billingResumedMrrNet || 0),
         expansionToMrr: Number(movement.expansionToMrr || 0),
         expansionFromMrr: Number(movement.expansionFromMrr || 0),
         expansionToSubscriptions: Number(planCounts.expansionToSubscriptions || 0),
@@ -753,11 +780,15 @@ async function calculateDailySnapshot(integrationId, date) {
       contractionMrr: 0,
       churnedMrr: 0,
       reactivationMrr: 0,
+      billingSuspendedMrr: 0,
+      billingResumedMrr: 0,
       newMrrNet: 0,
       expansionMrrNet: 0,
       contractionMrrNet: 0,
       churnedMrrNet: 0,
       reactivationMrrNet: 0,
+      billingSuspendedMrrNet: 0,
+      billingResumedMrrNet: 0,
     };
 
     const previousMrrBase = Math.max(
@@ -766,6 +797,8 @@ async function calculateDailySnapshot(integrationId, date) {
         Number(movement.newMrr || 0) -
         Number(movement.expansionMrr || 0) -
         Number(movement.reactivationMrr || 0) +
+        Number(movement.billingSuspendedMrr || 0) -
+        Number(movement.billingResumedMrr || 0) +
         Number(movement.contractionMrr || 0) +
         Number(movement.churnedMrr || 0)
     );
@@ -791,11 +824,15 @@ async function calculateDailySnapshot(integrationId, date) {
       contractionMrr: Number(movement.contractionMrr || 0),
       churnedMrr: Number(movement.churnedMrr || 0),
       reactivationMrr: Number(movement.reactivationMrr || 0),
+      billingSuspendedMrr: Number(movement.billingSuspendedMrr || 0),
+      billingResumedMrr: Number(movement.billingResumedMrr || 0),
       newMrrNet: Number(movement.newMrrNet || 0),
       expansionMrrNet: Number(movement.expansionMrrNet || 0),
       contractionMrrNet: Number(movement.contractionMrrNet || 0),
       churnedMrrNet: Number(movement.churnedMrrNet || 0),
       reactivationMrrNet: Number(movement.reactivationMrrNet || 0),
+      billingSuspendedMrrNet: Number(movement.billingSuspendedMrrNet || 0),
+      billingResumedMrrNet: Number(movement.billingResumedMrrNet || 0),
       activeSubscriptions: activeSubscriptionCount,
       activeCustomers,
       payingSubscriptions,
@@ -902,6 +939,8 @@ async function getProjectMetrics(projectId, startDate, endDate) {
         contractionMrr: 0,
         churnedMrr: 0,
         reactivationMrr: 0,
+        billingSuspendedMrr: 0,
+        billingResumedMrr: 0,
         activeSubscriptions: 0,
         activeCustomers: 0,
         newCustomers: 0,
@@ -928,6 +967,8 @@ async function getProjectMetrics(projectId, startDate, endDate) {
     agg.contractionMrr += snapshot.contractionMrr;
     agg.churnedMrr += snapshot.churnedMrr;
     agg.reactivationMrr += snapshot.reactivationMrr;
+    agg.billingSuspendedMrr += snapshot.billingSuspendedMrr || 0;
+    agg.billingResumedMrr += snapshot.billingResumedMrr || 0;
     agg.activeSubscriptions += snapshot.activeSubscriptions;
     agg.activeCustomers += snapshot.activeCustomers;
     agg.newCustomers += snapshot.newCustomers;
@@ -942,6 +983,8 @@ async function getProjectMetrics(projectId, startDate, endDate) {
       snapshot.newMrr -
       snapshot.expansionMrr -
       snapshot.reactivationMrr +
+      (snapshot.billingSuspendedMrr || 0) -
+      (snapshot.billingResumedMrr || 0) +
       snapshot.contractionMrr +
       snapshot.churnedMrr;
     agg.__startingMrrBase += Math.max(0, previousMrr);

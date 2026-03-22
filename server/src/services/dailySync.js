@@ -13,7 +13,11 @@ const {
   resolveSubscriptionPlatformId,
 } = require("./invoiceMovements");
 const { getInvoiceEffectiveDate } = require("./invoiceLedger");
-const { ensureSubscription, isRecurringMrrItem } = require("./stripeEntityResolver");
+const {
+  ensureSubscription,
+  isRecurringMrrItem,
+  upsertSubscriptionFromStripe,
+} = require("./stripeEntityResolver");
 const {
   recordSubscriptionStatusTransition,
 } = require("./subscriptionStatusHistory");
@@ -283,7 +287,9 @@ async function syncRecentCharges(integrationId, accessToken, windowStart) {
 
       const invoice = typeof charge.invoice === "object" ? charge.invoice : null;
       const tax = invoice?.tax || 0;
-      const subscriptionPlatformId = invoice?.subscription || null;
+      let subscriptionPlatformId = invoice
+        ? resolveSubscriptionPlatformId(invoice)
+        : null;
       const periodStart = invoice?.period_start
         ? new Date(invoice.period_start * 1000)
         : null;
@@ -300,9 +306,13 @@ async function syncRecentCharges(integrationId, accessToken, windowStart) {
               integrationId,
             },
           },
-          select: { priceId: true },
+          select: { priceId: true, subscriptionPlatformId: true },
         });
         priceId = syncedInvoice?.priceId || null;
+        subscriptionPlatformId =
+          subscriptionPlatformId ||
+          syncedInvoice?.subscriptionPlatformId ||
+          null;
       }
 
       const chargeDate = new Date(charge.created * 1000);
@@ -621,11 +631,13 @@ async function syncSubscriptionData(integrationId, accessToken) {
       status: true,
       mrr: true,
       priceId: true,
+      pauseCollectionBehavior: true,
+      pauseCollectionResumesAt: true,
     },
   });
 
   let updated = 0;
-  let earliestTerminalStatusAt = null;
+  let earliestLifecycleStateAt = null;
 
   for (const ourSub of ourSubs) {
     try {
@@ -633,109 +645,56 @@ async function syncSubscriptionData(integrationId, accessToken) {
         apiKey: accessToken,
       });
 
-      const recurringItems = (stripeSub.items?.data || []).filter(isRecurringMrrItem);
-
-      if (recurringItems.length === 0) {
+      if (!(stripeSub.items?.data || []).filter(isRecurringMrrItem).length) {
         continue;
       }
 
-      let totalMrr = 0;
-      let primaryItem = recurringItems[0];
-      let primaryItemMrr = 0;
+      const pauseCollectionBehavior =
+        stripeSub.pause_collection?.behavior || null;
+      const pauseCollectionResumesAt = stripeSub.pause_collection?.resumes_at
+        ? new Date(stripeSub.pause_collection.resumes_at * 1000)
+        : null;
+      const lifecycleChanged =
+        stripeSub.status !== ourSub.status ||
+        pauseCollectionBehavior !== (ourSub.pauseCollectionBehavior || null) ||
+        (pauseCollectionResumesAt?.getTime() || null) !==
+          (ourSub.pauseCollectionResumesAt?.getTime() || null);
 
-      for (const item of recurringItems) {
-        const amount = item.price?.unit_amount || 0;
-        const interval = item.price?.recurring?.interval || "month";
-        const intervalCount = item.price?.recurring?.interval_count || 1;
-        const quantity = item.quantity || 1;
-        const itemMrr = calculateMrr(amount, interval, intervalCount, quantity);
-
-        totalMrr += itemMrr;
-        if (itemMrr > primaryItemMrr) {
-          primaryItem = item;
-          primaryItemMrr = itemMrr;
-        }
-      }
-
-      const amount = primaryItem.price?.unit_amount || 0;
-      const interval = primaryItem.price?.recurring?.interval || "month";
-      const intervalCount = primaryItem.price?.recurring?.interval_count || 1;
-      const quantity = primaryItem.quantity || 1;
-
-      const newMrr = isActiveMrrStatus(stripeSub.status) ? totalMrr : 0;
-
-      let newPriceId = null;
-      if (primaryItem?.price?.id) {
-        const newPrice = await prisma.price.findUnique({
-          where: {
-            platformId_integrationId: {
-              platformId: primaryItem.price.id,
-              integrationId,
-            },
-          },
-          select: { id: true },
-        });
-        newPriceId = newPrice?.id || null;
-      }
+      const result = await upsertSubscriptionFromStripe(stripeSub, integrationId, {
+        accessToken,
+        dbClient: prisma,
+        effectiveAt: new Date(),
+        statusSource: "daily_sync",
+        sourcePlatformId: ourSub.platformId,
+      });
 
       if (
-        stripeSub.status !== ourSub.status ||
-        newMrr !== ourSub.mrr ||
-        newPriceId !== ourSub.priceId
+        result.subscription &&
+        (lifecycleChanged ||
+          result.subscription.mrr !== ourSub.mrr ||
+          result.subscription.priceId !== ourSub.priceId)
       ) {
-        const statusChanged = stripeSub.status !== ourSub.status;
-        await prisma.subscription.update({
-          where: { id: ourSub.id },
-          data: {
-            status: stripeSub.status,
-            amount,
-            interval,
-            intervalCount,
-            quantity,
-            mrr: newMrr,
-            priceId: newPriceId,
-            currentPeriodStart: stripeSub.current_period_start
-              ? new Date(stripeSub.current_period_start * 1000)
-              : null,
-            currentPeriodEnd: stripeSub.current_period_end
-              ? new Date(stripeSub.current_period_end * 1000)
-              : null,
-            canceledAt: stripeSub.canceled_at
-              ? new Date(stripeSub.canceled_at * 1000)
-              : null,
-            endedAt: stripeSub.ended_at
-              ? new Date(stripeSub.ended_at * 1000)
-              : null,
-          },
-        });
-
-        if (statusChanged) {
-          const effectiveAt =
-            (stripeSub.ended_at && new Date(stripeSub.ended_at * 1000)) ||
-            (stripeSub.canceled_at && new Date(stripeSub.canceled_at * 1000)) ||
-            (stripeSub.current_period_start &&
-              new Date(stripeSub.current_period_start * 1000)) ||
-            new Date();
-
-          await recordSubscriptionStatusTransition({
-            subscriptionId: ourSub.id,
-            integrationId,
-            status: stripeSub.status,
-            effectiveAt,
-            source: "daily_sync",
-            sourceId: `${ourSub.platformId}:${Math.floor(effectiveAt.getTime() / 1000)}`,
-            dbClient: prisma,
-          });
-
-          if (TERMINAL_MRR_ZERO_STATUSES.has(stripeSub.status)) {
-            earliestTerminalStatusAt = minDate(
-              earliestTerminalStatusAt,
-              effectiveAt
-            );
-          }
-        }
-
         updated++;
+      }
+
+      if (lifecycleChanged) {
+        const effectiveAt =
+          (stripeSub.ended_at && new Date(stripeSub.ended_at * 1000)) ||
+          (stripeSub.canceled_at && new Date(stripeSub.canceled_at * 1000)) ||
+          (stripeSub.current_period_start &&
+            new Date(stripeSub.current_period_start * 1000)) ||
+          new Date();
+
+        if (
+          TERMINAL_MRR_ZERO_STATUSES.has(stripeSub.status) ||
+          pauseCollectionBehavior === "keep_as_draft" ||
+          ourSub.pauseCollectionBehavior === "keep_as_draft"
+        ) {
+          earliestLifecycleStateAt = minDate(
+            earliestLifecycleStateAt,
+            effectiveAt
+          );
+        }
       }
     } catch (error) {
       if (error.code === "resource_missing") {
@@ -759,8 +718,8 @@ async function syncSubscriptionData(integrationId, accessToken) {
           )}`,
           dbClient: prisma,
         });
-        earliestTerminalStatusAt = minDate(
-          earliestTerminalStatusAt,
+        earliestLifecycleStateAt = minDate(
+          earliestLifecycleStateAt,
           effectiveAt
         );
         updated++;
@@ -775,7 +734,7 @@ async function syncSubscriptionData(integrationId, accessToken) {
 
   return {
     updated,
-    earliestTerminalStatusAt,
+    earliestTerminalStatusAt: earliestLifecycleStateAt,
   };
 }
 

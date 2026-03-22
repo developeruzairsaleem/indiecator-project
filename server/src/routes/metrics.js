@@ -13,6 +13,7 @@ const { registerPortfolioMetricsRoute } = require("./metrics/portfolio");
 const { registerProjectMetricsRoute } = require("./metrics/project");
 const { registerIntegrationMetricsRoute } = require("./metrics/integration");
 const { registerPlanMetricsRoute } = require("./metrics/plan");
+const { registerMetricsDrilldownRoutes } = require("./metrics/drilldown");
 const { registerPlanSelectorRoutes } = require("./metrics/selector");
 const { registerCashflowRoutes } = require("./metrics/cashflow");
 const { registerArpuRoutes } = require("./metrics/arpu");
@@ -30,6 +31,10 @@ const {
   getSeedPlanSnapshotRowsForPrices,
 } = require("../services/reportingMetrics");
 const {
+  getMovementDrilldown,
+  getFxDrilldown,
+} = require("../services/metricsDrilldown");
+const {
   getUserIntegrationIds,
   emptyMetricsResponse,
   resolveDateRangeFromQuery,
@@ -43,6 +48,16 @@ const {
 } = require("./metrics/shared");
 
 const authMiddleware = createAuthMiddleware("Metrics");
+
+registerMetricsDrilldownRoutes(router, {
+  authMiddleware,
+  prisma,
+  getUserIntegrationIds,
+  resolveDateRangeFromQuery,
+  buildEmptyMetricsMetadata,
+  getMovementDrilldown,
+  getFxDrilldown,
+});
 
 registerPortfolioMetricsRoute(router, {
   authMiddleware,

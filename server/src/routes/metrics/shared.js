@@ -143,6 +143,8 @@ function aggregateSnapshotMovements(snapshots) {
     contractionMrr: 0,
     churnedMrr: 0,
     reactivationMrr: 0,
+    billingSuspendedMrr: 0,
+    billingResumedMrr: 0,
     fxAdjustmentMrr: 0,
     netMrr: 0,
     expansionToMrr: 0,
@@ -161,6 +163,8 @@ function aggregateSnapshotMovements(snapshots) {
     movement.contractionMrr += snapshot.contractionMrr || 0;
     movement.churnedMrr += snapshot.churnedMrr || 0;
     movement.reactivationMrr += snapshot.reactivationMrr || 0;
+    movement.billingSuspendedMrr += snapshot.billingSuspendedMrr || 0;
+    movement.billingResumedMrr += snapshot.billingResumedMrr || 0;
     movement.fxAdjustmentMrr += snapshot.fxAdjustmentMrr || 0;
     movement.expansionToMrr += snapshot.expansionToMrr || 0;
     movement.expansionFromMrr += snapshot.expansionFromMrr || 0;
@@ -176,6 +180,8 @@ function aggregateSnapshotMovements(snapshots) {
     movement.newMrr +
     movement.expansionMrr +
     movement.reactivationMrr -
+    movement.billingSuspendedMrr +
+    movement.billingResumedMrr -
     movement.contractionMrr -
     movement.churnedMrr +
     movement.fxAdjustmentMrr;
@@ -206,6 +212,8 @@ function calculatePreviousMrrBase(snapshot) {
       Number(snapshot.newMrr || 0) -
       Number(snapshot.expansionMrr || 0) -
       Number(snapshot.reactivationMrr || 0) +
+      Number(snapshot.billingSuspendedMrr || 0) -
+      Number(snapshot.billingResumedMrr || 0) +
       Number(snapshot.contractionMrr || 0) +
       Number(snapshot.churnedMrr || 0) -
       Number(snapshot.fxAdjustmentMrr || 0)

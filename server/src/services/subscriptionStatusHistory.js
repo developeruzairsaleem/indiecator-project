@@ -15,17 +15,23 @@ function toSecondIso(date) {
 function buildStatusHistoryDedupeKey({
   subscriptionId,
   status,
+  pauseCollectionBehavior = null,
+  pauseCollectionResumesAt = null,
   effectiveAt,
   source,
   sourceId,
 }) {
+  const pauseKey = pauseCollectionBehavior || "none";
+  const resumesKey = toDate(pauseCollectionResumesAt)
+    ? toSecondIso(pauseCollectionResumesAt)
+    : "none";
   if (sourceId) {
-    return `status:${source}:${subscriptionId}:${sourceId}:${status}:${toSecondIso(
+    return `status:${source}:${subscriptionId}:${sourceId}:${status}:${pauseKey}:${resumesKey}:${toSecondIso(
       effectiveAt
     )}`;
   }
 
-  return `status:${source}:${subscriptionId}:${status}:${toSecondIso(effectiveAt)}`;
+  return `status:${source}:${subscriptionId}:${status}:${pauseKey}:${resumesKey}:${toSecondIso(effectiveAt)}`;
 }
 
 async function getLatestStatusHistoryRow(subscriptionId, dbClient = prisma) {
@@ -40,6 +46,8 @@ async function recordSubscriptionStatusTransition(params) {
     subscriptionId,
     integrationId,
     status,
+    pauseCollectionBehavior = null,
+    pauseCollectionResumesAt = null,
     effectiveAt,
     source = "manual",
     sourceId = null,
@@ -57,6 +65,9 @@ async function recordSubscriptionStatusTransition(params) {
   if (
     latest &&
     latest.status === status &&
+    (latest.pauseCollectionBehavior || null) === (pauseCollectionBehavior || null) &&
+    (toDate(latest.pauseCollectionResumesAt)?.getTime() || null) ===
+      (toDate(pauseCollectionResumesAt)?.getTime() || null) &&
     latest.effectiveAt.getTime() === resolvedEffectiveAt.getTime()
   ) {
     return latest;
@@ -67,6 +78,8 @@ async function recordSubscriptionStatusTransition(params) {
     buildStatusHistoryDedupeKey({
       subscriptionId,
       status,
+      pauseCollectionBehavior,
+      pauseCollectionResumesAt,
       effectiveAt: resolvedEffectiveAt,
       source,
       sourceId,
@@ -78,6 +91,8 @@ async function recordSubscriptionStatusTransition(params) {
         subscriptionId,
         integrationId,
         status,
+        pauseCollectionBehavior,
+        pauseCollectionResumesAt,
         effectiveAt: resolvedEffectiveAt,
         source,
         sourceId,
@@ -94,6 +109,8 @@ async function recordSubscriptionStatusTransition(params) {
         where: {
           subscriptionId,
           status,
+          pauseCollectionBehavior,
+          pauseCollectionResumesAt,
           effectiveAt: resolvedEffectiveAt,
         },
         orderBy: { createdAt: "desc" },
@@ -223,23 +240,54 @@ async function seedSubscriptionStatusHistory(subscription, options = {}) {
   return created;
 }
 
+function buildStatusStateMap(rows = []) {
+  return new Map(
+    rows.map((row) => [
+      row.subscriptionId,
+      {
+        status: row.status,
+        pauseCollectionBehavior: row.pauseCollectionBehavior || null,
+        pauseCollectionResumesAt: row.pauseCollectionResumesAt || null,
+        effectiveAt: row.effectiveAt || null,
+      },
+    ])
+  );
+}
+
 async function getLatestStatusesAsOf(integrationId, asOf, dbClient = prisma) {
   const cutoff = toDate(asOf) || new Date();
+  const integrationIds = Array.isArray(integrationId)
+    ? integrationId.filter(Boolean)
+    : [integrationId].filter(Boolean);
 
-  return dbClient.$queryRaw`
-    SELECT DISTINCT ON (h."subscriptionId")
-      h."subscriptionId",
-      h.status,
-      h."effectiveAt"
-    FROM "SubscriptionStatusHistory" h
-    WHERE h."integrationId" = ${integrationId}
-      AND h."effectiveAt" <= ${cutoff}
-    ORDER BY h."subscriptionId", h."effectiveAt" DESC, h."createdAt" DESC
-  `;
+  if (!integrationIds.length) {
+    return [];
+  }
+
+  return dbClient.subscriptionStatusHistory.findMany({
+    where: {
+      integrationId: { in: integrationIds },
+      effectiveAt: { lte: cutoff },
+    },
+    orderBy: [
+      { subscriptionId: "asc" },
+      { effectiveAt: "desc" },
+      { createdAt: "desc" },
+    ],
+    distinct: ["subscriptionId"],
+    select: {
+      subscriptionId: true,
+      status: true,
+      pauseCollectionBehavior: true,
+      pauseCollectionResumesAt: true,
+      effectiveAt: true,
+    },
+  });
 }
 
 module.exports = {
   buildStatusHistoryDedupeKey,
+  buildStatusStateMap,
   recordSubscriptionStatusTransition,
   seedSubscriptionStatusHistory,
   getLatestStatusesAsOf,

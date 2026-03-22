@@ -5,6 +5,10 @@ const prisma = require("../lib/prisma");
 const { loadFxRateIndex, convertMinorUnitsWithIndex } = require("./fxRates");
 const { normalizeCurrency } = require("./currency");
 const { loadSubscriptionBillabilityMap } = require("./subscription-billability");
+const {
+  getLatestStatusesAsOf,
+  buildStatusStateMap,
+} = require("./subscriptionStatusHistory");
 
 async function buildCustomerMrrBreakdown(
   customerIds,
@@ -36,6 +40,8 @@ async function buildCustomerMrrBreakdown(
             platformId: true,
             priceId: true,
             status: true,
+            pauseCollectionBehavior: true,
+            pauseCollectionResumesAt: true,
             currency: true,
             mrr: true,
             interval: true,
@@ -84,17 +90,8 @@ async function buildCustomerMrrBreakdown(
   const statusMap =
     options.statusMap instanceof Map
       ? options.statusMap
-      : new Map(
-          (
-            await dbClient.$queryRaw`
-              SELECT DISTINCT ON (h."subscriptionId")
-                h."subscriptionId",
-                h.status
-              FROM "SubscriptionStatusHistory" h
-              WHERE h."integrationId" IN (${Prisma.join(integrationIds)})
-              ORDER BY h."subscriptionId", h."effectiveAt" DESC, h."createdAt" DESC
-            `
-          ).map((row) => [row.subscriptionId, row.status])
+      : buildStatusStateMap(
+          await getLatestStatusesAsOf(integrationIds, options.asOf || new Date(), dbClient)
         );
 
   const billabilityMap =

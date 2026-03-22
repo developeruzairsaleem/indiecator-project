@@ -45,6 +45,17 @@ export default function MrrPage() {
   const endingMrr = metrics?.summary?.mrr ?? sortedHistory[sortedHistory.length - 1]?.mrr ?? 0
 
   const endingArr = endingMrr * 12
+  const isPlanScope = scope === 'plan'
+  const drilldownScope =
+    scope === 'portfolio'
+      ? { scope: 'portfolio' as const }
+      : scope === 'project' && selectedProjectId
+        ? { scope: 'project' as const, projectId: selectedProjectId }
+        : scope === 'integration' && selectedIntegrationId
+          ? { scope: 'integration' as const, integrationId: selectedIntegrationId }
+          : scope === 'plan' && selectedPlanId
+            ? { scope: 'plan' as const, planId: selectedPlanId }
+            : undefined
 
   if (isLoading) {
     return (
@@ -104,7 +115,14 @@ export default function MrrPage() {
                 contractionMrr={metrics.movement.contractionMrr}
                 churnedMrr={metrics.movement.churnedMrr}
                 reactivationMrr={metrics.movement.reactivationMrr}
+                billingSuspendedMrr={metrics.movement.billingSuspendedMrr}
+                billingResumedMrr={metrics.movement.billingResumedMrr}
                 fxAdjustmentMrr={metrics.movement.fxAdjustmentMrr}
+                expansionToMrr={metrics.movement.expansionToMrr}
+                expansionFromMrr={metrics.movement.expansionFromMrr}
+                contractionToMrr={metrics.movement.contractionToMrr}
+                contractionFromMrr={metrics.movement.contractionFromMrr}
+                isPlanScope={isPlanScope}
               />
             </div>
           </div>
@@ -112,7 +130,7 @@ export default function MrrPage() {
           {/* MRR Chart */}
           <div className="p-6 bg-card border border-border rounded-lg">
             <h3 className="font-bold mb-2">MRR Trend</h3>
-            <MrrLineChart data={metrics.history} height={350} />
+            <MrrLineChart data={metrics.history} height={350} drilldownScope={drilldownScope} />
           </div>
 
           {/* MRR Formula Bar (ProfitWell style) - uses period data */}
@@ -123,10 +141,17 @@ export default function MrrPage() {
               newMrr={metrics.movement.newMrr}
               reactivationMrr={metrics.movement.reactivationMrr}
               expansionMrr={metrics.movement.expansionMrr}
+              expansionToMrr={metrics.movement.expansionToMrr}
+              expansionFromMrr={metrics.movement.expansionFromMrr}
+              contractionToMrr={metrics.movement.contractionToMrr}
+              contractionFromMrr={metrics.movement.contractionFromMrr}
               existingMrr={startingMrr}
+              billingResumedMrr={metrics.movement.billingResumedMrr}
               contractionMrr={metrics.movement.contractionMrr}
               churnedMrr={metrics.movement.churnedMrr}
+              billingSuspendedMrr={metrics.movement.billingSuspendedMrr}
               fxAdjustmentMrr={metrics.movement.fxAdjustmentMrr}
+              isPlanScope={isPlanScope}
             />
           </div>
 
@@ -134,7 +159,8 @@ export default function MrrPage() {
           <div className="p-6 bg-card border border-border rounded-lg">
             <MrrMovementChart 
               history={metrics.history}
-              height={400} 
+              height={400}
+              drilldownScope={drilldownScope}
             />
           </div>
         </>

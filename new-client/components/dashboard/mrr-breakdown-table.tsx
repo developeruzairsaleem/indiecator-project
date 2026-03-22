@@ -34,8 +34,11 @@ interface MonthlyData {
   newMrr: number
   expansionMrr: number
   reactivationMrr: number
+  billingResumedMrr: number
   contractionMrr: number
   churnedMrr: number
+  billingSuspendedMrr: number
+  fxAdjustmentMrr: number
   change: number
 }
 
@@ -69,13 +72,24 @@ export function MrrBreakdownTable({ data, className }: MrrBreakdownTableProps) {
       const newMrr = snapshots.reduce((sum, s) => sum + (s.newMrr || 0), 0)
       const expansionMrr = snapshots.reduce((sum, s) => sum + (s.expansionMrr || 0), 0)
       const reactivationMrr = snapshots.reduce((sum, s) => sum + (s.reactivationMrr || 0), 0)
+      const billingResumedMrr = snapshots.reduce((sum, s) => sum + (s.billingResumedMrr || 0), 0)
       const contractionMrr = snapshots.reduce((sum, s) => sum + (s.contractionMrr || 0), 0)
       const churnedMrr = snapshots.reduce((sum, s) => sum + (s.churnedMrr || 0), 0)
+      const billingSuspendedMrr = snapshots.reduce((sum, s) => sum + (s.billingSuspendedMrr || 0), 0)
+      const fxAdjustmentMrr = snapshots.reduce((sum, s) => sum + (s.fxAdjustmentMrr || 0), 0)
       
       // Use the last snapshot's MRR as the month-end MRR
       const lastSnapshot = snapshots[snapshots.length - 1]
       
-      const change = newMrr + expansionMrr + reactivationMrr - contractionMrr - churnedMrr
+      const change =
+        newMrr +
+        expansionMrr +
+        reactivationMrr +
+        billingResumedMrr -
+        contractionMrr -
+        churnedMrr -
+        billingSuspendedMrr +
+        fxAdjustmentMrr
       
       result.push({
         month,
@@ -84,8 +98,11 @@ export function MrrBreakdownTable({ data, className }: MrrBreakdownTableProps) {
         newMrr,
         expansionMrr,
         reactivationMrr,
+        billingResumedMrr,
         contractionMrr,
         churnedMrr,
+        billingSuspendedMrr,
+        fxAdjustmentMrr,
         change,
       })
     })
@@ -105,8 +122,11 @@ export function MrrBreakdownTable({ data, className }: MrrBreakdownTableProps) {
     { key: 'newMrr', label: 'New', isPositive: true },
     { key: 'expansionMrr', label: 'Expansion', isPositive: true },
     { key: 'reactivationMrr', label: 'Reactivation', isPositive: true },
+    { key: 'billingResumedMrr', label: 'Billing Resumed', isPositive: true },
     { key: 'contractionMrr', label: 'Contraction', isPositive: false },
     { key: 'churnedMrr', label: 'Churn', isPositive: false },
+    { key: 'billingSuspendedMrr', label: 'Billing Suspended', isPositive: false },
+    { key: 'fxAdjustmentMrr', label: 'FX Revaluation', isPositive: undefined },
     { key: 'change', label: 'Change', isTotal: true },
   ]
 
@@ -144,23 +164,28 @@ export function MrrBreakdownTable({ data, className }: MrrBreakdownTableProps) {
                 {monthlyData.map((month) => {
                   const value = month[row.key as keyof MonthlyData] as number
                   const displayValue = row.isPositive === false && !row.isTotal ? -value : value
+                  const tone = row.isTotal
+                    ? value >= 0
+                      ? "text-emerald-600 dark:text-emerald-400"
+                      : "text-destructive"
+                    : row.isPositive === undefined
+                      ? value >= 0
+                        ? "text-fuchsia-600 dark:text-fuchsia-400"
+                        : "text-destructive"
+                      : row.isPositive
+                        ? "text-emerald-600 dark:text-emerald-400"
+                        : "text-destructive"
                   
                   return (
                     <td 
                       key={`${month.month}-${row.key}`} 
                       className={cn(
                         "px-4 py-3 text-sm font-mono text-right",
-                        row.isTotal 
-                          ? value >= 0 
-                            ? "text-emerald-600 dark:text-emerald-400" 
-                            : "text-destructive"
-                          : row.isPositive 
-                            ? "text-emerald-600 dark:text-emerald-400"
-                            : "text-destructive"
+                        tone
                       )}
                     >
-                      {row.isPositive && !row.isTotal ? '+' : ''}
-                      {row.isTotal && value >= 0 ? '+' : ''}
+                      {row.isPositive === true && !row.isTotal ? '+' : ''}
+                      {(row.isTotal || row.isPositive === undefined) && value >= 0 ? '+' : ''}
                       {formatCurrency(displayValue, reportingCurrency)}
                     </td>
                   )
@@ -217,10 +242,19 @@ export function DailyBreakdownTable({ data, limit = 10, className }: DailyBreakd
                 Reactivation
               </th>
               <th className="px-4 py-3 text-right text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                Billing Resumed
+              </th>
+              <th className="px-4 py-3 text-right text-xs font-bold uppercase tracking-wider text-muted-foreground">
                 Contraction
               </th>
               <th className="px-4 py-3 text-right text-xs font-bold uppercase tracking-wider text-muted-foreground">
                 Churn
+              </th>
+              <th className="px-4 py-3 text-right text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                Billing Suspended
+              </th>
+              <th className="px-4 py-3 text-right text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                FX Revaluation
               </th>
               <th className="px-4 py-3 text-right text-xs font-bold uppercase tracking-wider text-muted-foreground">
                 Net
@@ -229,8 +263,15 @@ export function DailyBreakdownTable({ data, limit = 10, className }: DailyBreakd
           </thead>
           <tbody className="divide-y divide-border">
             {sortedData.map((day) => {
-              const netChange = (day.newMrr || 0) + (day.expansionMrr || 0) + (day.reactivationMrr || 0) 
-                - (day.contractionMrr || 0) - (day.churnedMrr || 0)
+              const netChange =
+                (day.newMrr || 0) +
+                (day.expansionMrr || 0) +
+                (day.reactivationMrr || 0) +
+                (day.billingResumedMrr || 0) -
+                (day.contractionMrr || 0) -
+                (day.churnedMrr || 0) -
+                (day.billingSuspendedMrr || 0) +
+                (day.fxAdjustmentMrr || 0)
               
               return (
                 <tr key={day.date} className="hover:bg-muted/30">
@@ -252,11 +293,25 @@ export function DailyBreakdownTable({ data, limit = 10, className }: DailyBreakd
                   <td className="px-4 py-3 text-sm font-mono text-right text-violet-600 dark:text-violet-400">
                     +{formatCurrency(day.reactivationMrr || 0, reportingCurrency)}
                   </td>
+                  <td className="px-4 py-3 text-sm font-mono text-right text-sky-600 dark:text-sky-400">
+                    +{formatCurrency(day.billingResumedMrr || 0, reportingCurrency)}
+                  </td>
                   <td className="px-4 py-3 text-sm font-mono text-right text-amber-600 dark:text-amber-400">
                     -{formatCurrency(day.contractionMrr || 0, reportingCurrency)}
                   </td>
                   <td className="px-4 py-3 text-sm font-mono text-right text-destructive">
                     -{formatCurrency(day.churnedMrr || 0, reportingCurrency)}
+                  </td>
+                  <td className="px-4 py-3 text-sm font-mono text-right text-sky-700 dark:text-sky-300">
+                    -{formatCurrency(day.billingSuspendedMrr || 0, reportingCurrency)}
+                  </td>
+                  <td className={cn(
+                    "px-4 py-3 text-sm font-mono text-right",
+                    (day.fxAdjustmentMrr || 0) >= 0
+                      ? "text-fuchsia-600 dark:text-fuchsia-400"
+                      : "text-destructive"
+                  )}>
+                    {(day.fxAdjustmentMrr || 0) >= 0 ? '+' : ''}{formatCurrency(day.fxAdjustmentMrr || 0, reportingCurrency)}
                   </td>
                   <td className={cn(
                     "px-4 py-3 text-sm font-mono text-right font-bold",

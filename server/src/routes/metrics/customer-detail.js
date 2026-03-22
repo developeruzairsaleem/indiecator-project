@@ -246,6 +246,9 @@ function registerCustomerDetailRoutes(router, deps) {
           isTrialing: analytics.isTrialing,
           isAtRisk: analytics.isAtRisk,
           hasLedgerGap: analytics.hasLedgerGap,
+          hasBillingSuspended: analytics.hasBillingSuspended,
+          billingSuspendedSubscriptionCount:
+            analytics.billingSuspendedSubscriptionCount,
           hasStaleBilling: analytics.hasStaleBilling,
           staleBillingSubscriptionCount: analytics.staleBillingSubscriptionCount,
           planName,
@@ -255,7 +258,10 @@ function registerCustomerDetailRoutes(router, deps) {
           ...(billabilityMap.get(subscription.id) || {}),
           id: subscription.id,
           platformId: subscription.platformId,
-          status: statusMap.get(subscription.id) || subscription.status,
+          status:
+            (typeof statusMap.get(subscription.id) === "string"
+              ? statusMap.get(subscription.id)
+              : statusMap.get(subscription.id)?.status) || subscription.status,
           mrr: convertAmount(
             billabilityMap.get(subscription.id)?.countsTowardMrr
               ? Math.max(0, Number(ledgerMrrMap.get(subscription.id) || 0))
@@ -280,6 +286,8 @@ function registerCustomerDetailRoutes(router, deps) {
           updatedAt: subscription.updatedAt,
           statusHistory: subscription.statusHistory.map((entry) => ({
             status: entry.status,
+            pauseCollectionBehavior: entry.pauseCollectionBehavior,
+            pauseCollectionResumesAt: entry.pauseCollectionResumesAt,
             effectiveAt: entry.effectiveAt,
             createdAt: entry.createdAt,
             source: entry.source,
@@ -425,7 +433,10 @@ function registerCustomerDetailRoutes(router, deps) {
         ...(billabilityMap.get(subscription.id) || {}),
         id: subscription.id,
         platformId: subscription.platformId,
-        status: statusMap.get(subscription.id) || subscription.status,
+        status:
+          (typeof statusMap.get(subscription.id) === "string"
+            ? statusMap.get(subscription.id)
+            : statusMap.get(subscription.id)?.status) || subscription.status,
         mrr: billabilityMap.get(subscription.id)?.countsTowardMrr
           ? Math.max(0, Number(ledgerMrrMap.get(subscription.id) || 0))
           : 0,

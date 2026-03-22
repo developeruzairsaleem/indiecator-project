@@ -311,6 +311,8 @@ export interface MrrMovementSummary {
   contractionMrr: number
   churnedMrr: number
   reactivationMrr: number
+  billingSuspendedMrr?: number
+  billingResumedMrr?: number
   fxAdjustmentMrr?: number
   netMrr: number
   expansionToMrr?: number
@@ -345,6 +347,8 @@ export interface DailySnapshot {
   contractionMrr: number
   churnedMrr: number
   reactivationMrr: number
+  billingSuspendedMrr?: number
+  billingResumedMrr?: number
   fxAdjustmentMrr?: number
   newSubscriptions?: number
   newCustomers?: number
@@ -373,6 +377,70 @@ export interface MetricsMeta {
   conversionSource: string
   conversionDatePolicy: string
 }
+
+export interface MetricsDrilldownMovementItem {
+  id: string
+  type: string
+  reason: string | null
+  churnReason: string | null
+  date: string
+  currency: string
+  nativeAmount: number
+  reportingAmount: number
+  reportingRate: number | null
+  previousMrr: number
+  newMrr: number
+  previousReportingMrr: number
+  newReportingMrr: number
+  customer: {
+    id: string
+    platformId: string
+    name: string | null
+    email: string | null
+  } | null
+  subscription: {
+    id: string
+    platformId: string
+  } | null
+  fromPlan: {
+    id: string
+    platformId: string
+    name: string | null
+    nickname: string | null
+    productName: string | null
+  } | null
+  toPlan: {
+    id: string
+    platformId: string
+    name: string | null
+    nickname: string | null
+    productName: string | null
+  } | null
+}
+
+export interface MetricsDrilldownFxCurrencyRow {
+  currency: string
+  reportingAmount: number
+}
+
+export interface MetricsDrilldownResponse {
+  range: {
+    startDate: string
+    endDate: string
+  }
+  meta: MetricsMeta
+  movementItems: MetricsDrilldownMovementItem[]
+  fx: {
+    totalAdjustmentMrr: number
+    byCurrency: MetricsDrilldownFxCurrencyRow[]
+  }
+}
+
+export type MetricsScopeParams =
+  | { scope: 'portfolio' }
+  | { scope: 'project'; projectId: string }
+  | { scope: 'integration'; integrationId: string }
+  | { scope: 'plan'; planId: string }
 
 type DateRangeInput = MetricsDateInput | undefined
 
@@ -419,6 +487,24 @@ export async function getIntegrationMetrics(token: string, integrationId: string
   meta: MetricsMeta
 }> {
   return fetchAPI(`/api/metrics/integration/${integrationId}${buildDateRangeParams(period)}`, { token })
+}
+
+export async function getMetricsDrilldown(
+  token: string,
+  scope: MetricsScopeParams,
+  period?: DateRangeInput
+): Promise<MetricsDrilldownResponse> {
+  let endpoint = '/api/metrics/portfolio/drilldown'
+
+  if (scope.scope === 'project') {
+    endpoint = `/api/metrics/project/${scope.projectId}/drilldown`
+  } else if (scope.scope === 'integration') {
+    endpoint = `/api/metrics/integration/${scope.integrationId}/drilldown`
+  } else if (scope.scope === 'plan') {
+    endpoint = `/api/metrics/plan/${scope.planId}/drilldown`
+  }
+
+  return fetchAPI<MetricsDrilldownResponse>(`${endpoint}${buildDateRangeParams(period)}`, { token })
 }
 
 export interface ArpuAnalyticsSummary {
@@ -594,6 +680,8 @@ export interface Customer {
   isTrialing?: boolean
   isAtRisk?: boolean
   hasLedgerGap?: boolean
+  hasBillingSuspended?: boolean
+  billingSuspendedSubscriptionCount?: number
   hasStaleBilling?: boolean
   staleBillingSubscriptionCount?: number
   planName: string | null
@@ -613,8 +701,11 @@ export interface CustomerSubscription {
   platformId: string
   status: string
   countsTowardMrr?: boolean
+  hasBillingSuspended?: boolean
   hasStaleBilling?: boolean
   billingState?: string
+  pauseCollectionBehavior?: string | null
+  pauseCollectionResumesAt?: string | null
   mrr: number
   amount: number
   reportingAmount?: number
@@ -633,6 +724,8 @@ export interface CustomerSubscription {
   updatedAt?: string | null
   statusHistory?: Array<{
     status: string
+    pauseCollectionBehavior?: string | null
+    pauseCollectionResumesAt?: string | null
     effectiveAt: string | null
     createdAt: string | null
     source: string | null

@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useCallback, useRef } from 'react'
 import { createClient } from '@/lib/supabase/client'
+import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
 import type { MetricsDateInput, PresetPeriod } from '@/lib/date-range'
 import {
   getPortfolioMetrics,
@@ -33,6 +34,7 @@ interface UseMetricsReturn {
 }
 
 export function usePortfolioMetrics(period: PresetPeriod = '1y'): UseMetricsReturn {
+  const reportingCurrency = useReportingCurrency()
   const [data, setData] = useState<MetricsData | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
@@ -66,7 +68,7 @@ export function usePortfolioMetrics(period: PresetPeriod = '1y'): UseMetricsRetu
 
   useEffect(() => {
     fetchMetrics()
-  }, [fetchMetrics])
+  }, [fetchMetrics, reportingCurrency])
 
   return {
     data,
@@ -79,6 +81,7 @@ export function usePortfolioMetrics(period: PresetPeriod = '1y'): UseMetricsRetu
 }
 
 export function useProjectMetrics(projectId: string, period: PresetPeriod = '1y'): UseMetricsReturn {
+  const reportingCurrency = useReportingCurrency()
   const [data, setData] = useState<MetricsData | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
@@ -117,7 +120,7 @@ export function useProjectMetrics(projectId: string, period: PresetPeriod = '1y'
 
   useEffect(() => {
     fetchMetrics()
-  }, [fetchMetrics])
+  }, [fetchMetrics, reportingCurrency])
 
   return {
     data,
@@ -130,6 +133,7 @@ export function useProjectMetrics(projectId: string, period: PresetPeriod = '1y'
 }
 
 export function useIntegrationMetrics(integrationId: string, period: PresetPeriod = '1y'): UseMetricsReturn {
+  const reportingCurrency = useReportingCurrency()
   const [data, setData] = useState<MetricsData | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
@@ -168,7 +172,7 @@ export function useIntegrationMetrics(integrationId: string, period: PresetPerio
 
   useEffect(() => {
     fetchMetrics()
-  }, [fetchMetrics])
+  }, [fetchMetrics, reportingCurrency])
 
   return {
     data,
@@ -201,6 +205,7 @@ interface UsePlanMetricsReturn {
 }
 
 export function usePlanMetrics(priceId: string, period: PresetPeriod = '1y'): UsePlanMetricsReturn {
+  const reportingCurrency = useReportingCurrency()
   const [data, setData] = useState<PlanMetricsData | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
@@ -239,7 +244,7 @@ export function usePlanMetrics(priceId: string, period: PresetPeriod = '1y'): Us
 
   useEffect(() => {
     fetchMetrics()
-  }, [fetchMetrics])
+  }, [fetchMetrics, reportingCurrency])
 
   return {
     data,
@@ -394,6 +399,7 @@ export function useContextMetrics({
   planId,
   dateRange = '1y',
 }: UseContextMetricsParams): UseContextMetricsReturn {
+  const reportingCurrency = useReportingCurrency()
   const [data, setData] = useState<MetricsData | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
@@ -457,7 +463,7 @@ export function useContextMetrics({
 
   useEffect(() => {
     fetchMetrics()
-  }, [fetchMetrics])
+  }, [fetchMetrics, reportingCurrency])
 
   return {
     data,

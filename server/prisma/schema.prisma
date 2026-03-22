@@ -259,6 +259,9 @@ model Subscription {
   interval      String // "month", "year", "week", "day"
   intervalCount Int    @default(1) // Billing every X intervals (e.g., 3 months)
   quantity      Int    @default(1) // Number of seats/units
+  collectionMethod String?
+  pauseCollectionBehavior String?
+  pauseCollectionResumesAt DateTime?
 
   // CALCULATED: Monthly Recurring Revenue for this subscription
   // Why: Pre-calculated for fast aggregation
@@ -499,6 +502,8 @@ model DailySnapshot {
   contractionMrr  Int @default(0) // Downgrades (stored as positive, gross)
   churnedMrr      Int @default(0) // Cancellations (stored as positive, gross)
   reactivationMrr Int @default(0) // Returning customers (gross)
+  billingSuspendedMrr Int @default(0) // Explicit keep_as_draft billing suspensions (gross)
+  billingResumedMrr   Int @default(0) // Billing resumed after keep_as_draft suspension (gross)
 
   // === NET MRR MOVEMENT (after Stripe fees) ===
   // Why: Shows take-home MRR after payment processor fees
@@ -507,6 +512,8 @@ model DailySnapshot {
   contractionMrrNet  Int @default(0) // Downgrades (net after fees)
   churnedMrrNet      Int @default(0) // Cancellations (net after fees)
   reactivationMrrNet Int @default(0) // Returning customers (net after fees)
+  billingSuspendedMrrNet Int @default(0) // Billing suspensions (net after fees)
+  billingResumedMrrNet   Int @default(0) // Billing resumptions (net after fees)
 
   // === CUSTOMER METRICS ===
   // Why: Customer count trends show business health
@@ -568,12 +575,16 @@ model PlanDailySnapshot {
   contractionMrr  Int @default(0)
   churnedMrr      Int @default(0)
   reactivationMrr Int @default(0)
+  billingSuspendedMrr Int @default(0)
+  billingResumedMrr   Int @default(0)
 
   newMrrNet          Int @default(0)
   expansionMrrNet    Int @default(0)
   contractionMrrNet  Int @default(0)
   churnedMrrNet      Int @default(0)
   reactivationMrrNet Int @default(0)
+  billingSuspendedMrrNet Int @default(0)
+  billingResumedMrrNet   Int @default(0)
 
   // Directional plan change detail
   expansionToMrr               Int @default(0)
@@ -724,6 +735,8 @@ model SubscriptionStatusHistory {
   integration   Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
 
   status      String
+  pauseCollectionBehavior String?
+  pauseCollectionResumesAt DateTime?
   effectiveAt DateTime
   source      String   @default("backfill") // backfill | webhook | daily_sync | manual
   sourceId    String?

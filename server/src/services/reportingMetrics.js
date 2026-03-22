@@ -20,11 +20,15 @@ const PERIOD_MONEY_FIELDS = [
   "contractionMrr",
   "churnedMrr",
   "reactivationMrr",
+  "billingSuspendedMrr",
+  "billingResumedMrr",
   "newMrrNet",
   "expansionMrrNet",
   "contractionMrrNet",
   "churnedMrrNet",
   "reactivationMrrNet",
+  "billingSuspendedMrrNet",
+  "billingResumedMrrNet",
 ];
 const PLAN_PERIOD_MONEY_FIELDS = [
   ...PERIOD_MONEY_FIELDS,
@@ -97,6 +101,8 @@ function buildEmptyMetricsResponse(reportingCurrency = "USD") {
       contractionMrr: 0,
       churnedMrr: 0,
       reactivationMrr: 0,
+      billingSuspendedMrr: 0,
+      billingResumedMrr: 0,
       fxAdjustmentMrr: 0,
       netMrr: 0,
     },
@@ -223,6 +229,8 @@ function buildEmptyGroupedSnapshot(dateKey) {
     contractionMrr: 0,
     churnedMrr: 0,
     reactivationMrr: 0,
+    billingSuspendedMrr: 0,
+    billingResumedMrr: 0,
     newSubscriptions: 0,
     newCustomers: 0,
     churnedCustomers: 0,
@@ -403,6 +411,8 @@ async function buildReportingHistoryFromRows(
       day.newMrr +
       day.expansionMrr +
       day.reactivationMrr -
+      day.billingSuspendedMrr +
+      day.billingResumedMrr -
       day.contractionMrr -
       day.churnedMrr;
     day.fxAdjustmentMrr = day.mrr - (day.__startingMrrBase + movementNet);

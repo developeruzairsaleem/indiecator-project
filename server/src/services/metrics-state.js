@@ -135,16 +135,22 @@ function createMovementBucket() {
     contractionMrr: 0,
     churnedMrr: 0,
     reactivationMrr: 0,
+    billingSuspendedMrr: 0,
+    billingResumedMrr: 0,
     newMrrNet: 0,
     expansionMrrNet: 0,
     contractionMrrNet: 0,
     churnedMrrNet: 0,
     reactivationMrrNet: 0,
+    billingSuspendedMrrNet: 0,
+    billingResumedMrrNet: 0,
     newCount: 0,
     expansionCount: 0,
     contractionCount: 0,
     churnCount: 0,
     reactivationCount: 0,
+    billingSuspendedCount: 0,
+    billingResumedCount: 0,
   };
 }
 

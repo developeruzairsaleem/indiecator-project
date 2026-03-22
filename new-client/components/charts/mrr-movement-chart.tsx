@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useState, useEffect } from 'react'
+import { useMemo, useState, useEffect, useRef } from 'react'
 import {
   ComposedChart,
   Bar,
@@ -14,10 +14,16 @@ import {
   LabelList,
 } from 'recharts'
 import type { Props as RechartsLabelProps } from 'recharts/types/component/Label'
-import type { DailySnapshot } from '@/lib/api'
+import type { DailySnapshot, MetricsScopeParams } from '@/lib/api'
 import { getMonthKey, formatMonth, formatFullMonth } from '@/lib/chart-utils'
 import { formatMinorCurrency, formatMinorCurrencyCompact } from '@/lib/format-money'
 import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
+import {
+  MetricsDrilldownDialog,
+  type MetricsDrilldownBucket,
+} from '@/components/dashboard/metrics-drilldown-dialog'
+import { ChartSelectionPopover } from '@/components/charts/chart-selection-popover'
+import { useChartSelection } from '@/components/charts/use-chart-selection'
 
 // Hook to detect dark mode
 function useIsDarkMode() {
@@ -49,6 +55,7 @@ interface MrrMovementChartProps {
   history: DailySnapshot[]
   metric?: MetricType
   height?: number
+  drilldownScope?: MetricsScopeParams
 }
 
 function formatCurrency(value: number, currency: string): string {
@@ -62,27 +69,41 @@ function formatFullCurrency(value: number, currency: string): string {
 interface MonthlyData {
   month: string
   date: string
+  rangeStart: string
+  rangeEnd: string
   newMrr: number
   reactivationMrr: number
   expansionMrr: number
+  expansionToMrr: number
+  expansionFromMrr: number
+  billingResumedMrr: number
   existingMrr: number
   fxAdjustmentMrr: number
   contractionMrr: number
+  contractionToMrr: number
+  contractionFromMrr: number
   churnedMrr: number
+  billingSuspendedMrr: number
   endingMrr: number
   endingArr: number
   // For tooltip display
   displayNew: number
   displayReactivation: number
   displayExpansion: number
+  displayExpansionTo: number
+  displayExpansionFrom: number
+  displayBillingResumed: number
   displayExisting: number
   displayFxAdjustment: number
   displayContraction: number
+  displayContractionTo: number
+  displayContractionFrom: number
   displayChurn: number
+  displayBillingSuspended: number
 }
 
 // Aggregate daily data into monthly buckets
-function aggregateMonthly(data: DailySnapshot[]): MonthlyData[] {
+function aggregateMonthly(data: DailySnapshot[], isPlanScope = false): MonthlyData[] {
   if (!data || data.length === 0) return []
 
   const sorted = [...data].sort(
@@ -115,8 +136,14 @@ function aggregateMonthly(data: DailySnapshot[]): MonthlyData[] {
     const newMrr = snapshots.reduce((sum, s) => sum + (s.newMrr || 0), 0)
     const reactivationMrr = snapshots.reduce((sum, s) => sum + (s.reactivationMrr || 0), 0)
     const expansionMrr = snapshots.reduce((sum, s) => sum + (s.expansionMrr || 0), 0)
+    const expansionToMrr = snapshots.reduce((sum, s) => sum + (s.expansionToMrr || 0), 0)
+    const expansionFromMrr = snapshots.reduce((sum, s) => sum + (s.expansionFromMrr || 0), 0)
+    const billingResumedMrr = snapshots.reduce((sum, s) => sum + (s.billingResumedMrr || 0), 0)
     const contractionMrr = snapshots.reduce((sum, s) => sum + (s.contractionMrr || 0), 0)
+    const contractionToMrr = snapshots.reduce((sum, s) => sum + (s.contractionToMrr || 0), 0)
+    const contractionFromMrr = snapshots.reduce((sum, s) => sum + (s.contractionFromMrr || 0), 0)
     const churnedMrr = snapshots.reduce((sum, s) => sum + (s.churnedMrr || 0), 0)
+    const billingSuspendedMrr = snapshots.reduce((sum, s) => sum + (s.billingSuspendedMrr || 0), 0)
     const fxAdjustmentMrr = snapshots.reduce((sum, s) => sum + (s.fxAdjustmentMrr || 0), 0)
     
     // Ending MRR/ARR is the MRR/ARR at the end of the month (last snapshot)
@@ -125,30 +152,60 @@ function aggregateMonthly(data: DailySnapshot[]): MonthlyData[] {
     
     // Calculate existing MRR (MRR that didn't change)
     // Existing = Ending MRR - (New + Reactivation + Expansion - Contraction - Churn)
-    const netMovement = newMrr + reactivationMrr + expansionMrr - contractionMrr - churnedMrr
+    const netMovement = isPlanScope
+      ? newMrr +
+        reactivationMrr +
+        expansionToMrr +
+        contractionToMrr +
+        billingResumedMrr -
+        expansionFromMrr -
+        contractionFromMrr -
+        churnedMrr -
+        billingSuspendedMrr
+      : newMrr +
+        reactivationMrr +
+        expansionMrr +
+        billingResumedMrr -
+        contractionMrr -
+        churnedMrr -
+        billingSuspendedMrr
     const existingMrr = endingMrr - netMovement - fxAdjustmentMrr
 
     result.push({
       month: formatMonth(lastSnapshot.date),
       date: lastSnapshot.date,
+      rangeStart: snapshots[0].date,
+      rangeEnd: lastSnapshot.date,
       // For chart stacking (positive values stack up, negative down)
       newMrr,
       reactivationMrr,
       expansionMrr,
+      expansionToMrr,
+      expansionFromMrr: -expansionFromMrr,
+      billingResumedMrr,
       existingMrr: Math.max(0, existingMrr),
       fxAdjustmentMrr,
       contractionMrr: -contractionMrr, // Negative for chart
+      contractionToMrr,
+      contractionFromMrr: -contractionFromMrr,
       churnedMrr: -churnedMrr, // Negative for chart
+      billingSuspendedMrr: -billingSuspendedMrr,
       endingMrr,
       endingArr,
       // For tooltip display (absolute values)
       displayNew: newMrr,
       displayReactivation: reactivationMrr,
       displayExpansion: expansionMrr,
+      displayExpansionTo: expansionToMrr,
+      displayExpansionFrom: expansionFromMrr,
+      displayBillingResumed: billingResumedMrr,
       displayExisting: Math.max(0, existingMrr),
       displayFxAdjustment: fxAdjustmentMrr,
       displayContraction: contractionMrr,
+      displayContractionTo: contractionToMrr,
+      displayContractionFrom: contractionFromMrr,
       displayChurn: churnedMrr,
+      displayBillingSuspended: billingSuspendedMrr,
     })
   })
 
@@ -159,10 +216,16 @@ const COLORS = {
   newMrr: '#14b8a6',        // teal-500
   reactivationMrr: '#22c55e', // green-500
   expansionMrr: '#06b6d4',  // cyan-500
+  expansionToMrr: '#10b981', // emerald-500
+  expansionFromMrr: '#f97316', // orange-500
+  billingResumedMrr: '#0ea5e9', // sky-500
   existingMrr: '#67e8f9',   // cyan-300 (lighter)
   fxAdjustmentMrr: '#d946ef', // fuchsia-500
   contractionMrr: '#f97316', // orange-500
+  contractionToMrr: '#3b82f6', // blue-500
+  contractionFromMrr: '#ef4444', // red-500
   churnedMrr: '#ef4444',    // red-500
+  billingSuspendedMrr: '#0369a1', // sky-700
   mrrLine: '#0f172a',       // slate-900
 }
 
@@ -174,26 +237,53 @@ interface CustomTooltipProps {
     color: string
     payload: MonthlyData
   }>
-  label?: string
+  data?: MonthlyData
   metric: MetricType
+  embedded?: boolean
+  isPlanScope?: boolean
 }
 
-function CustomTooltip({ active, payload, metric }: CustomTooltipProps) {
+function createBucketFromMonthly(payload: MonthlyData, metric: MetricType): MetricsDrilldownBucket {
+  const isArr = metric === 'arr'
+  return {
+    label: formatFullMonth(payload.date),
+    rangeStart: payload.rangeStart,
+    rangeEnd: payload.rangeEnd,
+    primaryValue: isArr ? payload.endingArr : payload.endingMrr,
+    previousValue: undefined,
+    newMrr: isArr ? payload.displayNew / 12 : payload.displayNew,
+    expansionMrr: isArr ? payload.displayExpansion / 12 : payload.displayExpansion,
+    expansionToMrr: isArr ? payload.displayExpansionTo / 12 : payload.displayExpansionTo,
+    expansionFromMrr: isArr ? payload.displayExpansionFrom / 12 : payload.displayExpansionFrom,
+    contractionMrr: isArr ? payload.displayContraction / 12 : payload.displayContraction,
+    contractionToMrr: isArr ? payload.displayContractionTo / 12 : payload.displayContractionTo,
+    contractionFromMrr: isArr ? payload.displayContractionFrom / 12 : payload.displayContractionFrom,
+    churnedMrr: isArr ? payload.displayChurn / 12 : payload.displayChurn,
+    reactivationMrr: isArr ? payload.displayReactivation / 12 : payload.displayReactivation,
+    billingSuspendedMrr: isArr ? payload.displayBillingSuspended / 12 : payload.displayBillingSuspended,
+    billingResumedMrr: isArr ? payload.displayBillingResumed / 12 : payload.displayBillingResumed,
+    fxAdjustmentMrr: isArr ? payload.displayFxAdjustment / 12 : payload.displayFxAdjustment,
+  }
+}
+
+function CustomTooltip({ active, payload, data, metric, embedded = false, isPlanScope = false }: CustomTooltipProps) {
   const reportingCurrency = useReportingCurrency()
-  if (!active || !payload || !payload.length) {
+  if (!data && (!active || !payload?.length)) {
     return null
   }
-
-  const data = payload[0].payload
+  const resolvedData = data || payload?.[0]?.payload
+  if (!resolvedData) {
+    return null
+  }
   const isArr = metric === 'arr'
   const metricLabel = isArr ? 'ARR' : 'MRR'
   // Data is already transformed for ARR mode, so use endingMrr (which holds ARR value in ARR mode)
-  const endingValue = data.endingMrr
+  const endingValue = resolvedData.endingMrr
 
   return (
-    <div className="bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg shadow-xl p-4 min-w-[240px]">
+    <div className={embedded ? 'space-y-3' : 'bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg shadow-xl p-4 min-w-[240px]'}>
       <p className="text-sm font-bold text-zinc-900 dark:text-zinc-100 mb-3 pb-2 border-b border-zinc-200 dark:border-zinc-700">
-        {formatFullMonth(data.date)}
+        {formatFullMonth(resolvedData.date)}
       </p>
       
       {/* Positive movements */}
@@ -204,7 +294,7 @@ function CustomTooltip({ active, payload, metric }: CustomTooltipProps) {
             <span className="text-zinc-600 dark:text-zinc-400">New</span>
           </div>
           <span className="font-mono font-medium text-emerald-600">
-            +{formatFullCurrency(data.displayNew, reportingCurrency)}
+            +{formatFullCurrency(resolvedData.displayNew, reportingCurrency)}
           </span>
         </div>
         <div className="flex items-center justify-between text-sm">
@@ -213,36 +303,70 @@ function CustomTooltip({ active, payload, metric }: CustomTooltipProps) {
             <span className="text-zinc-600 dark:text-zinc-400">Reactivations</span>
           </div>
           <span className="font-mono font-medium text-emerald-600">
-            +{formatFullCurrency(data.displayReactivation, reportingCurrency)}
+            +{formatFullCurrency(resolvedData.displayReactivation, reportingCurrency)}
           </span>
         </div>
-        <div className="flex items-center justify-between text-sm">
-          <div className="flex items-center gap-2">
-            <div className="w-3 h-3 rounded-sm" style={{ backgroundColor: COLORS.expansionMrr }} />
-            <span className="text-zinc-600 dark:text-zinc-400">Upgrades</span>
+        {isPlanScope ? (
+          <>
+            <div className="flex items-center justify-between text-sm">
+              <div className="flex items-center gap-2">
+                <div className="w-3 h-3 rounded-sm" style={{ backgroundColor: COLORS.expansionToMrr }} />
+                <span className="text-zinc-600 dark:text-zinc-400">Upgrades In</span>
+              </div>
+              <span className="font-mono font-medium text-emerald-700">
+                +{formatFullCurrency(resolvedData.displayExpansionTo, reportingCurrency)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-sm">
+              <div className="flex items-center gap-2">
+                <div className="w-3 h-3 rounded-sm" style={{ backgroundColor: COLORS.contractionToMrr }} />
+                <span className="text-zinc-600 dark:text-zinc-400">Downgrades In</span>
+              </div>
+              <span className="font-mono font-medium text-blue-600">
+                +{formatFullCurrency(resolvedData.displayContractionTo, reportingCurrency)}
+              </span>
+            </div>
+          </>
+        ) : (
+          <div className="flex items-center justify-between text-sm">
+            <div className="flex items-center gap-2">
+              <div className="w-3 h-3 rounded-sm" style={{ backgroundColor: COLORS.expansionMrr }} />
+              <span className="text-zinc-600 dark:text-zinc-400">Upgrades</span>
+            </div>
+            <span className="font-mono font-medium text-emerald-600">
+              +{formatFullCurrency(resolvedData.displayExpansion, reportingCurrency)}
+            </span>
           </div>
-          <span className="font-mono font-medium text-emerald-600">
-            +{formatFullCurrency(data.displayExpansion, reportingCurrency)}
-          </span>
-        </div>
+        )}
+        {resolvedData.displayBillingResumed !== 0 ? (
+          <div className="flex items-center justify-between text-sm">
+            <div className="flex items-center gap-2">
+              <div className="w-3 h-3 rounded-sm" style={{ backgroundColor: COLORS.billingResumedMrr }} />
+              <span className="text-zinc-600 dark:text-zinc-400">Billing Resumed</span>
+            </div>
+            <span className="font-mono font-medium text-sky-600">
+              +{formatFullCurrency(resolvedData.displayBillingResumed, reportingCurrency)}
+            </span>
+          </div>
+        ) : null}
         <div className="flex items-center justify-between text-sm">
           <div className="flex items-center gap-2">
             <div className="w-3 h-3 rounded-sm" style={{ backgroundColor: COLORS.existingMrr }} />
             <span className="text-zinc-600 dark:text-zinc-400">Existing</span>
           </div>
           <span className="font-mono font-medium text-zinc-600">
-            {formatFullCurrency(data.displayExisting, reportingCurrency)}
+            {formatFullCurrency(resolvedData.displayExisting, reportingCurrency)}
           </span>
         </div>
-        {data.displayFxAdjustment !== 0 ? (
+        {resolvedData.displayFxAdjustment !== 0 ? (
           <div className="flex items-center justify-between text-sm">
             <div className="flex items-center gap-2">
               <div className="w-3 h-3 rounded-sm" style={{ backgroundColor: COLORS.fxAdjustmentMrr }} />
-              <span className="text-zinc-600 dark:text-zinc-400">FX</span>
+              <span className="text-zinc-600 dark:text-zinc-400">FX Revaluation</span>
             </div>
-            <span className={`font-mono font-medium ${data.displayFxAdjustment >= 0 ? 'text-emerald-600' : 'text-red-600'}`}>
-              {data.displayFxAdjustment >= 0 ? '+' : '-'}
-              {formatFullCurrency(data.displayFxAdjustment, reportingCurrency)}
+            <span className={`font-mono font-medium ${resolvedData.displayFxAdjustment >= 0 ? 'text-emerald-600' : 'text-red-600'}`}>
+              {resolvedData.displayFxAdjustment >= 0 ? '+' : '-'}
+              {formatFullCurrency(resolvedData.displayFxAdjustment, reportingCurrency)}
             </span>
           </div>
         ) : null}
@@ -250,24 +374,58 @@ function CustomTooltip({ active, payload, metric }: CustomTooltipProps) {
 
       {/* Negative movements */}
       <div className="space-y-1.5 mb-3 pt-2 border-t border-zinc-100 dark:border-zinc-700">
-        <div className="flex items-center justify-between text-sm">
-          <div className="flex items-center gap-2">
-            <div className="w-3 h-3 rounded-sm" style={{ backgroundColor: COLORS.contractionMrr }} />
-            <span className="text-zinc-600 dark:text-zinc-400">Downgrades</span>
+        {isPlanScope ? (
+          <>
+            <div className="flex items-center justify-between text-sm">
+              <div className="flex items-center gap-2">
+                <div className="w-3 h-3 rounded-sm" style={{ backgroundColor: COLORS.expansionFromMrr }} />
+                <span className="text-zinc-600 dark:text-zinc-400">Upgrades Out</span>
+              </div>
+              <span className="font-mono font-medium text-orange-600">
+                -{formatFullCurrency(resolvedData.displayExpansionFrom, reportingCurrency)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-sm">
+              <div className="flex items-center gap-2">
+                <div className="w-3 h-3 rounded-sm" style={{ backgroundColor: COLORS.contractionFromMrr }} />
+                <span className="text-zinc-600 dark:text-zinc-400">Downgrades Out</span>
+              </div>
+              <span className="font-mono font-medium text-red-600">
+                -{formatFullCurrency(resolvedData.displayContractionFrom, reportingCurrency)}
+              </span>
+            </div>
+          </>
+        ) : (
+          <div className="flex items-center justify-between text-sm">
+            <div className="flex items-center gap-2">
+              <div className="w-3 h-3 rounded-sm" style={{ backgroundColor: COLORS.contractionMrr }} />
+              <span className="text-zinc-600 dark:text-zinc-400">Downgrades</span>
+            </div>
+            <span className="font-mono font-medium text-orange-600">
+              -{formatFullCurrency(resolvedData.displayContraction, reportingCurrency)}
+            </span>
           </div>
-          <span className="font-mono font-medium text-orange-600">
-            -{formatFullCurrency(data.displayContraction, reportingCurrency)}
-          </span>
-        </div>
+        )}
         <div className="flex items-center justify-between text-sm">
           <div className="flex items-center gap-2">
             <div className="w-3 h-3 rounded-sm" style={{ backgroundColor: COLORS.churnedMrr }} />
             <span className="text-zinc-600 dark:text-zinc-400">Churn</span>
           </div>
           <span className="font-mono font-medium text-red-600">
-            -{formatFullCurrency(data.displayChurn, reportingCurrency)}
+            -{formatFullCurrency(resolvedData.displayChurn, reportingCurrency)}
           </span>
         </div>
+        {resolvedData.displayBillingSuspended !== 0 ? (
+          <div className="flex items-center justify-between text-sm">
+            <div className="flex items-center gap-2">
+              <div className="w-3 h-3 rounded-sm" style={{ backgroundColor: COLORS.billingSuspendedMrr }} />
+              <span className="text-zinc-600 dark:text-zinc-400">Billing Suspended</span>
+            </div>
+            <span className="font-mono font-medium text-sky-700">
+              -{formatFullCurrency(resolvedData.displayBillingSuspended, reportingCurrency)}
+            </span>
+          </div>
+        ) : null}
       </div>
 
       {/* Ending MRR/ARR */}
@@ -280,6 +438,7 @@ function CustomTooltip({ active, payload, metric }: CustomTooltipProps) {
           {formatFullCurrency(endingValue, reportingCurrency)}
         </span>
       </div>
+
     </div>
   )
 }
@@ -287,18 +446,25 @@ function CustomTooltip({ active, payload, metric }: CustomTooltipProps) {
 export function MrrMovementChart({ 
   history,
   metric = 'mrr',
-  height = 400 
+  height = 400,
+  drilldownScope,
 }: MrrMovementChartProps) {
   const isDarkMode = useIsDarkMode()
   const reportingCurrency = useReportingCurrency()
+  const [selectedBucket, setSelectedBucket] = useState<MetricsDrilldownBucket | null>(null)
+  const chartContainerRef = useRef<HTMLDivElement | null>(null)
+  const selection = useChartSelection<MonthlyData>({
+    getKey: (value) => `${value.rangeStart}:${value.rangeEnd}:${value.date}`,
+  })
 
   const isArr = metric === 'arr'
+  const isPlanScope = drilldownScope?.scope === 'plan'
   const metricLabel = isArr ? 'ARR' : 'MRR'
 
   // Dynamic line color based on dark mode
   const lineColor = isDarkMode ? '#ffffff' : '#0f172a'
 
-  const chartSource = useMemo(() => aggregateMonthly(history || []), [history])
+  const chartSource = useMemo(() => aggregateMonthly(history || [], isPlanScope), [history, isPlanScope])
 
   // Transform data for ARR mode (multiply values by 12)
   const chartData = useMemo(() => {
@@ -308,18 +474,30 @@ export function MrrMovementChart({
       newMrr: d.newMrr * 12,
       reactivationMrr: d.reactivationMrr * 12,
       expansionMrr: d.expansionMrr * 12,
+      expansionToMrr: d.expansionToMrr * 12,
+      expansionFromMrr: d.expansionFromMrr * 12,
+      billingResumedMrr: d.billingResumedMrr * 12,
       existingMrr: d.existingMrr * 12,
       fxAdjustmentMrr: d.fxAdjustmentMrr * 12,
       contractionMrr: d.contractionMrr * 12,
+      contractionToMrr: d.contractionToMrr * 12,
+      contractionFromMrr: d.contractionFromMrr * 12,
       churnedMrr: d.churnedMrr * 12,
+      billingSuspendedMrr: d.billingSuspendedMrr * 12,
       endingMrr: d.endingArr, // Use ARR value for the line
       displayNew: d.displayNew * 12,
       displayReactivation: d.displayReactivation * 12,
       displayExpansion: d.displayExpansion * 12,
+      displayExpansionTo: d.displayExpansionTo * 12,
+      displayExpansionFrom: d.displayExpansionFrom * 12,
+      displayBillingResumed: d.displayBillingResumed * 12,
       displayExisting: d.displayExisting * 12,
       displayFxAdjustment: d.displayFxAdjustment * 12,
       displayContraction: d.displayContraction * 12,
+      displayContractionTo: d.displayContractionTo * 12,
+      displayContractionFrom: d.displayContractionFrom * 12,
       displayChurn: d.displayChurn * 12,
+      displayBillingSuspended: d.displayBillingSuspended * 12,
     }))
   }, [chartSource, isArr])
 
@@ -396,9 +574,26 @@ export function MrrMovementChart({
           <div className="w-3 h-3 rounded-sm" style={{ backgroundColor: COLORS.reactivationMrr }} />
           <span className="text-xs text-muted-foreground">REACTIVATIONS</span>
         </div>
+        {isPlanScope ? (
+          <>
+            <div className="flex items-center gap-2">
+              <div className="w-3 h-3 rounded-sm" style={{ backgroundColor: COLORS.expansionToMrr }} />
+              <span className="text-xs text-muted-foreground">UPGRADES IN</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="w-3 h-3 rounded-sm" style={{ backgroundColor: COLORS.contractionToMrr }} />
+              <span className="text-xs text-muted-foreground">DOWNGRADES IN</span>
+            </div>
+          </>
+        ) : (
+          <div className="flex items-center gap-2">
+            <div className="w-3 h-3 rounded-sm" style={{ backgroundColor: COLORS.expansionMrr }} />
+            <span className="text-xs text-muted-foreground">UPGRADES</span>
+          </div>
+        )}
         <div className="flex items-center gap-2">
-          <div className="w-3 h-3 rounded-sm" style={{ backgroundColor: COLORS.expansionMrr }} />
-          <span className="text-xs text-muted-foreground">UPGRADES</span>
+          <div className="w-3 h-3 rounded-sm" style={{ backgroundColor: COLORS.billingResumedMrr }} />
+          <span className="text-xs text-muted-foreground">BILLING RESUMED</span>
         </div>
         <div className="flex items-center gap-2">
           <div className="w-3 h-3 rounded-sm" style={{ backgroundColor: COLORS.existingMrr }} />
@@ -406,26 +601,46 @@ export function MrrMovementChart({
         </div>
         <div className="flex items-center gap-2">
           <div className="w-3 h-3 rounded-sm" style={{ backgroundColor: COLORS.fxAdjustmentMrr }} />
-          <span className="text-xs text-muted-foreground">FX</span>
+          <span className="text-xs text-muted-foreground">FX REVALUATION</span>
         </div>
-        <div className="flex items-center gap-2">
-          <div className="w-3 h-3 rounded-sm" style={{ backgroundColor: COLORS.contractionMrr }} />
-          <span className="text-xs text-muted-foreground">DOWNGRADES</span>
-        </div>
+        {isPlanScope ? (
+          <>
+            <div className="flex items-center gap-2">
+              <div className="w-3 h-3 rounded-sm" style={{ backgroundColor: COLORS.expansionFromMrr }} />
+              <span className="text-xs text-muted-foreground">UPGRADES OUT</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="w-3 h-3 rounded-sm" style={{ backgroundColor: COLORS.contractionFromMrr }} />
+              <span className="text-xs text-muted-foreground">DOWNGRADES OUT</span>
+            </div>
+          </>
+        ) : (
+          <div className="flex items-center gap-2">
+            <div className="w-3 h-3 rounded-sm" style={{ backgroundColor: COLORS.contractionMrr }} />
+            <span className="text-xs text-muted-foreground">DOWNGRADES</span>
+          </div>
+        )}
         <div className="flex items-center gap-2">
           <div className="w-3 h-3 rounded-sm" style={{ backgroundColor: COLORS.churnedMrr }} />
           <span className="text-xs text-muted-foreground">CHURN</span>
         </div>
+        <div className="flex items-center gap-2">
+          <div className="w-3 h-3 rounded-sm" style={{ backgroundColor: COLORS.billingSuspendedMrr }} />
+          <span className="text-xs text-muted-foreground">BILLING SUSPENDED</span>
+        </div>
       </div>
-
       {/* Chart */}
-      <ResponsiveContainer width="100%" height={height}>
-        <ComposedChart
-          data={chartData}
-          margin={{ top: 20, right: 20, left: 10, bottom: 0 }}
-          barCategoryGap="20%"
-          stackOffset="sign"
-        >
+      <div ref={chartContainerRef} className="relative">
+        <ResponsiveContainer width="100%" height={height}>
+          <ComposedChart
+            data={chartData}
+            margin={{ top: 20, right: 20, left: 10, bottom: 0 }}
+            barCategoryGap="20%"
+            stackOffset="sign"
+            onClick={(state) => selection.handleChartClick(state, chartData)}
+            onMouseMove={(state) => selection.handleChartMouseMove(state, chartData)}
+            onMouseLeave={selection.handleMouseLeave}
+          >
           <CartesianGrid 
             strokeDasharray="3 3" 
             stroke="#e4e4e7" 
@@ -445,7 +660,17 @@ export function MrrMovementChart({
             axisLine={false}
             width={70}
           />
-          <Tooltip content={<CustomTooltip metric={metric} />} cursor={{ fill: 'rgba(0,0,0,0.05)' }} />
+            <Tooltip
+              content={
+                <CustomTooltip
+                  metric={metric}
+                  isPlanScope={isPlanScope}
+                />
+              }
+              wrapperStyle={{ pointerEvents: 'none', zIndex: 20 }}
+              allowEscapeViewBox={{ x: true, y: true }}
+              cursor={{ fill: 'rgba(0,0,0,0.05)' }}
+            />
           <ReferenceLine y={0} stroke="#d4d4d8" strokeWidth={1} />
           
           {/* Stacked positive bars - order matters for stacking (bottom to top) */}
@@ -456,17 +681,40 @@ export function MrrMovementChart({
             barSize={barSize}
           />
           <Bar
+            dataKey="billingResumedMrr"
+            stackId="stack"
+            fill={COLORS.billingResumedMrr}
+            barSize={barSize}
+          />
+          <Bar
             dataKey="fxAdjustmentMrr"
             stackId="stack"
             fill={COLORS.fxAdjustmentMrr}
             barSize={barSize}
           />
-          <Bar 
-            dataKey="expansionMrr" 
-            stackId="stack" 
-            fill={COLORS.expansionMrr}
-            barSize={barSize}
-          />
+          {isPlanScope ? (
+            <>
+              <Bar
+                dataKey="contractionToMrr"
+                stackId="stack"
+                fill={COLORS.contractionToMrr}
+                barSize={barSize}
+              />
+              <Bar
+                dataKey="expansionToMrr"
+                stackId="stack"
+                fill={COLORS.expansionToMrr}
+                barSize={barSize}
+              />
+            </>
+          ) : (
+            <Bar
+              dataKey="expansionMrr"
+              stackId="stack"
+              fill={COLORS.expansionMrr}
+              barSize={barSize}
+            />
+          )}
           <Bar 
             dataKey="reactivationMrr" 
             stackId="stack" 
@@ -482,16 +730,39 @@ export function MrrMovementChart({
           />
           
           {/* Stacked negative bars */}
-          <Bar 
-            dataKey="contractionMrr" 
-            stackId="stack" 
-            fill={COLORS.contractionMrr}
-            barSize={barSize}
-          />
+          {isPlanScope ? (
+            <>
+              <Bar
+                dataKey="expansionFromMrr"
+                stackId="stack"
+                fill={COLORS.expansionFromMrr}
+                barSize={barSize}
+              />
+              <Bar
+                dataKey="contractionFromMrr"
+                stackId="stack"
+                fill={COLORS.contractionFromMrr}
+                barSize={barSize}
+              />
+            </>
+          ) : (
+            <Bar
+              dataKey="contractionMrr"
+              stackId="stack"
+              fill={COLORS.contractionMrr}
+              barSize={barSize}
+            />
+          )}
           <Bar 
             dataKey="churnedMrr" 
             stackId="stack" 
             fill={COLORS.churnedMrr}
+            barSize={barSize}
+          />
+          <Bar
+            dataKey="billingSuspendedMrr"
+            stackId="stack"
+            fill={COLORS.billingSuspendedMrr}
             barSize={barSize}
             radius={[0, 0, 4, 4]}
           />
@@ -518,8 +789,44 @@ export function MrrMovementChart({
           >
             <LabelList dataKey="endingMrr" content={renderMrrLabel} />
           </Line>
-        </ComposedChart>
-      </ResponsiveContainer>
+          </ComposedChart>
+        </ResponsiveContainer>
+
+        {selection.pinnedData && selection.pinnedPoint && drilldownScope ? (
+          <ChartSelectionPopover
+            anchor={selection.pinnedPoint}
+            containerRef={chartContainerRef}
+            label={formatFullMonth(selection.pinnedData.date)}
+            subtitle={
+              isPlanScope
+                ? `Open the exact ${metricLabel.toLowerCase()} plan flow, customers, plans, and FX behind this month.`
+                : `Open the exact ${metricLabel.toLowerCase()} movements, customers, plans, and FX behind this month.`
+            }
+            details={<CustomTooltip data={selection.pinnedData} metric={metric} embedded isPlanScope={isPlanScope} />}
+            actions={[
+              {
+                label: 'Drill down',
+                onClick: () => {
+                  setSelectedBucket(createBucketFromMonthly(selection.pinnedData!, metric))
+                },
+              },
+            ]}
+            onClose={selection.clearPinned}
+          />
+        ) : null}
+      </div>
+
+      <p className="text-xs text-center text-muted-foreground">
+        Hover to preview. Click a month to pin it and inspect the exact movement rows and FX contributors behind that bucket.
+      </p>
+
+      <MetricsDrilldownDialog
+        open={Boolean(selectedBucket && drilldownScope)}
+        onClose={() => setSelectedBucket(null)}
+        scope={drilldownScope || { scope: 'portfolio' }}
+        bucket={selectedBucket}
+        metric={metric}
+      />
 
     </div>
   )

@@ -119,14 +119,17 @@ function resolveCustomerStatusFlags(
   statusMap,
   billabilityMap = new Map()
 ) {
+  const resolveStatusEntry = (value) =>
+    typeof value === "string" ? value : value?.status || null;
+
   let totalMrr = 0;
   let payingSubscriptionCount = 0;
   let trialingSubscriptionCount = 0;
   let atRiskSubscriptionCount = 0;
   let subscriptionCount = 0;
   let hasLedgerGap = false;
-  let hasStaleBilling = false;
-  let staleBillingSubscriptionCount = 0;
+  let hasBillingSuspended = false;
+  let billingSuspendedSubscriptionCount = 0;
 
   let primaryPlanName = null;
   let primaryMrr = -1;
@@ -134,7 +137,7 @@ function resolveCustomerStatusFlags(
   for (const sub of subscriptionRows) {
     subscriptionCount++;
 
-    const resolvedStatus = statusMap.get(sub.id) || sub.status;
+    const resolvedStatus = resolveStatusEntry(statusMap.get(sub.id)) || sub.status;
     const ledgerMrr = Math.max(0, Number(ledgerMrrMap.get(sub.id) || 0));
     const billability = billabilityMap.get(sub.id) || null;
     const countsTowardMrr = billability?.countsTowardMrr ?? (PAYING_STATUSES.has(resolvedStatus) && ledgerMrr > 0);
@@ -146,9 +149,9 @@ function resolveCustomerStatusFlags(
       if (ledgerMrr <= 0) {
         hasLedgerGap = true;
       }
-    } else if (isPayingByStatus && ledgerMrr > 0 && billability?.hasStaleBilling) {
-      hasStaleBilling = true;
-      staleBillingSubscriptionCount++;
+    } else if (billability?.hasBillingSuspended) {
+      hasBillingSuspended = true;
+      billingSuspendedSubscriptionCount++;
     }
 
     if (billability?.isAtRisk ?? resolvedStatus === "past_due") {
@@ -171,7 +174,7 @@ function resolveCustomerStatusFlags(
   const status =
     isPaying || isTrialing
       ? "active"
-      : hasStaleBilling || hasLedgerGap
+      : hasBillingSuspended || hasLedgerGap
         ? "needs_review"
         : "churned";
 
@@ -183,8 +186,10 @@ function resolveCustomerStatusFlags(
     mrr: totalMrr,
     totalMrr,
     hasLedgerGap,
-    hasStaleBilling,
-    staleBillingSubscriptionCount,
+    hasBillingSuspended,
+    billingSuspendedSubscriptionCount,
+    hasStaleBilling: hasBillingSuspended,
+    staleBillingSubscriptionCount: billingSuspendedSubscriptionCount,
     subscriptionCount,
     payingSubscriptionCount,
     trialingSubscriptionCount,

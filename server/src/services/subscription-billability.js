@@ -3,7 +3,6 @@
 const { Prisma } = require("@prisma/client");
 const prisma = require("../lib/prisma");
 
-const DAY_MS = 24 * 60 * 60 * 1000;
 const LIVE_MRR_STATUSES = new Set(["active", "past_due"]);
 const NON_PAYING_STATUSES = new Set([
   "canceled",
@@ -12,6 +11,7 @@ const NON_PAYING_STATUSES = new Set([
   "incomplete_expired",
   "paused",
 ]);
+const BILLING_SUSPENDED_PAUSE_BEHAVIORS = new Set(["keep_as_draft"]);
 
 function toValidDate(value) {
   if (!value) return null;
@@ -31,31 +31,6 @@ function maxDate(...values) {
   return best;
 }
 
-function resolveCycleMs(subscription) {
-  const periodStart = toValidDate(subscription.currentPeriodStart);
-  const periodEnd = toValidDate(subscription.currentPeriodEnd);
-  if (periodStart && periodEnd && periodEnd.getTime() > periodStart.getTime()) {
-    return periodEnd.getTime() - periodStart.getTime();
-  }
-
-  const intervalCount = Math.max(1, Number(subscription.intervalCount || 1));
-  switch (String(subscription.interval || "month").toLowerCase()) {
-    case "day":
-      return intervalCount * DAY_MS;
-    case "week":
-      return intervalCount * 7 * DAY_MS;
-    case "year":
-      return intervalCount * 365 * DAY_MS;
-    case "month":
-    default:
-      return intervalCount * 31 * DAY_MS;
-  }
-}
-
-function resolveGraceMs(cycleMs) {
-  return Math.min(30 * DAY_MS, Math.max(7 * DAY_MS, Math.floor(cycleMs * 0.1)));
-}
-
 function resolveLatestCoverageEnd(evidence = {}) {
   return maxDate(
     evidence.latestSuccessfulChargePeriodEnd,
@@ -65,31 +40,80 @@ function resolveLatestCoverageEnd(evidence = {}) {
   );
 }
 
+function normalizePauseCollectionBehavior(value) {
+  if (!value) return null;
+  return String(value).toLowerCase();
+}
+
+function resolveStatusValue(stateLike, fallback) {
+  if (typeof stateLike === "string") return stateLike;
+  if (stateLike && typeof stateLike === "object" && stateLike.status) {
+    return stateLike.status;
+  }
+  return fallback;
+}
+
+function resolvePauseBehaviorValue(stateLike, subscription) {
+  if (stateLike && typeof stateLike === "object" && stateLike.pauseCollectionBehavior !== undefined) {
+    return normalizePauseCollectionBehavior(stateLike.pauseCollectionBehavior);
+  }
+  return normalizePauseCollectionBehavior(subscription.pauseCollectionBehavior);
+}
+
+function resolvePauseResumeValue(stateLike, subscription) {
+  if (stateLike && typeof stateLike === "object" && stateLike.pauseCollectionResumesAt !== undefined) {
+    return toValidDate(stateLike.pauseCollectionResumesAt);
+  }
+  return toValidDate(subscription.pauseCollectionResumesAt);
+}
+
 function resolveSubscriptionBillability(subscription, options = {}) {
-  const asOf = toValidDate(options.asOf) || new Date();
-  const resolvedStatus = String(options.resolvedStatus || subscription.status || "canceled").toLowerCase();
+  const stateLike = options.state || null;
+  const resolvedStatus = String(
+    resolveStatusValue(
+      options.resolvedStatus !== undefined ? options.resolvedStatus : stateLike,
+      subscription.status || "canceled"
+    )
+  ).toLowerCase();
   const ledgerMrr = Math.max(0, Number(options.ledgerMrr || 0));
   const evidence = options.evidence || {};
+  const pauseCollectionBehavior = resolvePauseBehaviorValue(stateLike, subscription);
+  const pauseCollectionResumesAt = resolvePauseResumeValue(stateLike, subscription);
+  const latestCoverageEnd = resolveLatestCoverageEnd(evidence);
+  const latestInvoiceStatus =
+    String(evidence.latestInvoiceStatus || "").toLowerCase() || null;
+  const hasBillingSuspended =
+    BILLING_SUSPENDED_PAUSE_BEHAVIORS.has(pauseCollectionBehavior);
 
   if (resolvedStatus === "trialing") {
     return {
       countsTowardMrr: false,
       isAtRisk: false,
+      hasBillingSuspended: false,
       hasStaleBilling: false,
       billingState: "trialing",
       ledgerMrr,
       resolvedStatus,
+      pauseCollectionBehavior,
+      pauseCollectionResumesAt,
+      latestInvoiceStatus,
+      latestCoverageEnd,
     };
   }
 
-  if (ledgerMrr <= 0) {
+  if (resolvedStatus === "paused") {
     return {
       countsTowardMrr: false,
       isAtRisk: false,
+      hasBillingSuspended: false,
       hasStaleBilling: false,
-      billingState: "zero_mrr",
+      billingState: "paused",
       ledgerMrr,
       resolvedStatus,
+      pauseCollectionBehavior,
+      pauseCollectionResumesAt,
+      latestInvoiceStatus,
+      latestCoverageEnd,
     };
   }
 
@@ -97,10 +121,15 @@ function resolveSubscriptionBillability(subscription, options = {}) {
     return {
       countsTowardMrr: false,
       isAtRisk: false,
+      hasBillingSuspended: false,
       hasStaleBilling: false,
       billingState: "non_paying",
       ledgerMrr,
       resolvedStatus,
+      pauseCollectionBehavior,
+      pauseCollectionResumesAt,
+      latestInvoiceStatus,
+      latestCoverageEnd,
     };
   }
 
@@ -108,36 +137,60 @@ function resolveSubscriptionBillability(subscription, options = {}) {
     return {
       countsTowardMrr: false,
       isAtRisk: false,
+      hasBillingSuspended: false,
       hasStaleBilling: false,
       billingState: "unknown_status",
       ledgerMrr,
       resolvedStatus,
+      pauseCollectionBehavior,
+      pauseCollectionResumesAt,
+      latestInvoiceStatus,
+      latestCoverageEnd,
     };
   }
 
-  const cycleMs = resolveCycleMs(subscription);
-  const graceMs = resolveGraceMs(cycleMs);
-  const latestCoverageEnd = resolveLatestCoverageEnd(evidence);
-  const latestInvoiceStatus = String(evidence.latestInvoiceStatus || "").toLowerCase() || null;
-  const latestInvoiceCreatedAt = toValidDate(evidence.latestInvoiceCreatedAt);
+  if (hasBillingSuspended) {
+    return {
+      countsTowardMrr: false,
+      isAtRisk: false,
+      hasBillingSuspended: true,
+      hasStaleBilling: true,
+      billingState: "billing_suspended",
+      ledgerMrr,
+      resolvedStatus,
+      pauseCollectionBehavior,
+      pauseCollectionResumesAt,
+      latestInvoiceStatus,
+      latestCoverageEnd,
+    };
+  }
 
-  let hasStaleBilling = false;
-
-  if (latestInvoiceStatus === "draft" && latestInvoiceCreatedAt) {
-    const hasCommittedCoverage =
-      !latestCoverageEnd || latestCoverageEnd.getTime() <= latestInvoiceCreatedAt.getTime();
-    hasStaleBilling =
-      hasCommittedCoverage &&
-      asOf.getTime() > latestInvoiceCreatedAt.getTime() + Math.min(graceMs, 3 * DAY_MS);
+  if (ledgerMrr <= 0) {
+    return {
+      countsTowardMrr: false,
+      isAtRisk: resolvedStatus === "past_due",
+      hasBillingSuspended: false,
+      hasStaleBilling: false,
+      billingState: "awaiting_commit",
+      ledgerMrr,
+      resolvedStatus,
+      pauseCollectionBehavior,
+      pauseCollectionResumesAt,
+      latestInvoiceStatus,
+      latestCoverageEnd,
+    };
   }
 
   return {
-    countsTowardMrr: !hasStaleBilling,
-    isAtRisk: !hasStaleBilling && resolvedStatus === "past_due",
-    hasStaleBilling,
-    billingState: hasStaleBilling ? "stale_billing" : "billable",
+    countsTowardMrr: true,
+    isAtRisk: resolvedStatus === "past_due",
+    hasBillingSuspended: false,
+    hasStaleBilling: false,
+    billingState: resolvedStatus === "past_due" ? "at_risk" : "billable",
     ledgerMrr,
     resolvedStatus,
+    pauseCollectionBehavior,
+    pauseCollectionResumesAt,
     latestInvoiceStatus,
     latestCoverageEnd,
   };
@@ -274,12 +327,12 @@ async function loadSubscriptionBillabilityMap(
       typeof latestLedger === "number"
         ? latestLedger
         : Number(latestLedger?.newMrr || 0);
-    const resolvedStatus = statusMap.get(subscription.id) || subscription.status;
+    const state = statusMap.get(subscription.id) || null;
     billabilityMap.set(
       subscription.id,
       resolveSubscriptionBillability(subscription, {
         asOf: options.asOf,
-        resolvedStatus,
+        state,
         ledgerMrr,
         evidence: evidenceMap.get(subscription.id) || {},
       })

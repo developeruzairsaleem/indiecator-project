@@ -23,6 +23,7 @@ const {
   createMovementFromInvoice,
   detectAndCreateChurnMovement,
   isRecurringMrrPrice,
+  resolveSubscriptionPlatformId,
 } = require("./invoiceMovements");
 const { getInvoiceEffectiveDate } = require("./invoiceLedger");
 const { upsertSubscriptionFromStripe } = require("./stripeEntityResolver");
@@ -885,7 +886,9 @@ async function syncCharges(integrationId, accessToken, options = {}) {
       const tax = invoice?.tax || 0;
 
       // Extract subscription ID and billing period from invoice
-      const subscriptionPlatformId = invoice?.subscription || null;
+      let subscriptionPlatformId = invoice
+        ? resolveSubscriptionPlatformId(invoice)
+        : null;
       const periodStart = invoice?.period_start
         ? new Date(invoice.period_start * 1000)
         : null;
@@ -906,9 +909,13 @@ async function syncCharges(integrationId, accessToken, options = {}) {
               integrationId,
             },
           },
-          select: { priceId: true },
+          select: { priceId: true, subscriptionPlatformId: true },
         });
         priceId = syncedInvoice?.priceId || null;
+        subscriptionPlatformId =
+          subscriptionPlatformId ||
+          syncedInvoice?.subscriptionPlatformId ||
+          null;
       }
       // If no invoice, leave priceId as null (one-time charge, not tied to a plan)
       // DO NOT fall back to subscription.priceId - it would be the wrong (current) price!

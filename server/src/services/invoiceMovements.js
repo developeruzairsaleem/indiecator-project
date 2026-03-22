@@ -144,8 +144,6 @@ async function processAndSyncInvoice(
   const sourcePlatformId = options.sourcePlatformId || undefined;
   const subscriptionPlatformId = resolveSubscriptionPlatformId(stripeInvoice);
 
-  if (!subscriptionPlatformId) return null;
-
   let customerId = null;
   if (stripeInvoice.customer) {
     const customerResult = await ensureCustomer(
@@ -158,22 +156,24 @@ async function processAndSyncInvoice(
   }
 
   // Ensure subscription is present locally before movement classification.
-  const ensuredSubscription = await ensureSubscription(
-    integrationId,
-    subscriptionPlatformId,
-    accessToken,
-    stripeSubscriptionHint,
-    {
-      dbClient,
-      forceRefresh: forceSubscriptionRefresh,
-      ...(statusSource ? { statusSource } : {}),
-      ...(sourcePlatformId ? { sourcePlatformId } : {}),
-    }
-  );
-  if (!ensuredSubscription.subscription && ensuredSubscription.hardFailure) {
-    console.warn(
-      `[InvoiceSync] Unable to ensure subscription ${subscriptionPlatformId}: ${ensuredSubscription.reason}`
+  if (subscriptionPlatformId) {
+    const ensuredSubscription = await ensureSubscription(
+      integrationId,
+      subscriptionPlatformId,
+      accessToken,
+      stripeSubscriptionHint,
+      {
+        dbClient,
+        forceRefresh: forceSubscriptionRefresh,
+        ...(statusSource ? { statusSource } : {}),
+        ...(sourcePlatformId ? { sourcePlatformId } : {}),
+      }
     );
+    if (!ensuredSubscription.subscription && ensuredSubscription.hardFailure) {
+      console.warn(
+        `[InvoiceSync] Unable to ensure subscription ${subscriptionPlatformId}: ${ensuredSubscription.reason}`
+      );
+    }
   }
 
   const { lineItemsData, primaryPriceId, calculatedMrr } =

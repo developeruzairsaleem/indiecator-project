@@ -9,6 +9,7 @@ type CustomerStateLike = {
   isTrialing?: boolean
   isAtRisk?: boolean
   hasLedgerGap?: boolean
+  hasBillingSuspended?: boolean
   hasStaleBilling?: boolean
 }
 
@@ -65,9 +66,9 @@ function buildCustomerBadgeConfigs(
     })
   }
 
-  if (!customer.isPaying && !customer.isTrialing && customer.hasStaleBilling) {
+  if (customer.hasBillingSuspended || customer.hasStaleBilling) {
     badges.push({
-      label: 'Billing Paused',
+      label: 'Billing Suspended',
       className: 'border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300',
     })
   }

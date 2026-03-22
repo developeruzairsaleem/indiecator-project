@@ -25,6 +25,16 @@ export default function DashboardPage() {
   const { projects, isLoading: projectsLoading } = useProjects()
   const reportingCurrency = useReportingCurrency()
   const { scope, selectedProjectId, selectedIntegrationId, selectedPlanId, dateRange, getContextLabel } = useMetricsContext()
+  const drilldownScope =
+    scope === 'portfolio'
+      ? { scope: 'portfolio' as const }
+      : scope === 'project' && selectedProjectId
+        ? { scope: 'project' as const, projectId: selectedProjectId }
+        : scope === 'integration' && selectedIntegrationId
+          ? { scope: 'integration' as const, integrationId: selectedIntegrationId }
+          : scope === 'plan' && selectedPlanId
+            ? { scope: 'plan' as const, planId: selectedPlanId }
+            : undefined
   
   // Use the optimized hook that only fetches data for the current scope
   const { data: metrics, isLoading: metricsLoading } = useContextMetrics({
@@ -75,11 +85,13 @@ export default function DashboardPage() {
             </Badge>
           </div>
           <p className="text-muted-foreground mt-1">
-            {scope === 'portfolio' 
+            {scope === 'portfolio'
               ? 'Combined metrics across all your projects'
               : scope === 'project'
-              ? 'Metrics for all integrations in this project'
-              : 'Metrics for this integration'}
+                ? 'Metrics for all integrations in this project'
+                : scope === 'integration'
+                  ? 'Metrics for this integration'
+                  : 'Metrics for this plan'}
           </p>
         </div>
       </div>
@@ -122,7 +134,7 @@ export default function DashboardPage() {
                   </Button>
                 </Link>
               </div>
-              <MrrLineChart data={metrics.history} height={250} />
+              <MrrLineChart data={metrics.history} height={250} drilldownScope={drilldownScope} />
             </div>
 
             {/* MRR Movement */}
@@ -141,7 +153,14 @@ export default function DashboardPage() {
                 contractionMrr={metrics.movement.contractionMrr}
                 churnedMrr={metrics.movement.churnedMrr}
                 reactivationMrr={metrics.movement.reactivationMrr}
+                billingSuspendedMrr={metrics.movement.billingSuspendedMrr}
+                billingResumedMrr={metrics.movement.billingResumedMrr}
                 fxAdjustmentMrr={metrics.movement.fxAdjustmentMrr}
+                expansionToMrr={metrics.movement.expansionToMrr}
+                expansionFromMrr={metrics.movement.expansionFromMrr}
+                contractionToMrr={metrics.movement.contractionToMrr}
+                contractionFromMrr={metrics.movement.contractionFromMrr}
+                isPlanScope={scope === 'plan'}
               />
             </div>
           </div>

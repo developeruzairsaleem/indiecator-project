@@ -13,6 +13,10 @@ const {
 } = require("./customer-analytics-core");
 const { convertCustomerMoney } = require("./customer-analytics-money");
 const { loadSubscriptionBillabilityMap } = require("./subscription-billability");
+const {
+  getLatestStatusesAsOf,
+  buildStatusStateMap,
+} = require("./subscriptionStatusHistory");
 
 async function getLatestLedgerMrrMap(integrationIds, dbClient = prisma) {
   if (!integrationIds.length) return new Map();
@@ -31,17 +35,8 @@ async function getLatestLedgerMrrMap(integrationIds, dbClient = prisma) {
 
 async function getLatestStatusMap(integrationIds, dbClient = prisma) {
   if (!integrationIds.length) return new Map();
-
-  const rows = await dbClient.$queryRaw`
-    SELECT DISTINCT ON (h."subscriptionId")
-      h."subscriptionId",
-      h.status
-    FROM "SubscriptionStatusHistory" h
-    WHERE h."integrationId" IN (${Prisma.join(integrationIds)})
-    ORDER BY h."subscriptionId", h."effectiveAt" DESC, h."createdAt" DESC
-  `;
-
-  return new Map(rows.map((row) => [row.subscriptionId, row.status]));
+  const rows = await getLatestStatusesAsOf(integrationIds, new Date(), dbClient);
+  return buildStatusStateMap(rows);
 }
 
 async function getPlanCustomerIds(
@@ -370,6 +365,8 @@ async function projectCustomers(options = {}, dbClient = prisma) {
           platformId: true,
           priceId: true,
           status: true,
+          pauseCollectionBehavior: true,
+          pauseCollectionResumesAt: true,
           currency: true,
           mrr: true,
           interval: true,
@@ -470,7 +467,10 @@ async function projectCustomers(options = {}, dbClient = prisma) {
     customers = customers.filter((customer) => customer.status === "churned");
   } else if (stateFilter === "needs_review") {
     customers = customers.filter(
-      (customer) => customer.hasLedgerGap || customer.hasStaleBilling
+      (customer) =>
+        customer.hasLedgerGap ||
+        customer.hasBillingSuspended ||
+        customer.hasStaleBilling
     );
   }
 

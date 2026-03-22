@@ -1,13 +1,10 @@
 const prisma = require("../lib/prisma");
 const { normalizeCurrency } = require("./currency");
-
-const NON_PAYING_STATUSES = new Set([
-  "canceled",
-  "unpaid",
-  "incomplete",
-  "incomplete_expired",
-  "paused",
-]);
+const { loadSubscriptionBillabilityMap } = require("./subscription-billability");
+const {
+  getLatestStatusesAsOf,
+  buildStatusStateMap,
+} = require("./subscriptionStatusHistory");
 
 function resolveSubscriptionStatusFallback(subscription, asOf) {
   if (subscription.endedAt && subscription.endedAt <= asOf) {
@@ -71,22 +68,7 @@ async function loadStartingCohort(integrationIds, periodStart, dbClient = prisma
         currency: true,
       },
     }),
-    dbClient.subscriptionStatusHistory.findMany({
-      where: {
-        integrationId: { in: scopedIntegrationIds },
-        effectiveAt: { lte: cohortAsOf },
-      },
-      orderBy: [
-        { subscriptionId: "asc" },
-        { effectiveAt: "desc" },
-        { createdAt: "desc" },
-      ],
-      distinct: ["subscriptionId"],
-      select: {
-        subscriptionId: true,
-        status: true,
-      },
-    }),
+    getLatestStatusesAsOf(scopedIntegrationIds, cohortAsOf, dbClient),
     dbClient.subscription.findMany({
       where: {
         integrationId: { in: scopedIntegrationIds },
@@ -97,6 +79,8 @@ async function loadStartingCohort(integrationIds, periodStart, dbClient = prisma
         integrationId: true,
         currency: true,
         status: true,
+        pauseCollectionBehavior: true,
+        pauseCollectionResumesAt: true,
         createdAt: true,
         startedAt: true,
         trialStart: true,
@@ -107,23 +91,34 @@ async function loadStartingCohort(integrationIds, periodStart, dbClient = prisma
     }),
   ]);
 
-  const statusBySubscription = new Map(
-    statusRows.map((row) => [row.subscriptionId, row.status])
-  );
+  const statusBySubscription = buildStatusStateMap(statusRows);
   const latestMovementBySubscription = new Map(
     latestMovements.map((row) => [row.subscriptionId, row])
   );
+  const latestMrrBySubscription = new Map(
+    latestMovements.map((row) => [row.subscriptionId, Number(row.newMrr || 0)])
+  );
+  const billabilityBySubscription = await loadSubscriptionBillabilityMap(subscriptions, {
+    asOf: cohortAsOf,
+    dbClient,
+    ledgerMrrMap: latestMrrBySubscription,
+    statusMap: statusBySubscription,
+  });
 
   const cohortByIntegration = new Map();
 
   for (const subscription of subscriptions) {
+    const resolvedStatusEntry = statusBySubscription.get(subscription.id);
     const resolvedStatus =
-      statusBySubscription.get(subscription.id) ||
+      (typeof resolvedStatusEntry === "string"
+        ? resolvedStatusEntry
+        : resolvedStatusEntry?.status) ||
       resolveSubscriptionStatusFallback(subscription, cohortAsOf);
     const latestMovement = latestMovementBySubscription.get(subscription.id);
     const movementMrr = Number(latestMovement?.newMrr || 0);
+    const billability = billabilityBySubscription.get(subscription.id);
 
-    if (movementMrr <= 0 || NON_PAYING_STATUSES.has(resolvedStatus)) {
+    if (movementMrr <= 0 || !billability?.countsTowardMrr) {
       continue;
     }
 
@@ -273,6 +268,5 @@ module.exports = {
   calculateChurnedMrrRateForRange,
   calculateGrossMrrChurnForRange: calculateChurnedMrrRateForRange,
   loadStartingCohort,
-  NON_PAYING_STATUSES,
   resolveSubscriptionStatusFallback,
 };

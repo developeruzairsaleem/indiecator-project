@@ -119,10 +119,10 @@ function SubscriptionCard({
             </p>
           </div>
         )}
-        {subscription.hasStaleBilling && (
+        {(subscription.hasBillingSuspended || subscription.hasStaleBilling) && (
           <div className="pt-1 mt-1 border-t border-border">
             <p className="text-xs text-amber-700 dark:text-amber-300">
-              Not counted in current MRR because recent billing is staying draft/uncommitted.
+              Not counted in current MRR because Stripe `pause_collection` is set to keep invoices as draft until billing resumes.
             </p>
           </div>
         )}
@@ -237,9 +237,9 @@ export default function CustomerDetailPage() {
         </div>
       )}
 
-      {customer.hasStaleBilling && (
+      {(customer.hasBillingSuspended || customer.hasStaleBilling) && (
         <div className="p-4 rounded-lg border border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300 text-sm">
-          This customer has subscription billing that is still active in Stripe but no recent committed billing evidence. Those subscriptions are no longer counted in current MRR.
+          This customer has one or more subscriptions with Stripe billing suspended via draft-only invoice collection. Those subscriptions are excluded from committed current MRR until billing resumes.
         </div>
       )}
 
@@ -302,8 +302,8 @@ export default function CustomerDetailPage() {
                       ? 'Paying'
                       : customer.isTrialing
                         ? 'Trialing'
-                        : customer.hasStaleBilling
-                          ? 'Billing paused'
+                        : customer.hasBillingSuspended || customer.hasStaleBilling
+                          ? 'Billing suspended'
                           : customer.status === 'needs_review'
                             ? 'Needs review'
                             : 'Churned'}

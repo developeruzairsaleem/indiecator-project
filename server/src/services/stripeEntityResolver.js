@@ -284,7 +284,12 @@ async function upsertSubscriptionFromStripe(
         integrationId,
       },
     },
-    select: { id: true, status: true },
+    select: {
+      id: true,
+      status: true,
+      pauseCollectionBehavior: true,
+      pauseCollectionResumesAt: true,
+    },
   });
 
   const customerResult = await ensureCustomer(
@@ -343,6 +348,12 @@ async function upsertSubscriptionFromStripe(
   const intervalCount = primaryItem.price?.recurring?.interval_count || 1;
   const quantity = primaryItem.quantity || 1;
   const mrr = isActiveMrrStatus(stripeSub.status) ? totalMrr : 0;
+  const pauseCollectionBehavior =
+    stripeSub.pause_collection?.behavior || null;
+  const pauseCollectionResumesAt = stripeSub.pause_collection?.resumes_at
+    ? new Date(stripeSub.pause_collection.resumes_at * 1000)
+    : null;
+  const collectionMethod = stripeSub.collection_method || null;
 
   let priceId = null;
   const pricePlatformId = primaryItem.price?.id || null;
@@ -374,6 +385,9 @@ async function upsertSubscriptionFromStripe(
       intervalCount,
       quantity,
       mrr,
+      collectionMethod,
+      pauseCollectionBehavior,
+      pauseCollectionResumesAt,
       priceId,
       currentPeriodStart: stripeSub.current_period_start
         ? new Date(stripeSub.current_period_start * 1000)
@@ -402,6 +416,9 @@ async function upsertSubscriptionFromStripe(
       intervalCount,
       quantity,
       mrr,
+      collectionMethod,
+      pauseCollectionBehavior,
+      pauseCollectionResumesAt,
       currentPeriodStart: stripeSub.current_period_start
         ? new Date(stripeSub.current_period_start * 1000)
         : null,
@@ -433,12 +450,18 @@ async function upsertSubscriptionFromStripe(
     });
   } else if (
     !existingSubscription ||
-    existingSubscription.status !== subscription.status
+    existingSubscription.status !== subscription.status ||
+    (existingSubscription.pauseCollectionBehavior || null) !==
+      (subscription.pauseCollectionBehavior || null) ||
+    (existingSubscription.pauseCollectionResumesAt?.getTime() || null) !==
+      (subscription.pauseCollectionResumesAt?.getTime() || null)
   ) {
     const statusRow = await recordSubscriptionStatusTransition({
       subscriptionId: subscription.id,
       integrationId,
       status: subscription.status,
+      pauseCollectionBehavior: subscription.pauseCollectionBehavior,
+      pauseCollectionResumesAt: subscription.pauseCollectionResumesAt,
       effectiveAt: resolveSubscriptionStatusEffectiveAt(
         stripeSub,
         subscription.status,
