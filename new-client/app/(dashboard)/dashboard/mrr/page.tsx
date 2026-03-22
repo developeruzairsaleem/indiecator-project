@@ -11,7 +11,7 @@ import { MrrLineChart } from '@/components/charts/mrr-line-chart'
 import { MrrMovementChart } from '@/components/charts/mrr-movement-chart'
 import { Badge } from '@/components/ui/badge'
 import { formatMinorCurrencyCompact } from '@/lib/format-money'
-import { getStartingMrrForSnapshot } from '@/lib/mrr-math'
+import { getNetGrowth, getStartingMrrForSnapshot } from '@/lib/mrr-math'
 
 const EMPTY_HISTORY = [] as const
 
@@ -43,6 +43,7 @@ export default function MrrPage() {
   )
   const startingMrr = getStartingMrrForSnapshot(sortedHistory[0])
   const endingMrr = metrics?.summary?.mrr ?? sortedHistory[sortedHistory.length - 1]?.mrr ?? 0
+  const growth = getNetGrowth(startingMrr, endingMrr)
 
   const endingArr = endingMrr * 12
   const isPlanScope = scope === 'plan'
@@ -96,6 +97,30 @@ export default function MrrPage() {
                 subtitle={`Ending MRR ${getDateRangeLabel({ lowercase: true })}`}
                 info="Monthly Recurring Revenue is the sum of all active subscription revenue, normalized to a monthly amount."
               />
+
+              <div className="mt-4 flex flex-wrap items-center gap-3">
+                <span
+                  className={[
+                    'inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold',
+                    growth.isNewFromZero
+                      ? 'bg-sky-500/10 text-sky-700'
+                      : growth.delta > 0
+                        ? 'bg-emerald-500/10 text-emerald-700'
+                        : growth.delta < 0
+                          ? 'bg-red-500/10 text-red-700'
+                          : 'bg-muted text-muted-foreground',
+                  ].join(' ')}
+                >
+                  {growth.isNewFromZero
+                    ? 'New in range'
+                    : growth.percent === null
+                      ? '0.0%'
+                      : `${growth.delta > 0 ? '+' : growth.delta < 0 ? '' : ''}${growth.percent.toFixed(1)}%`}
+                </span>
+                <p className="text-sm text-muted-foreground">
+                  {`${growth.delta > 0 ? '+' : growth.delta < 0 ? '-' : ''}${formatMinorCurrencyCompact(Math.abs(growth.delta), reportingCurrency)} net change from ${formatMinorCurrencyCompact(startingMrr, reportingCurrency)} starting MRR`}
+                </p>
+              </div>
               
               {/* Mini stats */}
               <div className="mt-6 pt-6 border-t border-border">

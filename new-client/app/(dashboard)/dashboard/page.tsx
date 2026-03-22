@@ -1,5 +1,6 @@
 'use client'
 
+import { useMemo } from 'react'
 import Link from 'next/link'
 import { useProjects } from '@/lib/hooks/use-projects'
 import { useMetricsContext } from '@/lib/context/metrics-context'
@@ -9,10 +10,11 @@ import { MetricsCard } from '@/components/dashboard/metrics-card'
 import { CreateProjectCard } from '@/components/onboarding/create-project-card'
 import { MrrMovementSummary } from '@/components/dashboard/mrr-formula-bar'
 import { MrrLineChart } from '@/components/charts/mrr-line-chart'
-import { formatMinorCurrency } from '@/lib/format-money'
+import { formatMinorCurrency, formatMinorCurrencyCompact } from '@/lib/format-money'
 import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
+import { getNetGrowth, getStartingMrrForSnapshot } from '@/lib/mrr-math'
 import { 
   FolderPlus, 
   TrendingUp, 
@@ -84,7 +86,7 @@ function OverviewSkeleton({ quickLinkCount = 3 }: { quickLinkCount?: number }) {
 export default function DashboardPage() {
   const { projects, isLoading: projectsLoading } = useProjects()
   const reportingCurrency = useReportingCurrency()
-  const { scope, selectedProjectId, selectedIntegrationId, selectedPlanId, dateRange, getContextLabel } = useMetricsContext()
+  const { scope, selectedProjectId, selectedIntegrationId, selectedPlanId, dateRange, getContextLabel, getDateRangeLabel } = useMetricsContext()
   const drilldownScope =
     scope === 'portfolio'
       ? { scope: 'portfolio' as const }
@@ -108,6 +110,13 @@ export default function DashboardPage() {
   const hasProjects = projects.length > 0
   const hasIntegrations = projects.some(p => p.integrations?.length > 0)
   const hasMetrics = metrics && metrics.summary
+  const sortedHistory = useMemo(
+    () => [...(metrics?.history ?? [])].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()),
+    [metrics?.history]
+  )
+  const startingMrr = getStartingMrrForSnapshot(sortedHistory[0])
+  const endingMrr = metrics?.summary?.mrr ?? sortedHistory[sortedHistory.length - 1]?.mrr ?? 0
+  const growth = getNetGrowth(startingMrr, endingMrr)
   const quickLinks = [
     {
       href: '/dashboard/mrr',
@@ -219,13 +228,38 @@ export default function DashboardPage() {
           <div className="grid gap-6 lg:grid-cols-3">
             {/* MRR Chart */}
             <div className="lg:col-span-2 p-6 bg-card border border-border rounded-lg">
-              <div className="flex items-center justify-between mb-4">
-                <h3 className="font-bold">MRR Trend</h3>
-                <Link href="/dashboard/mrr">
-                  <Button variant="ghost" size="sm" className="text-xs">
-                    View Details <ChevronRight className="h-3 w-3 ml-1" />
-                  </Button>
-                </Link>
+              <div className="mb-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-bold">MRR Trend</h3>
+                  <Link href="/dashboard/mrr">
+                    <Button variant="ghost" size="sm" className="text-xs">
+                      View Details <ChevronRight className="h-3 w-3 ml-1" />
+                    </Button>
+                  </Link>
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  <span
+                    className={[
+                      'inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold',
+                      growth.isNewFromZero
+                        ? 'bg-sky-500/10 text-sky-700'
+                        : growth.delta > 0
+                          ? 'bg-emerald-500/10 text-emerald-700'
+                          : growth.delta < 0
+                            ? 'bg-red-500/10 text-red-700'
+                            : 'bg-muted text-muted-foreground',
+                    ].join(' ')}
+                  >
+                    {growth.isNewFromZero
+                      ? 'New in range'
+                      : growth.percent === null
+                        ? '0.0%'
+                        : `${growth.delta > 0 ? '+' : growth.delta < 0 ? '' : ''}${growth.percent.toFixed(1)}%`}
+                  </span>
+                  <p className="text-sm text-muted-foreground">
+                    {`${growth.delta > 0 ? '+' : growth.delta < 0 ? '-' : ''}${formatMinorCurrencyCompact(Math.abs(growth.delta), reportingCurrency)} from ${formatMinorCurrencyCompact(startingMrr, reportingCurrency)} starting MRR ${getDateRangeLabel({ lowercase: true })}`}
+                  </p>
+                </div>
               </div>
               <MrrLineChart data={metrics.history} height={250} drilldownScope={drilldownScope} />
             </div>
