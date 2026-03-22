@@ -17,9 +17,69 @@ import {
   FolderPlus, 
   TrendingUp, 
   ChevronRight,
-  Loader2,
   BarChart3
 } from 'lucide-react'
+
+function OverviewSkeleton({ quickLinkCount = 3 }: { quickLinkCount?: number }) {
+  return (
+    <div className="space-y-6">
+      <div className="space-y-2">
+        <div className="h-8 w-32 rounded bg-muted animate-pulse" />
+        <div className="h-4 w-64 rounded bg-muted animate-pulse" />
+      </div>
+
+      <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+        {['Monthly Recurring Revenue', 'Annual Run Rate', 'Active Customers'].map((title) => (
+          <MetricsCard
+            key={title}
+            title={title}
+            value={0}
+            loading={true}
+          />
+        ))}
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-3">
+        <div className="lg:col-span-2 rounded-lg border border-border bg-card p-6">
+          <div className="mb-4 flex items-center justify-between">
+            <div className="h-6 w-24 rounded bg-muted animate-pulse" />
+            <div className="h-8 w-24 rounded bg-muted animate-pulse" />
+          </div>
+          <div className="h-[250px] rounded bg-muted animate-pulse" />
+        </div>
+
+        <div className="rounded-lg border border-border bg-card p-6">
+          <div className="mb-4 flex items-center justify-between">
+            <div className="h-6 w-28 rounded bg-muted animate-pulse" />
+            <div className="h-8 w-20 rounded bg-muted animate-pulse" />
+          </div>
+          <div className="space-y-3">
+            {Array.from({ length: 6 }).map((_, index) => (
+              <div key={index} className="flex items-center justify-between">
+                <div className="h-4 w-24 rounded bg-muted animate-pulse" />
+                <div className="h-4 w-16 rounded bg-muted animate-pulse" />
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div className={`grid gap-4 md:grid-cols-2 ${quickLinkCount >= 3 ? 'lg:grid-cols-3' : 'lg:grid-cols-2'}`}>
+        {Array.from({ length: quickLinkCount }).map((_, index) => (
+          <div key={index} className="rounded-lg border border-border bg-card p-4">
+            <div className="flex items-center gap-3">
+              <div className="h-10 w-10 rounded-lg bg-muted animate-pulse" />
+              <div className="space-y-2">
+                <div className="h-4 w-28 rounded bg-muted animate-pulse" />
+                <div className="h-3 w-24 rounded bg-muted animate-pulse" />
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
 
 export default function DashboardPage() {
   const { projects, isLoading: projectsLoading } = useProjects()
@@ -37,7 +97,7 @@ export default function DashboardPage() {
             : undefined
   
   // Use the optimized hook that only fetches data for the current scope
-  const { data: metrics, isLoading: metricsLoading } = useContextMetrics({
+  const { data: metrics, isLoading: metricsLoading, error: metricsError } = useContextMetrics({
     scope,
     projectId: selectedProjectId,
     integrationId: selectedIntegrationId,
@@ -48,6 +108,37 @@ export default function DashboardPage() {
   const hasProjects = projects.length > 0
   const hasIntegrations = projects.some(p => p.integrations?.length > 0)
   const hasMetrics = metrics && metrics.summary
+  const quickLinks = [
+    {
+      href: '/dashboard/mrr',
+      title: 'MRR Analytics',
+      description: 'Detailed breakdown',
+      icon: TrendingUp,
+      iconWrapperClassName: 'bg-primary/10',
+      iconClassName: 'text-primary',
+      cardClassName: 'bg-card hover:border-primary/50 hover:bg-primary/5',
+    },
+    {
+      href: '/dashboard/customers',
+      title: 'Customers',
+      description: 'View all customers',
+      icon: BarChart3,
+      iconWrapperClassName: 'bg-blue-500/10',
+      iconClassName: 'text-blue-500',
+      cardClassName: 'bg-card hover:border-primary/50 hover:bg-primary/5',
+    },
+    ...(scope === 'portfolio'
+      ? [{
+          href: '/dashboard/projects/new',
+          title: 'Add Project',
+          description: 'Connect new source',
+          icon: FolderPlus,
+          iconWrapperClassName: 'bg-muted',
+          iconClassName: 'text-muted-foreground',
+          cardClassName: 'border-dashed hover:border-primary/50 hover:bg-primary/5',
+        }]
+      : []),
+  ]
 
   // Show onboarding if no projects
   if (!projectsLoading && !hasProjects) {
@@ -66,10 +157,20 @@ export default function DashboardPage() {
 
   // Show loading state
   if (projectsLoading) {
+    return <OverviewSkeleton quickLinkCount={quickLinks.length} />
+  }
+
+  if (hasProjects && hasIntegrations && (metricsLoading || (!hasMetrics && !metricsError))) {
+    return <OverviewSkeleton quickLinkCount={quickLinks.length} />
+  }
+
+  if (metricsError) {
     return (
-      <div className="flex items-center justify-center py-24">
-        <Loader2 className="h-8 w-8 animate-spin text-primary" />
-      </div>
+      <EmptyState
+        icon={TrendingUp}
+        title="Unable to load overview"
+        description={metricsError.message}
+      />
     )
   }
 
@@ -99,26 +200,18 @@ export default function DashboardPage() {
       {/* Metrics Cards */}
       {hasMetrics ? (
         <>
-          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
             <MetricsCard
               title="Monthly Recurring Revenue"
               value={formatMinorCurrency(metrics.summary.mrr, reportingCurrency)}
-              loading={metricsLoading}
             />
             <MetricsCard
               title="Annual Run Rate"
               value={formatMinorCurrency(metrics.summary.arr, reportingCurrency)}
-              loading={metricsLoading}
             />
             <MetricsCard
               title="Active Customers"
               value={metrics.summary.activeCustomers}
-              loading={metricsLoading}
-            />
-            <MetricsCard
-              title="MRR Churn Rate"
-              value={`${metrics.summary.churnRate.toFixed(1)}%`}
-              loading={metricsLoading}
             />
           </div>
 
@@ -166,53 +259,28 @@ export default function DashboardPage() {
           </div>
 
           {/* Quick Links */}
-          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
-            <Link 
-              href="/dashboard/mrr"
-              className="p-4 bg-card border border-border rounded-lg hover:border-primary/50 hover:bg-primary/5 transition-colors"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-lg bg-primary/10 flex items-center justify-center">
-                  <TrendingUp className="h-5 w-5 text-primary" />
-                </div>
-                <div>
-                  <p className="font-medium">MRR Analytics</p>
-                  <p className="text-xs text-muted-foreground">Detailed breakdown</p>
-                </div>
-              </div>
-            </Link>
-            
-            <Link 
-              href="/dashboard/customers"
-              className="p-4 bg-card border border-border rounded-lg hover:border-primary/50 hover:bg-primary/5 transition-colors"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-lg bg-blue-500/10 flex items-center justify-center">
-                  <BarChart3 className="h-5 w-5 text-blue-500" />
-                </div>
-                <div>
-                  <p className="font-medium">Customers</p>
-                  <p className="text-xs text-muted-foreground">View all customers</p>
-                </div>
-              </div>
-            </Link>
-            
-            {scope === 'portfolio' && (
-              <Link 
-                href="/dashboard/projects/new"
-                className="p-4 border border-dashed border-border rounded-lg hover:border-primary/50 hover:bg-primary/5 transition-colors"
-              >
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-lg bg-muted flex items-center justify-center">
-                    <FolderPlus className="h-5 w-5 text-muted-foreground" />
+          <div className={`grid gap-4 md:grid-cols-2 ${quickLinks.length >= 3 ? 'lg:grid-cols-3' : 'lg:grid-cols-2'}`}>
+            {quickLinks.map((quickLink) => {
+              const Icon = quickLink.icon
+
+              return (
+                <Link
+                  key={quickLink.href}
+                  href={quickLink.href}
+                  className={`block h-full rounded-lg border border-border p-4 transition-colors ${quickLink.cardClassName}`}
+                >
+                  <div className="flex h-full items-center gap-3">
+                    <div className={`flex h-10 w-10 items-center justify-center rounded-lg ${quickLink.iconWrapperClassName}`}>
+                      <Icon className={`h-5 w-5 ${quickLink.iconClassName}`} />
+                    </div>
+                    <div>
+                      <p className="font-medium">{quickLink.title}</p>
+                      <p className="text-xs text-muted-foreground">{quickLink.description}</p>
+                    </div>
                   </div>
-                  <div>
-                    <p className="font-medium">Add Project</p>
-                    <p className="text-xs text-muted-foreground">Connect new source</p>
-                  </div>
-                </div>
-              </Link>
-            )}
+                </Link>
+              )
+            })}
           </div>
         </>
       ) : hasProjects && !hasIntegrations ? (
@@ -226,19 +294,7 @@ export default function DashboardPage() {
             href: `/dashboard/projects/${projects[0]?.id}/integrations/connect`,
           }}
         />
-      ) : (
-        // Loading or no data yet
-        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
-          {[...Array(4)].map((_, i) => (
-            <MetricsCard
-              key={i}
-              title="Loading..."
-              value={0}
-              loading={true}
-            />
-          ))}
-        </div>
-      )}
+      ) : null}
     </div>
   )
 }

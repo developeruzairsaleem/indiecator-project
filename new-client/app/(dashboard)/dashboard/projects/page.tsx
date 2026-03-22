@@ -11,7 +11,7 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
-import { AlertCircle, CheckCircle2, ExternalLink, FolderPlus, Loader2, Plus, RefreshCw } from 'lucide-react'
+import { AlertCircle, CheckCircle2, ExternalLink, FolderPlus, Loader2, Plus } from 'lucide-react'
 
 const integrationCatalog = [
   { id: 'stripe', label: 'Stripe', available: true },
@@ -19,10 +19,6 @@ const integrationCatalog = [
   { id: 'lemonsqueezy', label: 'LemonSqueezy', available: false },
   { id: 'shopify', label: 'Shopify', available: false },
 ]
-
-function formatProvider(provider: string) {
-  return provider.charAt(0).toUpperCase() + provider.slice(1)
-}
 
 function getIntegrationState(status: string | null) {
   if (status === 'in_progress' || status === 'pending') {
@@ -137,10 +133,6 @@ export default function ProjectsPage() {
         <div className="flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
           <div className="max-w-2xl">
             <h1 className="text-2xl font-bold tracking-tight">Projects</h1>
-            <p className="mt-2 text-muted-foreground">
-              Keep this page simple: create a project, see which integrations are connected inside each one,
-              connect Stripe directly from here, and jump straight to the integration page when a backfill is running.
-            </p>
           </div>
 
           <form onSubmit={handleCreateProject} className="flex w-full max-w-xl flex-col gap-3 sm:flex-row">
@@ -184,9 +176,6 @@ export default function ProjectsPage() {
         <div className="space-y-4">
           {sortedProjects.map((project) => {
             const stripeConnected = project.integrations.some((integration) => integration.provider === 'stripe' && integration.isActive)
-            const runningIntegration = project.integrations.find(
-              (integration) => integration.lastSyncStatus === 'in_progress' || integration.lastSyncStatus === 'pending'
-            )
 
             return (
               <Card key={project.id} className="border-border/80">
@@ -207,12 +196,6 @@ export default function ProjectsPage() {
                     </div>
 
                     <div className="flex flex-wrap gap-2">
-                      <Link href={`/dashboard/projects/${project.id}`}>
-                        <Button variant="outline" size="sm">Open Project</Button>
-                      </Link>
-                      <Link href={`/dashboard/projects/${project.id}/integrations`}>
-                        <Button variant="outline" size="sm">Manage Integrations</Button>
-                      </Link>
                       <Button
                         size="sm"
                         disabled={stripeConnected || connectingProjectId === project.id}
@@ -229,23 +212,6 @@ export default function ProjectsPage() {
                       </Button>
                     </div>
                   </div>
-
-                  {runningIntegration ? (
-                    <div className="flex flex-col gap-3 rounded-lg border border-primary/20 bg-primary/5 px-4 py-4 md:flex-row md:items-center md:justify-between">
-                      <div>
-                        <p className="font-medium">{formatProvider(runningIntegration.provider)} backfill is running</p>
-                        <p className="text-sm text-muted-foreground">
-                          Open the integration page to see the full backfill progress and synced counts.
-                        </p>
-                      </div>
-                      <Link href={`/dashboard/projects/${project.id}/integrations/${runningIntegration.id}`}>
-                        <Button size="sm">
-                          <RefreshCw className="mr-2 h-4 w-4" />
-                          View Backfill Progress
-                        </Button>
-                      </Link>
-                    </div>
-                  ) : null}
                 </CardHeader>
 
                 <CardContent>
@@ -282,10 +248,10 @@ export default function ProjectsPage() {
                           </div>
 
                           <div className="flex flex-wrap gap-2">
-                            {connectedIntegration && (connectedIntegration.lastSyncStatus === 'in_progress' || connectedIntegration.lastSyncStatus === 'pending' || connectedIntegration.lastSyncStatus === 'failed') ? (
+                            {connectedIntegration && (connectedIntegration.lastSyncStatus === 'in_progress' || connectedIntegration.lastSyncStatus === 'pending') ? (
                               <Link href={`/dashboard/projects/${project.id}/integrations/${connectedIntegration.id}`}>
                                 <Button variant="outline" size="sm">
-                                  {connectedIntegration.lastSyncStatus === 'failed' ? 'Open Tracking' : 'Track Backfill'}
+                                  Track Backfill
                                 </Button>
                               </Link>
                             ) : provider.id === 'stripe' ? (
