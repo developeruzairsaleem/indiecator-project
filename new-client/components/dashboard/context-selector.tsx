@@ -15,6 +15,7 @@ import {
 import { DateRangePicker } from '@/components/dashboard/date-range-picker'
 import { useMetricsContext } from '@/lib/context/metrics-context'
 import { useAvailablePlans } from '@/lib/hooks/use-metrics'
+import type { Plan } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { formatMinorCurrencyCompact } from '@/lib/format-money'
 import { useReportingCurrency } from '@/lib/hooks/use-reporting-currency'
@@ -33,12 +34,96 @@ type IntegrationOption = {
   projectName: string
 }
 
+type PlanGroup = {
+  integrationKey: string
+  integrationLabel: string
+  itemsByCadence: Array<{
+    key: string
+    label: string
+    items: Plan[]
+  }>
+}
+
 function formatProvider(provider: string) {
   return provider.charAt(0).toUpperCase() + provider.slice(1)
 }
 
 function formatPlanMrr(amount: number, currency: string) {
   return formatMinorCurrencyCompact(amount, currency)
+}
+
+function formatPlanInterval(interval: string | null | undefined) {
+  switch ((interval || '').toLowerCase()) {
+    case 'month':
+      return 'Monthly'
+    case 'year':
+      return 'Yearly'
+    case 'week':
+      return 'Weekly'
+    case 'day':
+      return 'Daily'
+    default:
+      return interval ? `${interval.charAt(0).toUpperCase()}${interval.slice(1)}` : 'Recurring'
+  }
+}
+
+function formatPlanCadenceGroupLabel(interval: string | null | undefined) {
+  switch ((interval || '').toLowerCase()) {
+    case 'month':
+      return 'Monthlies'
+    case 'year':
+      return 'Yearlies'
+    case 'week':
+      return 'Weeklies'
+    case 'day':
+      return 'Dailies'
+    default:
+      return 'Other cadences'
+  }
+}
+
+function getPlanCadenceOrder(interval: string | null | undefined) {
+  switch ((interval || '').toLowerCase()) {
+    case 'month':
+      return 0
+    case 'year':
+      return 1
+    case 'week':
+      return 2
+    case 'day':
+      return 3
+    default:
+      return 4
+  }
+}
+
+function PlanCadenceBadge({ interval }: { interval: string | null | undefined }) {
+  const label = formatPlanInterval(interval)
+  const tone = (() => {
+    switch ((interval || '').toLowerCase()) {
+      case 'month':
+        return 'border-blue-200 bg-blue-500/10 text-blue-700 dark:border-blue-900/60 dark:bg-blue-500/15 dark:text-blue-300'
+      case 'year':
+        return 'border-violet-200 bg-violet-500/10 text-violet-700 dark:border-violet-900/60 dark:bg-violet-500/15 dark:text-violet-300'
+      case 'week':
+        return 'border-teal-200 bg-teal-500/10 text-teal-700 dark:border-teal-900/60 dark:bg-teal-500/15 dark:text-teal-300'
+      case 'day':
+        return 'border-amber-200 bg-amber-500/10 text-amber-700 dark:border-amber-900/60 dark:bg-amber-500/15 dark:text-amber-300'
+      default:
+        return 'border-border bg-muted text-muted-foreground'
+    }
+  })()
+
+  return (
+    <span
+      className={cn(
+        'inline-flex shrink-0 items-center rounded-md border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.12em]',
+        tone
+      )}
+    >
+      {label}
+    </span>
+  )
 }
 
 function FilterButton({
@@ -52,7 +137,7 @@ function FilterButton({
 }: {
   icon: React.ReactNode
   title: string
-  value: string
+  value: React.ReactNode
   isActive: boolean
   isOpen: boolean
   onToggle: () => void
@@ -85,7 +170,7 @@ function FilterButton({
         <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-muted-foreground">
           {title}
         </p>
-        <p className="truncate text-sm font-medium text-foreground">{value}</p>
+        <div className="min-w-0 text-sm font-medium text-foreground">{value}</div>
       </div>
       <div className="flex items-center gap-1 shrink-0">
         {isActive && onClear && (
@@ -152,8 +237,8 @@ function MenuItem({
 }: {
   active?: boolean
   onClick: () => void
-  title: string
-  subtitle?: string | null
+  title: React.ReactNode
+  subtitle?: React.ReactNode
   leading?: React.ReactNode
   trailing?: React.ReactNode
 }) {
@@ -168,7 +253,7 @@ function MenuItem({
     >
       {leading && <div className="shrink-0">{leading}</div>}
       <div className="min-w-0 flex-1">
-        <div className="truncate text-sm font-medium">{title}</div>
+        <div className="text-sm font-medium">{title}</div>
         {subtitle ? (
           <div className="truncate text-xs text-muted-foreground">{subtitle}</div>
         ) : null}
@@ -253,26 +338,48 @@ export function ContextSelector({ className }: ContextSelectorProps) {
     return Array.from(groups.values())
   }, [selectedProjectId, visibleIntegrations])
 
-  const groupedPlans = useMemo(() => {
-    const groups = new Map<string, { label: string; items: typeof plans }>()
+  const groupedPlans = useMemo<PlanGroup[]>(() => {
+    const groups = new Map<
+      string,
+      {
+        integrationLabel: string
+        cadenceMap: Map<string, { label: string; order: number; items: Plan[] }>
+      }
+    >()
 
     for (const plan of visiblePlans) {
-      const label = selectedIntegrationId
-        ? 'Plans'
-        : `${plan.projectName || 'Unknown project'} · ${plan.integrationProvider ? formatProvider(plan.integrationProvider) : 'Integration'}`
-      const key = selectedIntegrationId
-        ? 'current-integration'
-        : `${plan.projectId || 'project'}:${plan.integrationId || 'integration'}`
+      const integrationKey = `${plan.projectId || 'project'}:${plan.integrationId || 'integration'}`
+      const integrationLabel = `${plan.integrationProvider ? formatProvider(plan.integrationProvider) : 'Integration'}${plan.projectName ? ` · ${plan.projectName}` : ''}`
 
-      if (!groups.has(key)) {
-        groups.set(key, { label, items: [] })
+      if (!groups.has(integrationKey)) {
+        groups.set(integrationKey, {
+          integrationLabel,
+          cadenceMap: new Map(),
+        })
       }
 
-      groups.get(key)?.items.push(plan)
+      const group = groups.get(integrationKey)!
+      const cadenceKey = (plan.interval || 'other').toLowerCase()
+
+      if (!group.cadenceMap.has(cadenceKey)) {
+        group.cadenceMap.set(cadenceKey, {
+          label: formatPlanCadenceGroupLabel(plan.interval),
+          order: getPlanCadenceOrder(plan.interval),
+          items: [],
+        })
+      }
+
+      group.cadenceMap.get(cadenceKey)?.items.push(plan)
     }
 
-    return Array.from(groups.values())
-  }, [selectedIntegrationId, visiblePlans])
+    return Array.from(groups.entries()).map(([integrationKey, group]) => ({
+      integrationKey,
+      integrationLabel: group.integrationLabel,
+      itemsByCadence: Array.from(group.cadenceMap.entries())
+        .map(([key, value]) => ({ key, ...value }))
+        .sort((left, right) => left.order - right.order),
+    }))
+  }, [visiblePlans])
 
   const projectLabel = selectedProject?.name || 'All projects'
   const integrationLabel = selectedIntegration
@@ -280,7 +387,14 @@ export function ContextSelector({ className }: ContextSelectorProps) {
     : selectedProject
       ? 'All integrations'
       : 'Any integration'
-  const planLabel = selectedPlan?.name || (selectedIntegration ? 'All plans' : 'All workspace plans')
+  const planLabel = selectedPlan ? (
+    <div className="flex min-w-0 items-center gap-2">
+      <span className="truncate">{selectedPlan.name}</span>
+      <PlanCadenceBadge interval={selectedPlan.interval} />
+    </div>
+  ) : (
+    <span className="truncate">{selectedIntegration ? 'All plans' : 'All workspace plans'}</span>
+  )
 
   function closeDropdowns() {
     setOpenFilter(null)
@@ -340,7 +454,7 @@ export function ContextSelector({ className }: ContextSelectorProps) {
     setSelectedProjectId(plan.projectId || null)
     setSelectedIntegrationId(plan.integrationId || null)
     setSelectedPlanId(plan.id)
-    setSelectedPlanName(plan.name)
+    setSelectedPlanName(`${plan.name} · ${formatPlanInterval(plan.interval)}`)
     closeDropdowns()
   }
 
@@ -565,29 +679,40 @@ export function ContextSelector({ className }: ContextSelectorProps) {
                   </p>
                 ) : (
                   groupedPlans.map((group) => (
-                    <div key={group.label}>
-                      <MenuSectionTitle>{group.label}</MenuSectionTitle>
-                      {group.items.map((plan) => (
-                        <MenuItem
-                          key={plan.id}
-                          active={selectedPlanId === plan.id}
-                          onClick={() => handlePlanSelect(plan)}
-                          title={plan.name}
-                          subtitle={[
-                            plan.productName && plan.productName !== plan.name ? plan.productName : null,
-                            `${formatPlanMrr(plan.mrr, reportingCurrency)} MRR`,
-                            `${plan.subscriptionCount} sub${plan.subscriptionCount === 1 ? '' : 's'}`,
-                            plan.isActive === false ? 'Archived' : null,
-                          ]
-                            .filter(Boolean)
-                            .join(' · ')}
-                          leading={
-                            <div className="rounded-lg border border-border bg-muted/60 p-1.5 text-muted-foreground">
-                              <Package className="h-4 w-4" />
-                            </div>
-                          }
-                        />
-                      ))}
+                    <div key={group.integrationKey}>
+                      <MenuSectionTitle>{group.integrationLabel}</MenuSectionTitle>
+                      <div className="space-y-2">
+                        {group.itemsByCadence.map((cadenceGroup) => (
+                          <div key={`${group.integrationKey}:${cadenceGroup.key}`}>
+                            {cadenceGroup.items.map((plan) => (
+                              <MenuItem
+                                key={plan.id}
+                                active={selectedPlanId === plan.id}
+                                onClick={() => handlePlanSelect(plan)}
+                                title={
+                                  <div className="flex min-w-0 items-center gap-2">
+                                    <span className="truncate">{plan.name}</span>
+                                    <PlanCadenceBadge interval={plan.interval} />
+                                  </div>
+                                }
+                                subtitle={[
+                                  plan.productName && plan.productName !== plan.name ? plan.productName : null,
+                                  `${formatPlanMrr(plan.mrr, reportingCurrency)} MRR`,
+                                  `${plan.subscriptionCount} sub${plan.subscriptionCount === 1 ? '' : 's'}`,
+                                  plan.isActive === false ? 'Archived' : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                                leading={
+                                  <div className="rounded-lg border border-border bg-muted/60 p-1.5 text-muted-foreground">
+                                    <Package className="h-4 w-4" />
+                                  </div>
+                                }
+                              />
+                            ))}
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   ))
                 )}

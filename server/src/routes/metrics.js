@@ -34,6 +34,7 @@ const {
   getMovementDrilldown,
   getFxDrilldown,
 } = require("../services/metricsDrilldown");
+const { getCashflowDrilldown } = require("../services/cashflowDrilldown");
 const {
   getUserIntegrationIds,
   emptyMetricsResponse,
@@ -134,6 +135,7 @@ registerCashflowRoutes(router, {
   buildMonthlyCashflow,
   buildSubscriptionIntervalMap,
   buildReportingHistoryFromPlanSnapshots,
+  getCashflowDrilldown,
 });
 
 registerArpuRoutes(router, {

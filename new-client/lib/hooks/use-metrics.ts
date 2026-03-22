@@ -491,6 +491,7 @@ interface CashflowBreakdownData {
     yearlyGross: number
     monthlyGross: number
     onetimeGross: number
+    grossRevenue?: number
     fees: number
     refunds: number
     netCash: number
@@ -511,6 +512,7 @@ export function useCashflowBreakdown({
   planId,
   dateRange = '1y',
 }: UseCashflowBreakdownParams): UseCashflowBreakdownReturn {
+  const reportingCurrency = useReportingCurrency()
   const [data, setData] = useState<CashflowBreakdownData | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
@@ -574,7 +576,7 @@ export function useCashflowBreakdown({
 
   useEffect(() => {
     fetchData()
-  }, [fetchData])
+  }, [fetchData, reportingCurrency])
 
   return {
     data,

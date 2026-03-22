@@ -10,7 +10,13 @@ function registerCashflowRoutes(router, deps) {
     buildMonthlyCashflow,
     buildSubscriptionIntervalMap,
     buildReportingHistoryFromPlanSnapshots,
+    getCashflowDrilldown,
   } = deps;
+
+  async function sendCashflowDrilldown(res, context) {
+    const result = await getCashflowDrilldown(context, prisma);
+    res.json(result);
+  }
 
   router.get("/portfolio/cashflow-breakdown", authMiddleware, async (req, res) => {
     try {
@@ -45,6 +51,33 @@ function registerCashflowRoutes(router, deps) {
     } catch (error) {
       console.error("[API] Error fetching portfolio cashflow breakdown:", error);
       res.status(500).json({ error: "Failed to fetch cashflow breakdown" });
+    }
+  });
+
+  router.get("/portfolio/cashflow-drilldown", authMiddleware, async (req, res) => {
+    try {
+      const integrationIds = await getUserIntegrationIds(req.user.id);
+      const reportingCurrency = req.user.reportingCurrency || "USD";
+
+      if (integrationIds.length === 0) {
+        return sendCashflowDrilldown(res, {
+          integrationIds: [],
+          reportingCurrency,
+          start: new Date(),
+          end: new Date(),
+        });
+      }
+
+      const { start, end } = await resolveDateRangeFromQuery(req.query, integrationIds);
+      return sendCashflowDrilldown(res, {
+        integrationIds,
+        reportingCurrency,
+        start,
+        end,
+      });
+    } catch (error) {
+      console.error("[API] Error fetching portfolio cashflow drilldown:", error);
+      res.status(500).json({ error: "Failed to fetch cashflow drilldown" });
     }
   });
 
@@ -99,6 +132,39 @@ function registerCashflowRoutes(router, deps) {
     }
   });
 
+  router.get("/project/:projectId/cashflow-drilldown", authMiddleware, async (req, res) => {
+    const { projectId } = req.params;
+
+    try {
+      const reportingCurrency = req.user.reportingCurrency || "USD";
+      const project = await prisma.project.findFirst({
+        where: { id: projectId, userId: req.user.id },
+        include: {
+          integrations: {
+            where: { isActive: true },
+            select: { id: true },
+          },
+        },
+      });
+
+      if (!project) {
+        return res.status(404).json({ error: "Project not found" });
+      }
+
+      const integrationIds = project.integrations.map((integration) => integration.id);
+      const { start, end } = await resolveDateRangeFromQuery(req.query, integrationIds);
+      return sendCashflowDrilldown(res, {
+        integrationIds,
+        reportingCurrency,
+        start,
+        end,
+      });
+    } catch (error) {
+      console.error("[API] Error fetching project cashflow drilldown:", error);
+      res.status(500).json({ error: "Failed to fetch cashflow drilldown" });
+    }
+  });
+
   router.get("/integration/:integrationId/cashflow-breakdown", authMiddleware, async (req, res) => {
     const { integrationId } = req.params;
 
@@ -134,6 +200,35 @@ function registerCashflowRoutes(router, deps) {
     } catch (error) {
       console.error("[API] Error fetching integration cashflow breakdown:", error);
       res.status(500).json({ error: "Failed to fetch cashflow breakdown" });
+    }
+  });
+
+  router.get("/integration/:integrationId/cashflow-drilldown", authMiddleware, async (req, res) => {
+    const { integrationId } = req.params;
+
+    try {
+      const reportingCurrency = req.user.reportingCurrency || "USD";
+      const integration = await prisma.integration.findFirst({
+        where: { id: integrationId },
+        include: {
+          project: { select: { userId: true } },
+        },
+      });
+
+      if (!integration || integration.project.userId !== req.user.id) {
+        return res.status(404).json({ error: "Integration not found" });
+      }
+
+      const { start, end } = await resolveDateRangeFromQuery(req.query, [integrationId]);
+      return sendCashflowDrilldown(res, {
+        integrationIds: [integrationId],
+        reportingCurrency,
+        start,
+        end,
+      });
+    } catch (error) {
+      console.error("[API] Error fetching integration cashflow drilldown:", error);
+      res.status(500).json({ error: "Failed to fetch cashflow drilldown" });
     }
   });
 
@@ -206,6 +301,43 @@ function registerCashflowRoutes(router, deps) {
     } catch (error) {
       console.error("[API] Error fetching plan cashflow breakdown:", error);
       res.status(500).json({ error: "Failed to fetch cashflow breakdown" });
+    }
+  });
+
+  router.get("/plan/:planId/cashflow-drilldown", authMiddleware, async (req, res) => {
+    const { planId } = req.params;
+
+    res.set("Cache-Control", "no-store, no-cache, must-revalidate");
+    res.set("Pragma", "no-cache");
+
+    try {
+      const reportingCurrency = req.user.reportingCurrency || "USD";
+      const price = await prisma.price.findFirst({
+        where: { id: planId },
+        include: {
+          integration: {
+            include: {
+              project: { select: { userId: true } },
+            },
+          },
+        },
+      });
+
+      if (!price || price.integration.project.userId !== req.user.id) {
+        return res.status(404).json({ error: "Plan not found" });
+      }
+
+      const { start, end } = await resolveDateRangeFromQuery(req.query, [price.integrationId]);
+      return sendCashflowDrilldown(res, {
+        integrationIds: [price.integrationId],
+        reportingCurrency,
+        start,
+        end,
+        priceId: price.id,
+      });
+    } catch (error) {
+      console.error("[API] Error fetching plan cashflow drilldown:", error);
+      res.status(500).json({ error: "Failed to fetch cashflow drilldown" });
     }
   });
 }

@@ -273,47 +273,6 @@ function buildMovementGroups(items: MetricsDrilldownMovementItem[], planId: stri
   }).filter((group) => group.rows.length > 0)
 }
 
-function FxSummaryCard({
-  total,
-  byCurrency,
-  currency,
-}: {
-  total: number
-  byCurrency: MetricsDrilldownResponse['fx']['byCurrency']
-  currency: string
-}) {
-  return (
-    <section className="rounded-lg border border-border bg-card p-4">
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <p className="text-xs font-semibold uppercase tracking-[0.2em] text-muted-foreground">FX Revaluation</p>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Sum of daily revaluations of carried foreign-currency MRR inside this selected bucket.
-          </p>
-        </div>
-        <div className={cn('text-sm font-semibold', total >= 0 ? 'text-fuchsia-600' : 'text-red-600')}>
-          {formatSignedAmount(total, currency)}
-        </div>
-      </div>
-
-      {byCurrency.length > 0 ? (
-        <div className="mt-4 space-y-2">
-          {byCurrency.map((row) => (
-            <div key={row.currency} className="flex items-center justify-between gap-4 rounded-md bg-muted/40 px-3 py-2 text-sm">
-              <span className="font-medium text-foreground">{row.currency}</span>
-              <span className={cn('font-mono', row.reportingAmount >= 0 ? 'text-fuchsia-600' : 'text-red-600')}>
-                {formatSignedAmount(row.reportingAmount, currency)}
-              </span>
-            </div>
-          ))}
-        </div>
-      ) : (
-        <p className="mt-4 text-sm text-muted-foreground">No FX revaluation happened in this bucket.</p>
-      )}
-    </section>
-  )
-}
-
 function MovementSection({
   label,
   rows,
@@ -553,15 +512,6 @@ export function MetricsDrilldownDialog({
     [activePlanId, currency, movementGroups]
   )
 
-  const scaledFxByCurrency = useMemo(
-    () =>
-      (data?.fx.byCurrency || []).map((row) => ({
-        ...row,
-        reportingAmount: row.reportingAmount * multiplier,
-      })),
-    [data?.fx.byCurrency, multiplier]
-  )
-
   const scaledFxTotal = (data?.fx.totalAdjustmentMrr || 0) * multiplier
   const summaryRows = (
     isPlanView
@@ -647,9 +597,6 @@ export function MetricsDrilldownDialog({
                 />
               </div>
             </section>
-
-            <FxSummaryCard total={scaledFxTotal} byCurrency={scaledFxByCurrency} currency={currency} />
-
             {isLoading ? (
               <div className="flex h-56 items-center justify-center rounded-lg border border-border bg-card">
                 <Loader2 className="h-6 w-6 animate-spin text-primary" />

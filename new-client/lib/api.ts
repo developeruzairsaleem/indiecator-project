@@ -1053,6 +1053,7 @@ export interface MonthlyCashflow {
   yearlyGross: number
   monthlyGross: number
   onetimeGross: number
+  grossRevenue?: number
   fees: number
   refunds: number
   netCash: number
@@ -1060,6 +1061,60 @@ export interface MonthlyCashflow {
 
 export interface CashflowBreakdownResponse {
   monthly: MonthlyCashflow[]
+}
+
+export interface CashflowDrilldownItem {
+  id: string
+  category: 'YEARLY_GROSS' | 'MONTHLY_GROSS' | 'ONETIME_GROSS' | 'GROSS_REVENUE' | 'FEES' | 'REFUNDS'
+  date: string
+  currency: string
+  nativeAmount: number
+  reportingAmount: number
+  grossNativeAmount: number
+  feeNativeAmount: number
+  netNativeAmount: number
+  grossReportingAmount: number
+  feeReportingAmount: number
+  netReportingAmount: number
+  interval: string | null
+  customer: {
+    id: string
+    platformId: string
+    name: string | null
+    email: string | null
+  } | null
+  plan: {
+    id: string
+    platformId: string
+    name: string | null
+    nickname: string | null
+    productName: string | null
+  } | null
+  charge: {
+    id: string
+    platformId: string
+    description: string | null
+    subscriptionPlatformId: string | null
+    isRefund: boolean
+  }
+}
+
+export interface CashflowDrilldownResponse {
+  range: {
+    startDate: string
+    endDate: string
+  }
+  meta: MetricsMeta
+  summary: {
+    grossRevenue: number
+    yearlyGross: number
+    monthlyGross: number
+    onetimeGross: number
+    fees: number
+    refunds: number
+    netCash: number
+  }
+  items: CashflowDrilldownItem[]
 }
 
 export async function getPortfolioCashflowBreakdown(token: string, period?: DateRangeInput): Promise<CashflowBreakdownResponse> {
@@ -1076,4 +1131,22 @@ export async function getIntegrationCashflowBreakdown(token: string, integration
 
 export async function getPlanCashflowBreakdown(token: string, planId: string, period?: DateRangeInput): Promise<CashflowBreakdownResponse> {
   return fetchAPI<CashflowBreakdownResponse>(`/api/metrics/plan/${planId}/cashflow-breakdown${buildDateRangeParams(period)}`, { token })
+}
+
+export async function getCashflowDrilldown(
+  token: string,
+  scope: MetricsScopeParams,
+  period?: DateRangeInput
+): Promise<CashflowDrilldownResponse> {
+  let endpoint = '/api/metrics/portfolio/cashflow-drilldown'
+
+  if (scope.scope === 'project') {
+    endpoint = `/api/metrics/project/${scope.projectId}/cashflow-drilldown`
+  } else if (scope.scope === 'integration') {
+    endpoint = `/api/metrics/integration/${scope.integrationId}/cashflow-drilldown`
+  } else if (scope.scope === 'plan') {
+    endpoint = `/api/metrics/plan/${scope.planId}/cashflow-drilldown`
+  }
+
+  return fetchAPI<CashflowDrilldownResponse>(`${endpoint}${buildDateRangeParams(period)}`, { token })
 }

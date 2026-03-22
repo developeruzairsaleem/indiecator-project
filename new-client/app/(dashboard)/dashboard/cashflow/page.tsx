@@ -46,6 +46,22 @@ export default function CashflowPage() {
         })
 
     const history = metrics?.history ?? EMPTY_HISTORY
+    const drilldownScope = useMemo(() => {
+        if (scope === 'integration' && selectedIntegrationId) {
+            return { scope: 'integration' as const, integrationId: selectedIntegrationId }
+        }
+        if (scope === 'plan' && selectedPlanId) {
+            return { scope: 'plan' as const, planId: selectedPlanId }
+        }
+        if (scope === 'project' && selectedProjectId) {
+            return { scope: 'project' as const, projectId: selectedProjectId }
+        }
+        if (scope === 'portfolio') {
+            return { scope: 'portfolio' as const }
+        }
+        return null
+    }, [scope, selectedIntegrationId, selectedPlanId, selectedProjectId])
+
     const periodTotals = useMemo(() => {
         if (history.length === 0) {
             return {
@@ -143,7 +159,7 @@ export default function CashflowPage() {
                     {/* Cashflow Chart */}
                     <div className="p-6 bg-card border border-border rounded-lg">
                         <h3 className="font-bold mb-2">Cashflow Trend</h3>
-                        <CashflowLineChart data={metrics.history} height={350} />
+                        <CashflowLineChart data={metrics.history} height={350} drilldownScope={drilldownScope} />
                     </div>
 
                     {/* Cashflow Formula Bar (ProfitWell style) */}
