@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, Suspense } from "react";
+import { useEffect, useMemo, useState, Suspense } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { Loader2, CheckCircle, XCircle, ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -13,43 +13,53 @@ function ConnectContent() {
     "loading" | "success" | "error" | "idle"
   >("idle");
   const [message, setMessage] = useState("");
+  const success = searchParams.get("success");
+  const error = searchParams.get("error");
 
-  useEffect(() => {
-    const success = searchParams.get("success");
-    const error = searchParams.get("error");
-    const integrationId = searchParams.get("integration");
-
+  const callbackState = useMemo(() => {
     if (success) {
-      setStatus("success");
-      if (success === "reconnected") {
-        setMessage("Stripe account reconnected successfully!");
-      } else {
-        setMessage("Stripe connected successfully! Syncing your data...");
-      }
-      // Redirect to dashboard after a short delay
-      setTimeout(() => {
-        router.push("/dashboard");
-      }, 2000);
-    } else if (error) {
-      setStatus("error");
+      return {
+        status: "success" as const,
+        message:
+          success === "reconnected"
+            ? "Stripe account reconnected successfully!"
+            : "Stripe connected successfully! Syncing your data...",
+      };
+    }
+
+    if (error) {
       switch (error) {
         case "access_denied":
-          setMessage("Connection was cancelled.");
-          break;
+          return { status: "error" as const, message: "Connection was cancelled." };
         case "missing_params":
-          setMessage("Missing required parameters.");
-          break;
+          return { status: "error" as const, message: "Missing required parameters." };
         case "connection_failed":
-          setMessage("Failed to connect to Stripe. Please try again.");
-          break;
+          return {
+            status: "error" as const,
+            message: "Failed to connect to Stripe. Please try again.",
+          };
         default:
-          setMessage(`Connection error: ${error}`);
+          return { status: "error" as const, message: `Connection error: ${error}` };
       }
-    } else {
-      // No callback params - show connect button
-      setStatus("idle");
     }
-  }, [searchParams, router]);
+
+    return null;
+  }, [error, success]);
+
+  useEffect(() => {
+    if (!success) {
+      return undefined;
+    }
+
+    const timeoutId = window.setTimeout(() => {
+      router.push("/dashboard");
+    }, 2000);
+
+    return () => window.clearTimeout(timeoutId);
+  }, [router, success]);
+
+  const resolvedStatus = callbackState?.status ?? status;
+  const resolvedMessage = callbackState?.message ?? message;
 
   const handleConnect = async () => {
     setStatus("loading");
@@ -103,29 +113,27 @@ function ConnectContent() {
           </Link>
 
           {/* Status Display */}
-          {status === "loading" && (
+          {resolvedStatus === "loading" && (
             <div className="space-y-4">
               <Loader2 className="w-12 h-12 mx-auto text-primary animate-spin" />
-              <p className="text-muted-foreground">
-                {message || "Connecting..."}
-              </p>
+              <p className="text-muted-foreground">{resolvedMessage || "Connecting..."}</p>
             </div>
           )}
 
-          {status === "success" && (
+          {resolvedStatus === "success" && (
             <div className="space-y-4">
               <CheckCircle className="w-12 h-12 mx-auto text-emerald-500" />
-              <p className="text-foreground font-medium">{message}</p>
+              <p className="text-foreground font-medium">{resolvedMessage}</p>
               <p className="text-sm text-muted-foreground">
                 Redirecting to dashboard...
               </p>
             </div>
           )}
 
-          {status === "error" && (
+          {resolvedStatus === "error" && (
             <div className="space-y-4">
               <XCircle className="w-12 h-12 mx-auto text-destructive" />
-              <p className="text-foreground font-medium">{message}</p>
+              <p className="text-foreground font-medium">{resolvedMessage}</p>
               <Button onClick={handleConnect} className="mt-4">
                 Try Again
               </Button>
@@ -140,7 +148,7 @@ function ConnectContent() {
             </div>
           )}
 
-          {status === "idle" && (
+          {resolvedStatus === "idle" && (
             <div className="space-y-6">
               <h1 className="text-2xl font-bold">Connect Your Revenue</h1>
               <p className="text-muted-foreground">

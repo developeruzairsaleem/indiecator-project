@@ -10,6 +10,7 @@ import { MetricHero } from '@/components/dashboard/metric-hero'
 import { ChurnMrrLineChart } from '@/components/charts/churn-mrr-line-chart'
 import { ChurnedSubscriptionsChart } from '@/components/charts/churned-subscriptions-chart'
 import { ChurnRateLineChart } from '@/components/charts/churn-rate-line-chart'
+import { StandardChurnRateLineChart } from '@/components/charts/standard-churn-rate-line-chart'
 import { ChurnSummary } from '@/components/dashboard/churn-summary'
 import { ChurnBreakdownChart } from '@/components/charts/churn-breakdown-chart'
 import { Badge } from '@/components/ui/badge'
@@ -151,13 +152,23 @@ export default function ChurnPage() {
             </div>
           </div>
 
-          {/* MRR Churn Rate Trend */}
-          <div className="p-6 bg-card border border-border rounded-lg">
-            <h3 className="font-bold mb-2">MRR Churn Rate Trend</h3>
-            <p className="text-sm text-muted-foreground mb-4">
-              Cumulative gross MRR churn since the start of the selected range, excluding new, expansion, and reactivation gains
-            </p>
-            <ChurnRateLineChart data={metrics.history} height={350} drilldownScope={drilldownScope} />
+          {/* Churn Rate Trends */}
+          <div className="grid gap-6 lg:grid-cols-2">
+            <div className="p-6 bg-card border border-border rounded-lg">
+              <h3 className="font-bold mb-2">Standard Gross MRR Churn Rate</h3>
+              <p className="text-sm text-muted-foreground mb-4">
+                Bucket churned MRR divided by the MRR at the start of that same bucket
+              </p>
+              <StandardChurnRateLineChart data={metrics.history} height={350} drilldownScope={drilldownScope} />
+            </div>
+
+            <div className="p-6 bg-card border border-border rounded-lg">
+              <h3 className="font-bold mb-2">Cumulative Gross MRR Churn Rate</h3>
+              <p className="text-sm text-muted-foreground mb-4">
+                Cumulative churned MRR since the start of the selected range, divided by the starting MRR of that selected range
+              </p>
+              <ChurnRateLineChart data={metrics.history} height={350} drilldownScope={drilldownScope} />
+            </div>
           </div>
 
           {/* Monthly Breakdown */}

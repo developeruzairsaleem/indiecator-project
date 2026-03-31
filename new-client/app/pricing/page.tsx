@@ -5,7 +5,7 @@ import { useTheme } from 'next-themes'
 import { useState, useEffect } from 'react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
-import { Check, Zap, ArrowLeft, Sun, Moon } from 'lucide-react'
+import { Check, Zap, Sun, Moon } from 'lucide-react'
 
 export default function PricingPage() {
   const { theme, setTheme } = useTheme()
@@ -13,7 +13,11 @@ export default function PricingPage() {
   const [billingPeriod, setBillingPeriod] = useState<'monthly' | 'yearly'>('monthly')
 
   useEffect(() => {
-    setMounted(true)
+    const frameId = window.requestAnimationFrame(() => {
+      setMounted(true)
+    })
+
+    return () => window.cancelAnimationFrame(frameId)
   }, [])
 
   const features = [

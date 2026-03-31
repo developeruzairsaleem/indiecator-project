@@ -2,10 +2,9 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { ChevronRight, Terminal, Book, Download, Shield, Zap, LayoutDashboard, Search, BarChart3, TrendingUp, Users } from "lucide-react";
+import { Book, Download, Shield, LayoutDashboard, BarChart3, TrendingUp, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Separator } from "@/components/ui/separator";
 
 export default function DocsPage() {
   const [activeTab, setActiveTab] = useState("introduction");
@@ -82,7 +81,7 @@ export default function DocsPage() {
                   <div>
                      <h1 className="text-4xl font-bold mb-4">Introduction</h1>
                      <p className="text-xl text-muted-foreground leading-relaxed">
-                        Indiecator is an analytics platform that helps you understand your SaaS business health. We focus on "North Star" metrics that actually matter for growth.
+                        Indiecator is an analytics platform that helps you understand your SaaS business health. We focus on &ldquo;North Star&rdquo; metrics that actually matter for growth.
                      </p>
                   </div>
                   

@@ -34,7 +34,7 @@ interface AggregatedData {
   date: string
   bucketStart: string
   bucketEnd: string
-  mrrChurnRate: number
+  cumulativeMrrChurnRate: number
   startingMrr: number
   cumulativeChurnedMrr: number
   cumulativeChurnedSubscriptions: number
@@ -66,7 +66,7 @@ function aggregateData(data: DailySnapshot[], granularity: TimeGranularity): Agg
         date: snapshot.date,
         bucketStart: snapshot.date,
         bucketEnd: snapshot.date,
-        mrrChurnRate: periodStartingMrr > 0 ? (cumulativeChurnedMrr / periodStartingMrr) * 100 : 0,
+        cumulativeMrrChurnRate: periodStartingMrr > 0 ? (cumulativeChurnedMrr / periodStartingMrr) * 100 : 0,
         startingMrr: periodStartingMrr,
         cumulativeChurnedMrr,
         cumulativeChurnedSubscriptions,
@@ -104,7 +104,7 @@ function aggregateData(data: DailySnapshot[], granularity: TimeGranularity): Agg
         date: key,
         bucketStart: snapshots[0].date,
         bucketEnd: snapshots[snapshots.length - 1].date,
-        mrrChurnRate: periodStartingMrr > 0 ? (cumulativeChurnedMrr / periodStartingMrr) * 100 : 0,
+        cumulativeMrrChurnRate: periodStartingMrr > 0 ? (cumulativeChurnedMrr / periodStartingMrr) * 100 : 0,
         startingMrr: periodStartingMrr,
         cumulativeChurnedMrr,
         cumulativeChurnedSubscriptions,
@@ -148,14 +148,14 @@ function CustomTooltip({ active, payload, label, data, embedded = false }: Custo
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <div className="w-3 h-3 rounded-sm bg-orange-500" />
-            <span className="text-sm text-zinc-600 dark:text-zinc-400">Gross MRR Churn Rate</span>
+            <span className="text-sm text-zinc-600 dark:text-zinc-400">Cumulative Gross MRR Churn Rate</span>
           </div>
           <span className="text-sm font-semibold text-orange-600">
-            {resolvedData.mrrChurnRate.toFixed(2)}%
+            {resolvedData.cumulativeMrrChurnRate.toFixed(2)}%
           </span>
         </div>
         <p className="text-[11px] leading-5 text-zinc-500 dark:text-zinc-400">
-          Cumulative churn since the start of the selected range, measured as of this point.
+          Cumulative churn since the start of the selected range, divided by the starting MRR of that selected range.
         </p>
         <div className="grid grid-cols-2 gap-3 border-t border-zinc-200 pt-2 dark:border-zinc-700">
           <div>
@@ -204,7 +204,7 @@ function createBucket(data: AggregatedData): MovementCountDrilldownBucket {
     rangeStart: data.bucketStart,
     rangeEnd: data.bucketEnd,
     stats: [
-      { label: 'Gross MRR Churn Rate', value: data.mrrChurnRate, format: 'percent', tone: 'text-orange-600' },
+      { label: 'Cumulative Gross MRR Churn Rate', value: data.cumulativeMrrChurnRate, format: 'percent', tone: 'text-orange-600' },
       { label: 'Starting MRR', value: data.startingMrr, format: 'currency' },
       { label: 'Churned MRR in Bucket', value: data.bucketChurnedMrr, format: 'currency', tone: 'text-red-600' },
       { label: 'Churned Subs in Bucket', value: data.bucketChurnedSubscriptions, format: 'count' },
@@ -213,8 +213,8 @@ function createBucket(data: AggregatedData): MovementCountDrilldownBucket {
 }
 
 const CHURN_RATE_FOCUS: MetricsDrilldownFocus = {
-  title: 'Churn Rate Drilldown',
-  subtitle: 'Churn rows in this bucket, while the rate stays cumulative from the selected-period start.',
+  title: 'Cumulative Churn Rate Drilldown',
+  subtitle: 'Churn rows in this bucket, while the rate stays cumulative from the selected range start.',
   movementTypes: ['CHURN'],
   emptyStateMessage: 'No churn movements matched this bucket.',
 }
@@ -303,7 +303,7 @@ export function ChurnRateLineChart({ data, height = 350, drilldownScope }: Churn
             <Tooltip content={<CustomTooltip />} wrapperStyle={{ pointerEvents: 'none', zIndex: 20 }} />
             <Line
               type="monotone"
-              dataKey="mrrChurnRate"
+              dataKey="cumulativeMrrChurnRate"
               stroke="#f97316"
               strokeWidth={2.5}
               dot={{ fill: '#f97316', r: 3 }}
