@@ -1,0 +1,22 @@
+# Dependencies / build output
+node_modules/
+dist/
+build/
+.next/
+
+# Editor / AI tooling
+.cursor/
+.vscode/
+.DS_Store
+
+# Secrets / env (subdirectories also ignore these)
+.env
+**/.env
+**/.env.local
+**/.env.*.local
+!**/.env.example
+
+# Never commit customer data dumps or run artifacts
+server/invoices_*.json
+server/reconciliation-reports/
+*.log

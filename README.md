@@ -2,6 +2,14 @@
 
 SaaS metrics platform for indie developers. Connect your Stripe account and get Baremetrics/ProfitWell-style analytics — MRR, churn, LTV, revenue breakdowns, and more.
 
+**Live:** [indiecator.com](https://indiecator.com)
+
+## Highlights
+
+- **Point-in-time-accurate MRR.** Every subscription change is recorded as an `MrrMovement` (new, expansion, contraction, churn, reactivation), so historical MRR is reconstructed exactly instead of being inferred from today's state.
+- **Three-way Stripe sync.** Numbers stay correct through a historical OAuth backfill, real-time Connect webhooks, and a daily reconciliation cron that catches anything a webhook missed.
+- **Multi-level aggregation.** Metrics are stored per integration and aggregated at query time into plan, project, and portfolio views, with churn rates weighted across integrations rather than averaged.
+
 ## Tech Stack
 
 - **Backend:** Node.js, Express, PostgreSQL (Prisma ORM)
